@@ -4,7 +4,7 @@
 #
 # NOTE: `runs-on: ubuntu-latest` must match a label your Forgejo runner
 # advertises; change it if your runner registered with different labels. The
-# image job builds with buildah (daemonless — no Docker socket needed).
+# image job builds with kaniko (no Docker socket, no privileges needed).
 name: CI
 
 on:
@@ -55,20 +55,29 @@ jobs:
       - name: test (race, real Postgres + gitleaks)
         run: go test -race ./...
 
-  # Validate the Dockerfile actually builds — we cannot in the dev sandbox, so CI
-  # is where the trixie base + gitleaks/trivy download + image layout are proven
-  # (advances #9). PR-only: main and tags build+push in release.yml, so the image
-  # is never built twice for the same event. Built with buildah (daemonless);
-  # vfs storage needs no overlay/fuse, so it works in an unprivileged job.
+  # Validate the Dockerfile actually builds (no push). PR-only: main and tags
+  # build+push in release.yml, so the image is never built twice for the same
+  # event. kaniko for the same reasons as release.yml (unprivileged runners):
+  # it runs in the kaniko -debug image and fetches the PR head via a git context.
   image:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    container:
+      image: martizih/kaniko:v1.29.2-debug@sha256:b3cadc638a5b0a7e8ae7b3b76704821b2b5f191163222da401283541c8fa2d41
+    defaults:
+      run:
+        shell: sh
     steps:
-      - uses: actions/checkout@v4
-      - name: install buildah
-        # The job container (node:20-bookworm) runs as root and has no sudo.
-        run: apt-get update && apt-get install -y --no-install-recommends buildah
       - name: build image (validate, no push)
         env:
-          BUILDAH_ISOLATION: chroot
-        run: buildah bud --storage-driver vfs -t tulli:ci .
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -eu
+          repo="${SERVER_URL#https://}/$REPOSITORY.git"
+          /kaniko/executor \
+            --context="git://$repo#refs/pull/$PR_NUMBER/head#$HEAD_SHA" \
+            --dockerfile=Dockerfile \
+            --no-push

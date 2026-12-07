@@ -1,9 +1,18 @@
-# Forgejo Actions CD — build the container image (daemonless, with buildah) and
-# push it to the Forgejo container registry. Runs on pushes to main (→ :latest +
-# :main-<sha>) and on version tags (v1.2.3 → :1.2.3 + :latest).
+# Forgejo Actions CD — build the container image with kaniko and push it to the
+# Forgejo container registry. Runs on pushes to main (→ :latest + :main-<sha>)
+# and on version tags (v1.2.3 → :1.2.3 + :latest).
+#
+# Why kaniko: the runners are unprivileged docker containers (no Docker socket,
+# no privileged mode, no user namespaces). kaniko builds by unpacking the image
+# inside its own container, so it needs none of those. We use the maintained
+# osscontainertools fork (Google archived the original in 2025), pinned by
+# digest; its images are published as martizih/kaniko.
+#
+# The job runs IN the kaniko -debug image (busybox shell, no node), so there is
+# no actions/checkout: kaniko fetches the exact commit itself via a git context.
 #
 # Auth uses the automatic per-run token (secrets.GITHUB_TOKEN); the repo must
-# allow the Actions token to write packages. If package push is denied, create a
+# allow the Actions token to write packages. If the push is denied, create a
 # repo secret with a PAT that has package:write and swap it in below.
 name: Release
 
@@ -14,54 +23,43 @@ on:
 
 env:
   IMAGE: git.mmo.to/qwc-open/tulli
-  # The job runs in an unprivileged container: no overlay mounts (→ vfs) and
-  # RUN steps without their own namespaces (→ chroot isolation).
-  STORAGE_DRIVER: vfs
-  BUILDAH_ISOLATION: chroot
 
 jobs:
   image:
     runs-on: ubuntu-latest
-    # buildah treats a process without CAP_SYS_ADMIN as rootless (even as uid 0)
-    # and re-execs into a user namespace; Docker's default seccomp/apparmor
-    # profiles forbid unshare(CLONE_NEWUSER). Relax them for THIS job only, so no
-    # privileged container and no Docker socket are needed.
     container:
-      image: node:20-bookworm
-      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+      # osscontainertools/kaniko v1.29.2, debug variant (has /busybox/sh).
+      image: martizih/kaniko:v1.29.2-debug@sha256:b3cadc638a5b0a7e8ae7b3b76704821b2b5f191163222da401283541c8fa2d41
+    defaults:
+      run:
+        shell: sh
     steps:
-      - uses: actions/checkout@v4
-
-      - name: install buildah
-        # The job container (node:20-bookworm) runs as root and has no sudo.
-        # uidmap + a subuid/subgid range let the user namespace map the many
-        # uids that base-image packages own files as.
-        run: |
-          apt-get update && apt-get install -y --no-install-recommends buildah uidmap
-          echo "root:100000:65536" > /etc/subuid
-          echo "root:100000:65536" > /etc/subgid
-
-      - name: compute tags
-        id: tags
-        run: |
-          case "${{ github.ref }}" in
-            refs/tags/*)
-              version="${{ github.ref_name }}"; version="${version#v}"
-              tags="$IMAGE:$version $IMAGE:latest"
-              ;;
-            *)
-              short=$(echo "${{ github.sha }}" | cut -c1-12)
-              tags="$IMAGE:latest $IMAGE:main-$short"
-              ;;
-          esac
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-
-      - name: login to the Forgejo registry
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | buildah login -u "${{ github.actor }}" --password-stdin git.mmo.to
-
       - name: build & push
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
         run: |
-          build_args=""
-          for t in ${{ steps.tags.outputs.tags }}; do build_args="$build_args -t $t"; done
-          buildah bud --storage-driver vfs $build_args .
-          for t in ${{ steps.tags.outputs.tags }}; do buildah push --storage-driver vfs "$t"; done
+          set -eu
+          case "$GIT_REF" in
+            refs/tags/*) tags="${GIT_REF_NAME#v} latest" ;;
+            *)           tags="latest main-$(echo "$GIT_SHA" | cut -c1-12)" ;;
+          esac
+          dests=""
+          for t in $tags; do dests="$dests --destination=$IMAGE:$t"; done
+
+          # Registry credentials for kaniko (docker config format).
+          auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')
+          mkdir -p /kaniko/.docker
+          printf '{"auths":{"%s":{"auth":"%s"}}}' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json
+
+          # git context: kaniko clones this repo at exactly $GIT_SHA (https).
+          repo="${SERVER_URL#https://}/$REPOSITORY.git"
+          /kaniko/executor \
+            --context="git://$repo#$GIT_REF#$GIT_SHA" \
+            --dockerfile=Dockerfile \
+            $dests

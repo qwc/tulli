@@ -34,14 +34,18 @@ Forgejo Actions workflows live in [`.forgejo/workflows/`](../.forgejo/workflows)
 - **`ci.yml`** (push to main + every PR): `gofmt` gate, `go vet`, `go build`,
   and the full `go test -race ./...` with gitleaks installed and embedded-postgres
   running, so the secret-scan and real-PG tests run instead of being skipped. On
-  PRs it also builds the image to check the Dockerfile.
+  PRs it also builds the image (no push) to check the Dockerfile.
 - **`release.yml`** (push to main + `v*` tags): builds the container image and
   pushes it to the Forgejo registry (`git.mmo.to/qwc-open/tulli`) — `:latest` and
   `:main-<sha>` on main, `:<version>` and `:latest` on a tag.
 
-Images are built with **buildah** (daemonless, `--storage-driver vfs`), so the
-runner needs no Docker socket and no privileged mode. `runs-on: ubuntu-latest`
-must match a label your Forgejo runner advertises.
+Images are built with **kaniko** — the maintained
+[osscontainertools fork](https://github.com/osscontainertools/kaniko), pinned by
+digest. kaniko builds inside its own unprivileged container, so the runner needs
+no Docker socket, no privileged mode and no user namespaces. The job runs in the
+kaniko `-debug` image and fetches the exact commit through a git build context
+(no `actions/checkout`). `runs-on: ubuntu-latest` must match a label your
+Forgejo runner advertises.
 
 ## Layout
 
