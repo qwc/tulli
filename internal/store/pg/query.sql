@@ -70,6 +70,27 @@ INSERT INTO scans (repo_id, scanner, scope_kind, ref, tip_sha, status, finished_
 VALUES ($1, $2, 'TREE', sqlc.narg('ref'), $3, 'COMPLETE', NOW())
 RETURNING id;
 
+-- name: ReposMissingFullScan :many
+-- Live repos the fast lane never fully scanned (#37): no COMPLETE whole-history
+-- RANGE scan (scope_expr NULL) by this scanner. A refresh scan of staging refs
+-- has a scope_expr and does not count. The first scan is enqueued only once, in
+-- memory, so a restart before it finishes would otherwise leave the repo
+-- served unscanned.
+SELECT r.id, r.upstream_url, r.mirror_path FROM repos r
+WHERE r.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM scans s
+    WHERE s.repo_id = r.id AND s.scanner = $1 AND s.scope_kind = 'RANGE'
+      AND s.scope_expr IS NULL AND s.status = 'COMPLETE')
+ORDER BY r.id;
+
+-- name: LatestTreeScanTips :many
+-- The tip of each live repo's newest COMPLETE tree scan by this scanner (#37).
+SELECT DISTINCT ON (s.repo_id) s.repo_id, COALESCE(s.tip_sha, '')::text AS tip_sha
+FROM scans s JOIN repos r ON r.id = s.repo_id
+WHERE r.deleted_at IS NULL AND s.scanner = $1 AND s.scope_kind = 'TREE' AND s.status = 'COMPLETE'
+ORDER BY s.repo_id, s.id DESC;
+
 -- name: UpsertVulnerability :one
 -- Advisory, keyed on OSV identity (source, source_id); idempotent (spec §8.6).
 INSERT INTO vulnerabilities (source, source_id, aliases, kind, cvss_vector, severity, summary)

@@ -24,6 +24,7 @@ type Mem struct {
 	deleted   map[int64]bool   // repo_id -> tombstoned (#24, removal requested)
 	next      int64
 	nextScan  int64
+	scans     []memScan // completed scans, oldest first (#37 backfill)
 	events    []core.Access
 	verdicts  map[int64][]memVerdict     // repo_id -> verdicts, newest last
 	findings  map[int64][]memFinding     // repo_id -> findings
@@ -55,6 +56,15 @@ type Mem struct {
 	refresh       map[int64]*memRepoRefresh // repo_id -> refresh bookkeeping
 	refUpdates    []core.RefUpdate          // ascending id
 	nextRefUpdate int64
+}
+
+// memScan is a completed scan: a RANGE scan has expr (empty = whole history),
+// a TREE scan has the tip it covered.
+type memScan struct {
+	id                  int64
+	repoID              int64
+	scanner, kind, expr string
+	tip                 string
 }
 
 type memVuln struct{ source, sourceID, severity, summary string }
@@ -320,10 +330,11 @@ func (m *Mem) RepoByID(_ context.Context, id int64) (core.RepoInfo, bool, error)
 	return core.RepoInfo{ID: id, UpstreamURL: upstream, MirrorPath: path}, true, nil
 }
 
-func (m *Mem) InsertScan(_ context.Context, _ int64, _, _, _ string) (int64, error) {
+func (m *Mem) InsertScan(_ context.Context, repoID int64, scanner, scopeKind, scopeExpr string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextScan++
+	m.scans = append(m.scans, memScan{id: m.nextScan, repoID: repoID, scanner: scanner, kind: scopeKind, expr: scopeExpr})
 	return m.nextScan, nil
 }
 
@@ -503,11 +514,50 @@ func (m *Mem) ListUsers(_ context.Context) ([]auth.Identity, error) {
 
 // --- Stage 6c: deep lane (SBOM / CVE) ---
 
-func (m *Mem) InsertTreeScan(_ context.Context, _ int64, _, _, _ string) (int64, error) {
+func (m *Mem) InsertTreeScan(_ context.Context, repoID int64, scanner, _, tip string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.nextScan++
+	m.scans = append(m.scans, memScan{id: m.nextScan, repoID: repoID, scanner: scanner, kind: "TREE", tip: tip})
 	return m.nextScan, nil
+}
+
+// ReposMissingFullScan: see the pg store (#37).
+func (m *Mem) ReposMissingFullScan(ctx context.Context, scanner string) ([]core.RepoInfo, error) {
+	repos, _ := m.ListRepos(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	full := map[int64]bool{}
+	for _, sc := range m.scans {
+		if sc.scanner == scanner && sc.kind == "RANGE" && sc.expr == "" {
+			full[sc.repoID] = true
+		}
+	}
+	out := repos[:0]
+	for _, r := range repos {
+		if !full[r.ID] {
+			out = append(out, r)
+		}
+	}
+	return out, nil
+}
+
+// LatestTreeScanTips: see the pg store (#37).
+func (m *Mem) LatestTreeScanTips(ctx context.Context, scanner string) (map[int64]string, error) {
+	repos, _ := m.ListRepos(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	live := map[int64]bool{}
+	for _, r := range repos {
+		live[r.ID] = true
+	}
+	out := map[int64]string{}
+	for _, sc := range m.scans { // oldest first: the newest wins
+		if live[sc.repoID] && sc.scanner == scanner && sc.kind == "TREE" {
+			out[sc.repoID] = sc.tip
+		}
+	}
+	return out, nil
 }
 
 func (m *Mem) UpsertVulnerability(_ context.Context, source, sourceID string, _ []string, _, severity, _, summary string) (int64, error) {

@@ -26,7 +26,7 @@
 | Migrations | **`goose`** | plain-SQL migrations; applies the spec §9 DDL. |
 | Logging | `log/slog` | structured, stdlib. |
 | Config | env + flags into a `Config` struct | no config framework. |
-| Scan queue | **in-memory** channel worker pool | behind an `Enqueuer` interface so a DB-backed `scan_jobs` table can replace it later without touching callers. |
+| Scan queue | **in-memory** channel worker pool | behind an `Enqueuer` interface so a DB-backed `scan_jobs` table can replace it later without touching callers. What a restart drops is recovered from the `scans` table by the backfill sweep (#37). |
 
 **Git plumbing is delegated to the real `git` binary** (bare repos +
 `http-backend`/`upload-pack`, plus `for-each-ref`, `merge-base --is-ancestor`,
@@ -418,6 +418,27 @@ the refresher (this entry), and the API/UI/CLI surface (#22).
 - **After a promotion** the refresher runs `ReconcileRepo` (quarantine and HEAD
   safety on the new state). If a branch moved, it also runs a deep-lane
   (trivy) scan.
+
+**Scan backfill (#37).** The queues are channels, so a restart drops queued
+and running scans. Staged updates recover on their own (above), but the
+fail-open-once first scan is enqueued once, from `FinishAudit`: lose it and the
+repo is served CLEAN, never scanned. `scan.Backfill` sweeps on boot and every
+`TULLI_SCAN_BACKFILL` (10m), reading what is owed from `scans`, which only gets
+a row when a scan completes:
+- **fast lane:** live repos without a whole-history `RANGE` scan
+  (`scope_expr IS NULL`) by the worker's scanner. A staged-refresh scan has a
+  range and doesn't count.
+- **deep lane:** live repos whose default-branch tip differs from the tip of
+  their newest `TREE` scan, which also catches a post-promotion scan lost to a
+  restart. Only when trivy is installed.
+- **No duplicates.** The fast worker drops a whole-history scan of a repo that
+  already has one queued, running or done in this process (a failure clears
+  that). The deep worker drops a request while one for the repo is queued or
+  running. The mirror is renamed into place before the repo row exists, so a
+  sweep never sees a half-cloned mirror.
+- **Retries.** A failed scan leaves no row, so the next sweep retries it.
+- `scans.status` stays write-once `COMPLETE`: a `RUNNING` row would add nothing
+  the backfill needs.
 - **Notifications** skip staging refs: a held-back update was never served, so
   nobody pulled it.
 - **Surface (#22).** All writes record intent only; the refresher acts on its

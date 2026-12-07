@@ -536,6 +536,39 @@ func (q *Queries) LatestClosedRefUpdate(ctx context.Context, arg LatestClosedRef
 	return i, err
 }
 
+const latestTreeScanTips = `-- name: LatestTreeScanTips :many
+SELECT DISTINCT ON (s.repo_id) s.repo_id, COALESCE(s.tip_sha, '')::text AS tip_sha
+FROM scans s JOIN repos r ON r.id = s.repo_id
+WHERE r.deleted_at IS NULL AND s.scanner = $1 AND s.scope_kind = 'TREE' AND s.status = 'COMPLETE'
+ORDER BY s.repo_id, s.id DESC
+`
+
+type LatestTreeScanTipsRow struct {
+	RepoID int64
+	TipSha string
+}
+
+// The tip of each live repo's newest COMPLETE tree scan by this scanner (#37).
+func (q *Queries) LatestTreeScanTips(ctx context.Context, scanner string) ([]LatestTreeScanTipsRow, error) {
+	rows, err := q.db.Query(ctx, latestTreeScanTips, scanner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LatestTreeScanTipsRow
+	for rows.Next() {
+		var i LatestTreeScanTipsRow
+		if err := rows.Scan(&i.RepoID, &i.TipSha); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHeldRefUpdates = `-- name: ListHeldRefUpdates :many
 SELECT u.id, u.repo_id, u.ref, u.old_sha, u.new_sha, u.kind, u.first_seen_at, u.scan_state, u.state, u.promote_now, u.decided_by, u.decided_at, u.reason FROM ref_updates u JOIN repos r ON r.id = u.repo_id
 WHERE u.state = 'HELD' AND r.deleted_at IS NULL ORDER BY u.id
@@ -1159,6 +1192,47 @@ func (q *Queries) RepoRefreshInfo(ctx context.Context, id int64) (RepoRefreshInf
 		&i.LastPulled,
 	)
 	return i, err
+}
+
+const reposMissingFullScan = `-- name: ReposMissingFullScan :many
+SELECT r.id, r.upstream_url, r.mirror_path FROM repos r
+WHERE r.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM scans s
+    WHERE s.repo_id = r.id AND s.scanner = $1 AND s.scope_kind = 'RANGE'
+      AND s.scope_expr IS NULL AND s.status = 'COMPLETE')
+ORDER BY r.id
+`
+
+type ReposMissingFullScanRow struct {
+	ID          int64
+	UpstreamUrl string
+	MirrorPath  string
+}
+
+// Live repos the fast lane never fully scanned (#37): no COMPLETE whole-history
+// RANGE scan (scope_expr NULL) by this scanner. A refresh scan of staging refs
+// has a scope_expr and does not count. The first scan is enqueued only once, in
+// memory, so a restart before it finishes would otherwise leave the repo
+// served unscanned.
+func (q *Queries) ReposMissingFullScan(ctx context.Context, scanner string) ([]ReposMissingFullScanRow, error) {
+	rows, err := q.db.Query(ctx, reposMissingFullScan, scanner)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ReposMissingFullScanRow
+	for rows.Next() {
+		var i ReposMissingFullScanRow
+		if err := rows.Scan(&i.ID, &i.UpstreamUrl, &i.MirrorPath); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const requestRefresh = `-- name: RequestRefresh :execrows

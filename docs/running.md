@@ -57,6 +57,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
 | `TULLI_REFRESH_AGE_OUT` | `-refresh-age-out` | `2160h` (90 days) | mirrors nobody pulled for this long are not refreshed; the next pull re-activates them |
 | `TULLI_REFRESH_TICK` | `-refresh-tick` | `1m` | how often the refresher looks for due refreshes and promotable updates |
+| `TULLI_SCAN_BACKFILL` | `-scan-backfill` | `10m` | at start and then on this interval, enqueue the scans a restart dropped or that failed: repos without a finished first secret scan, and default-branch tips the deep lane hasn't scanned; `0` disables |
 | `TULLI_TRIVY_DB_REFRESH` | `-trivy-db-refresh` | `24h` | download a fresh trivy vulnerability DB at start and then on this interval (outbound HTTPS to the DB registry; `TRIVY_DB_REPOSITORY` overrides the source); `0` keeps the DB baked into the image |
 | `TULLI_SHUTDOWN_TIMEOUT` | `-shutdown-timeout` | `25s` | on SIGTERM, how long in-flight fetches may finish before tulli exits |
 | `TULLI_ENV` | — | *(unset)* | `production` turns missing or unsafe settings into startup errors, see below |
@@ -92,6 +93,7 @@ Operational contract:
 | Health | `GET :8080/healthz` → `200 ok`, or `503` when Postgres doesn't answer within 5 s. Inside the container: `tulli healthcheck` (exit 0/1) |
 | Shutdown | SIGTERM drains in-flight fetches for `TULLI_SHUTDOWN_TIMEOUT` (25 s), then exits 0. Give the container ≥ 30 s (`stop_grace_period`). Clones and ref updates are atomic, so even a hard kill leaves mirrors consistent |
 | Upgrades | Migrations run on start, forward-only. A failed migration exits non-zero before anything is served |
+| Restarts | Scan queues live in memory. On start, and every `TULLI_SCAN_BACKFILL`, tulli re-enqueues whatever a restart dropped (#37), so a repo cloned just before an update is still scanned. Until then it is served unscanned, as on its first fetch |
 | Trivy DB | Refreshed at start and every `TULLI_TRIVY_DB_REFRESH`. A failed download keeps the previous DB |
 
 ## Upstream updates: staged, scanned, cooled down

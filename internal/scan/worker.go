@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/verdict"
@@ -40,6 +41,12 @@ type Worker struct {
 	reconciler Reconciler
 	log        *slog.Logger
 	jobs       chan core.ScanRequest
+
+	mu sync.Mutex
+	// full marks repos whose whole-history scan is queued, running or done in
+	// this process, so the first-fetch scan and the backfill (#37) never scan a
+	// repo twice. A failed scan clears its mark: the next backfill retries it.
+	full map[int64]bool
 }
 
 func NewWorker(scanner Scanner, store Store, attr Attributor, rec Reconciler, log *slog.Logger) *Worker {
@@ -50,12 +57,31 @@ func NewWorker(scanner Scanner, store Store, attr Attributor, rec Reconciler, lo
 		reconciler: rec,
 		log:        log,
 		jobs:       make(chan core.ScanRequest, 128),
+		full:       map[int64]bool{},
 	}
 }
 
+// ScannerName is the scanner whose scans this worker records.
+func (w *Worker) ScannerName() string { return w.scanner.Name() }
+
+// isFullScan reports whether req scans the whole history (the fail-open-once
+// first scan, or its backfill), as opposed to a staged-refresh range.
+func isFullScan(req core.ScanRequest) bool { return req.Range == "" && len(req.Updates) == 0 }
+
 // Enqueue implements core.Enqueuer. Never blocks the request path: a full queue
 // spills onto a goroutine rather than stalling the fetch.
+// A whole-history scan of a repo that already has one queued, running or done
+// is dropped.
 func (w *Worker) Enqueue(req core.ScanRequest) {
+	if isFullScan(req) {
+		w.mu.Lock()
+		dup := w.full[req.RepoID]
+		w.full[req.RepoID] = true
+		w.mu.Unlock()
+		if dup {
+			return
+		}
+	}
 	select {
 	case w.jobs <- req:
 	default:
@@ -73,6 +99,11 @@ func (w *Worker) Run(ctx context.Context) {
 		case req := <-w.jobs:
 			if err := w.process(ctx, req); err != nil {
 				w.log.Error("scan job failed", "repo_id", req.RepoID, "err", err)
+				if isFullScan(req) {
+					w.mu.Lock()
+					delete(w.full, req.RepoID)
+					w.mu.Unlock()
+				}
 			}
 		}
 	}

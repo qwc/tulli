@@ -10,3 +10,7 @@ var _ storetest.RefreshStore = (*Mem)(nil)
 
 func TestMem_RefUpdatesContract(t *testing.T)        { storetest.RefUpdates(t, NewMem()) }
 func TestMem_RefreshSchedulingContract(t *testing.T) { storetest.RefreshScheduling(t, NewMem()) }
+
+var _ storetest.ScanCoverageStore = (*Mem)(nil)
+
+func TestMem_ScanCoverageContract(t *testing.T) { storetest.ScanCoverage(t, NewMem()) }

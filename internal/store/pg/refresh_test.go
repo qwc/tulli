@@ -7,7 +7,10 @@ import (
 	"codeberg.org/qwc/tulli/internal/store/storetest"
 )
 
-var _ storetest.RefreshStore = (*Store)(nil)
+var (
+	_ storetest.RefreshStore      = (*Store)(nil)
+	_ storetest.ScanCoverageStore = (*Store)(nil)
+)
 
 // The staged-refresh contract (spec §8.9) against a real Postgres: the same
 // checks internal/store.Mem passes, so the two cannot drift.
@@ -20,4 +23,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	defer s.Close()
 	t.Run("RefUpdates", func(t *testing.T) { storetest.RefUpdates(t, s) })
 	t.Run("RefreshScheduling", func(t *testing.T) { storetest.RefreshScheduling(t, s) })
+	t.Run("ScanCoverage", func(t *testing.T) { storetest.ScanCoverage(t, s) })
 }

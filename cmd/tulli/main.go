@@ -45,6 +45,7 @@ type backend interface {
 	core.Store
 	scan.Store
 	scan.DeepStore
+	scan.BackfillStore
 	mirror.Store
 	mirror.RefreshStore
 	Ping(ctx context.Context) error
@@ -108,6 +109,8 @@ func main() {
 		"stop refreshing mirrors nobody pulled for this long")
 	refreshTick := flag.Duration("refresh-tick", envDuration("TULLI_REFRESH_TICK", time.Minute),
 		"how often the refresher looks for due refreshes and promotable updates")
+	backfill := flag.Duration("scan-backfill", envDuration("TULLI_SCAN_BACKFILL", 10*time.Minute),
+		"how often repos still owed a scan (lost on restart, or failed) are re-enqueued; runs at start too; 0 disables (#37)")
 	trivyDB := flag.Duration("trivy-db-refresh", envDuration("TULLI_TRIVY_DB_REFRESH", 24*time.Hour),
 		"how often the trivy vulnerability DB is downloaded (at start, then on this interval); 0 keeps the DB baked into the image")
 	shutdownGrace := flag.Duration("shutdown-timeout", envDuration("TULLI_SHUTDOWN_TIMEOUT", 25*time.Second),
@@ -119,13 +122,14 @@ func main() {
 		addr: *addr, sshAddr: *sshAddr, webAddr: *webAddr, data: *data, upstreamBase: *upstreamBase,
 		reconcile: *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
 		refreshTick: *refreshTick, trivyDB: *trivyDB, shutdownGrace: *shutdownGrace,
+		backfill: *backfill,
 	}))
 }
 
 type runConfig struct {
 	addr, sshAddr, webAddr, data, upstreamBase             string
 	reconcile, refreshEvery, cooldown, ageOut, refreshTick time.Duration
-	trivyDB, shutdownGrace                                 time.Duration
+	trivyDB, shutdownGrace, backfill                       time.Duration
 }
 
 // run starts tulli and blocks until SIGTERM/SIGINT or a fatal server error. It
@@ -195,12 +199,25 @@ func run(log *slog.Logger, cfg runConfig) int {
 	go deepWorker.Run(ctx)
 	// The image ships a DB pre-warmed at build time; a long-running instance
 	// keeps it current here (#9, #33). Scans themselves stay offline.
+	_, trivyErr := exec.LookPath("trivy")
 	if cfg.trivyDB > 0 {
-		if _, err := exec.LookPath("trivy"); err == nil {
+		if trivyErr == nil {
 			go trivy.RunDBRefresh(ctx, cfg.trivyDB, log)
 		} else {
 			log.Warn("trivy not installed: deep-lane scans and DB refresh are disabled")
 		}
+	}
+
+	// Scan backfill (#37): the scan queues live in memory, so a restart drops
+	// queued and running scans. On boot and then periodically, re-enqueue every
+	// repo that never finished its first scan, and every default-branch tip the
+	// deep lane has not scanned. Also retries failed scans.
+	if cfg.backfill > 0 {
+		var deepLane *scan.DeepWorker
+		if trivyErr == nil {
+			deepLane = deepWorker
+		}
+		go scan.NewBackfill(st, worker, deepLane, git.DefaultBranch, log).Run(ctx, cfg.backfill)
 	}
 
 	// Staged refresh (spec §8.9): fetch upstream into hidden staging refs, scan

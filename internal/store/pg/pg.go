@@ -504,3 +504,31 @@ func (s *Store) InsertAccessEvent(ctx context.Context, a core.Access) error {
 
 // Ping checks that the database answers (health endpoint, #33).
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
+
+// ReposMissingFullScan lists live repos without a completed whole-history scan
+// by scanner (#37): their fail-open-once first scan was lost or failed.
+func (s *Store) ReposMissingFullScan(ctx context.Context, scanner string) ([]core.RepoInfo, error) {
+	rows, err := s.q.ReposMissingFullScan(ctx, scanner)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]core.RepoInfo, len(rows))
+	for i, r := range rows {
+		out[i] = core.RepoInfo{ID: r.ID, UpstreamURL: r.UpstreamUrl, MirrorPath: r.MirrorPath}
+	}
+	return out, nil
+}
+
+// LatestTreeScanTips maps each live repo to the tip of its newest completed
+// tree scan by scanner (#37). Repos never tree-scanned are absent.
+func (s *Store) LatestTreeScanTips(ctx context.Context, scanner string) (map[int64]string, error) {
+	rows, err := s.q.LatestTreeScanTips(ctx, scanner)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int64]string, len(rows))
+	for _, r := range rows {
+		out[r.RepoID] = r.TipSha
+	}
+	return out, nil
+}

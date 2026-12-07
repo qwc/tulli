@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"codeberg.org/qwc/tulli/internal/core"
 )
@@ -41,17 +42,35 @@ type DeepWorker struct {
 	tempDir TempDirer
 	log     *slog.Logger
 	jobs    chan core.ScanRequest
+
+	mu sync.Mutex
+	// busy marks repos with a deep scan queued or running. Every deep scan
+	// targets the default-branch tip as of when it runs, so a second request
+	// for the same repo adds nothing; if the tip moves during a running scan,
+	// the next backfill (#37) sees the stale tip and asks again.
+	busy map[int64]bool
 }
 
 func NewDeepWorker(scanner DeepScanner, store DeepStore, export Exporter, branch DefaultBrancher, tempDir TempDirer, log *slog.Logger) *DeepWorker {
 	return &DeepWorker{
 		scanner: scanner, store: store, export: export, branch: branch, tempDir: tempDir,
-		log: log, jobs: make(chan core.ScanRequest, 128),
+		log: log, jobs: make(chan core.ScanRequest, 128), busy: map[int64]bool{},
 	}
 }
 
-// Enqueue implements core.Enqueuer; never blocks the request path.
+// ScannerName is the scanner whose tree scans this worker records.
+func (w *DeepWorker) ScannerName() string { return w.scanner.Name() }
+
+// Enqueue implements core.Enqueuer; never blocks the request path. A request
+// for a repo that already has a deep scan queued or running is dropped.
 func (w *DeepWorker) Enqueue(req core.ScanRequest) {
+	w.mu.Lock()
+	dup := w.busy[req.RepoID]
+	w.busy[req.RepoID] = true
+	w.mu.Unlock()
+	if dup {
+		return
+	}
 	select {
 	case w.jobs <- req:
 	default:
@@ -68,6 +87,9 @@ func (w *DeepWorker) Run(ctx context.Context) {
 			if err := w.process(ctx, req); err != nil {
 				w.log.Error("deep scan job failed", "repo_id", req.RepoID, "err", err)
 			}
+			w.mu.Lock()
+			delete(w.busy, req.RepoID)
+			w.mu.Unlock()
 		}
 	}
 }
