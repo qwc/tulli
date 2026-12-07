@@ -88,7 +88,7 @@ func (m *Mem) SetRepoCooldown(_ context.Context, repoID int64, cooldown *time.Du
 }
 
 // StageRefUpdate: see pg.Store.StageRefUpdate.
-func (m *Mem) StageRefUpdate(_ context.Context, repoID int64, ref, oldSHA, newSHA, kind string) (core.RefUpdate, bool, error) {
+func (m *Mem) StageRefUpdate(_ context.Context, repoID int64, ref, oldSHA, newSHA, kind string, seenAt time.Time) (core.RefUpdate, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var open, lastClosed *core.RefUpdate
@@ -118,7 +118,7 @@ func (m *Mem) StageRefUpdate(_ context.Context, repoID int64, ref, oldSHA, newSH
 	m.nextRefUpdate++
 	u := core.RefUpdate{
 		ID: m.nextRefUpdate, RepoID: repoID, Ref: ref, OldSHA: oldSHA, NewSHA: newSHA,
-		Kind: kind, FirstSeenAt: now, ScanState: scan, State: state,
+		Kind: kind, FirstSeenAt: seenAt, ScanState: scan, State: state,
 	}
 	m.refUpdates = append(m.refUpdates, u)
 	return u, true, nil

@@ -263,8 +263,8 @@ ORDER BY id DESC LIMIT 1;
 UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW() WHERE id = $1;
 
 -- name: InsertRefUpdate :one
-INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state)
-VALUES ($1, $2, sqlc.narg('old_sha'), sqlc.narg('new_sha'), $3, $4, $5)
+INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state, first_seen_at)
+VALUES ($1, $2, sqlc.narg('old_sha'), sqlc.narg('new_sha'), $3, $4, $5, sqlc.arg('first_seen_at'))
 RETURNING id;
 
 -- name: SupersedeOpenRefUpdatesExcept :execrows

@@ -112,6 +112,19 @@ type ScanRequest struct {
 	RepoID   int64
 	RepoPath string
 	Range    string
+	// Updates are the staged ref updates this scan covers (refresh, spec §8.9).
+	// After scanning, the worker records each one's scan state: FINDINGS if a
+	// finding was attributed to its StagingRef, else CLEAN. Empty for the
+	// fail-open-once first scan.
+	Updates []StagedRef
+}
+
+// StagedRef names one staged ref update for the scan worker: the ref_updates id
+// and the staging ref it lives on (refs/tulli/incoming/…), which is what
+// findings in the update's new commits are attributed to.
+type StagedRef struct {
+	ID         int64
+	StagingRef string
 }
 
 // Enqueuer hands a scan to the async worker. Non-blocking from the request path

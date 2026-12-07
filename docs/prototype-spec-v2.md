@@ -791,12 +791,16 @@ upstream ──refresh──▶ refs/tulli/incoming/{heads,tags}/*   hidden (hid
   for one staged update. It is recorded with actor and reason, like an override.
   Scans must still be clean.
 
-**Open (decide during implementation).** Whether the trivy deep lane must have
-finished before promotion or only gitleaks (CVEs never block today, §6.6, so
-probably gitleaks only, plus "deep scan finished" as an info flag); the
-per-repo override surface (UI vs. `tullictl` first); and how promoting a branch
-interacts with an existing ref-level quarantine on that ref (most likely: a
-promotion never lifts a block, only reconcile/verdicts do).
+**Resolved during implementation** (details in IMPLEMENTATION.md §5, "§8.9").
+Only the gitleaks fast lane gates promotion. The trivy deep lane runs after a
+branch promotion, because CVEs never gate (§6.6). A finding in staged commits is
+attributed to the staging ref (`refs/tulli/incoming/…`), so the usual verdicts
+and overrides decide eligibility, and a waiver is an override on that ref. A
+promotion never lifts a block: a ref-level quarantine on the served ref stays
+until verdicts change, and a repo-wide block stops promotion for the whole repo.
+Scheduling is interval-based (24 h + up to 10 % per-repo jitter) rather than a
+fixed nightly window. The per-repo cooldown override is in the store; its UI and
+CLI surface comes with #22.
 
 ---
 

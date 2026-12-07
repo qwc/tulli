@@ -351,19 +351,20 @@ func (q *Queries) InsertOverride(ctx context.Context, arg InsertOverrideParams) 
 }
 
 const insertRefUpdate = `-- name: InsertRefUpdate :one
-INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state)
-VALUES ($1, $2, $6, $7, $3, $4, $5)
+INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state, first_seen_at)
+VALUES ($1, $2, $6, $7, $3, $4, $5, $8)
 RETURNING id
 `
 
 type InsertRefUpdateParams struct {
-	RepoID    int64
-	Ref       string
-	Kind      string
-	ScanState string
-	State     string
-	OldSha    *string
-	NewSha    *string
+	RepoID      int64
+	Ref         string
+	Kind        string
+	ScanState   string
+	State       string
+	OldSha      *string
+	NewSha      *string
+	FirstSeenAt pgtype.Timestamptz
 }
 
 func (q *Queries) InsertRefUpdate(ctx context.Context, arg InsertRefUpdateParams) (int64, error) {
@@ -375,6 +376,7 @@ func (q *Queries) InsertRefUpdate(ctx context.Context, arg InsertRefUpdateParams
 		arg.State,
 		arg.OldSha,
 		arg.NewSha,
+		arg.FirstSeenAt,
 	)
 	var id int64
 	err := row.Scan(&id)

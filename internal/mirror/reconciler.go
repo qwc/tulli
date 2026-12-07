@@ -8,6 +8,7 @@ package mirror
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/core"
@@ -92,7 +93,7 @@ func (r *Reconciler) ReconcileRepo(ctx context.Context, repoID int64, repoPath s
 // quarantine (repo-wide and per hidden ref) that hasn't been notified yet.
 // Best-effort: a notify failure never blocks reconciliation.
 func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPath string, v core.Verdict) {
-	if r.notifier == nil || (!v.RepoBlocked && len(v.HiddenRefs) == 0) {
+	if r.notifier == nil || (!v.RepoBlocked && len(servedRefs(v.HiddenRefs)) == 0) {
 		return
 	}
 	recipients, err := r.store.RecipientsForRepo(ctx, repoID)
@@ -127,6 +128,11 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 		deliver("", true, nil, v.Reason)
 	}
 	for _, ref := range v.HiddenRefs {
+		// A held-back staged update (§8.9) was never served, so nobody pulled it:
+		// there is no one to warn. Its finding shows in the UI as usual.
+		if strings.HasPrefix(ref, git.StagingNamespace) {
+			continue
+		}
 		deliver(ref, false, []string{ref}, "ref quarantined")
 	}
 }
@@ -206,4 +212,15 @@ func (r *Reconciler) Run(ctx context.Context, interval time.Duration) {
 			_ = r.Sweep(ctx)
 		}
 	}
+}
+
+// servedRefs drops staging refs (§8.9) from a hidden-ref list.
+func servedRefs(refs []string) []string {
+	var out []string
+	for _, r := range refs {
+		if !strings.HasPrefix(r, git.StagingNamespace) {
+			out = append(out, r)
+		}
+	}
+	return out
 }

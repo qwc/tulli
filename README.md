@@ -158,11 +158,13 @@ only, never push) serving git over HTTP and SSH, with Postgres for state.
 gitleaks fast lane with fail-open-once · Trivy SBOM/CVE deep lane with a triage
 queue · manual blocks and waivers with full provenance · SSH-key and token
 identity with roles (viewer / reviewer / admin) · per-user audit trail ·
-notifying affected users (log sink for now) · web UI, JSON API and the
-`tullictl` CLI · Docker image and compose stack · CI.
+notifying affected users (log sink for now) · staged upstream refresh: new
+commits are scanned and held back for a cooldown (72 h by default) before
+they are served, and a moved release tag waits for a human · web UI, JSON API
+and the `tullictl` CLI · Docker image and compose stack · CI.
 
 **Next:** LDAP/OIDC sign-in, first-class robot users, per-repo access control,
-scheduled mirror refresh, real notification channels (mail / webhook), and
+UI/CLI for staged updates (update now, promote now, held tags), real notification channels (mail / webhook), and
 hardening before production use. See the
 [issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
 

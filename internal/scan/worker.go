@@ -15,6 +15,8 @@ type Store interface {
 	verdict.Store
 	InsertScan(ctx context.Context, repoID int64, scanner, scopeKind, scopeExpr string) (int64, error)
 	InsertFinding(ctx context.Context, scanID, repoID int64, ref string, f verdict.Finding) error
+	// SetRefUpdateScanState records a staged update's scan result (spec §8.9).
+	SetRefUpdateScanState(ctx context.Context, id int64, state string) error
 }
 
 // Reconciler applies the recomputed verdicts to the on-disk mirror (hideRefs).
@@ -89,6 +91,7 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 		return err
 	}
 
+	findingRefs := map[string]bool{}
 	for _, f := range res.Findings {
 		if f.Commit == "" {
 			continue // unattributable without a commit; skip (gitleaks always has one)
@@ -102,6 +105,7 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 			if err := w.store.InsertFinding(ctx, scanID, req.RepoID, ref, f); err != nil {
 				return err
 			}
+			findingRefs[ref] = true
 		}
 	}
 
@@ -110,7 +114,23 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 		return err
 	}
 	if w.reconciler != nil {
-		return w.reconciler.ReconcileRepo(ctx, req.RepoID, req.RepoPath)
+		if err := w.reconciler.ReconcileRepo(ctx, req.RepoID, req.RepoPath); err != nil {
+			return err
+		}
+	}
+
+	// Staged refresh (§8.9): record each covered update's result last, after the
+	// verdicts exist, so the promotion sweep never sees CLEAN/FINDINGS before the
+	// verdict that decides eligibility. A failed scan returns above and leaves
+	// the updates PENDING: they are never promoted unscanned (fail closed).
+	for _, u := range req.Updates {
+		state := core.ScanClean
+		if findingRefs[u.StagingRef] {
+			state = core.ScanFindings
+		}
+		if err := w.store.SetRefUpdateScanState(ctx, u.ID, state); err != nil {
+			return err
+		}
 	}
 	return nil
 }

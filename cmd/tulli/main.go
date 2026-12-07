@@ -33,12 +33,14 @@ import (
 
 // backend is the full persistence surface tulli needs: the audit hallway
 // (core.Store), the scan writer (scan.Store), and the reconcile reader
-// (mirror.Store). Both internal/store.Mem and internal/store/pg satisfy it.
+// (mirror.Store), and the staged refresh (mirror.RefreshStore). Both
+// internal/store.Mem and internal/store/pg satisfy it.
 type backend interface {
 	core.Store
 	scan.Store
 	scan.DeepStore
 	mirror.Store
+	mirror.RefreshStore
 	auth.Store
 	web.Store
 }
@@ -86,6 +88,14 @@ func main() {
 		"upstream base: a bare scheme like https:// (default) or a URL prefix for file:// fixtures")
 	reconcile := flag.Duration("reconcile-interval", envDuration("TULLI_RECONCILE_INTERVAL", 30*time.Second),
 		"how often the reconcile safety sweep runs (catches out-of-process verdict/override writes)")
+	refreshEvery := flag.Duration("refresh-interval", envDuration("TULLI_REFRESH_INTERVAL", 24*time.Hour),
+		"how often each mirror is refreshed from upstream into staging (spec §8.9); 0 disables refresh")
+	cooldown := flag.Duration("refresh-cooldown", envDuration("TULLI_REFRESH_COOLDOWN", 72*time.Hour),
+		"how long a staged upstream change waits, from when tulli first saw it, before it is served; 0 = as soon as scanned")
+	ageOut := flag.Duration("refresh-age-out", envDuration("TULLI_REFRESH_AGE_OUT", 90*24*time.Hour),
+		"stop refreshing mirrors nobody pulled for this long")
+	refreshTick := flag.Duration("refresh-tick", envDuration("TULLI_REFRESH_TICK", time.Minute),
+		"how often the refresher looks for due refreshes and promotable updates")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
@@ -136,6 +146,19 @@ func main() {
 	// output goes to the vuln tables + triage queue and NEVER gates (§6.6).
 	deepWorker := scan.NewDeepWorker(scan.NewTrivy(), st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log)
 	go deepWorker.Run(ctx)
+
+	// Staged refresh (spec §8.9): fetch upstream into hidden staging refs, scan
+	// the new commits on the fast lane, and serve them only after the cooldown.
+	if *refreshEvery > 0 {
+		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
+			Interval: *refreshEvery, Cooldown: *cooldown, AgeOut: *ageOut, Tick: *refreshTick,
+		}, log)
+		go refresher.Run(ctx)
+		log.Info("refresh enabled", "interval", refreshEvery.String(), "cooldown", cooldown.String(),
+			"age_out", ageOut.String())
+	} else {
+		log.Warn("refresh disabled: mirrors stay at their first-clone state")
+	}
 
 	// First fetch triggers both lanes.
 	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log)

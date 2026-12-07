@@ -13,10 +13,14 @@ import (
 // commit-attributed finding (gitleaks) is mapped to the ref(s) it quarantines —
 // and attributing a secret to every ref that contains its commit is exactly
 // right, because the blob is cloneable from all of them (§6.7 reachability).
+//
+// Staging refs (IncomingPrefix, §8.9) are included: a secret in a staged update's
+// new commits is attributed to its staging ref, which holds the update back from
+// promotion until the finding is waived.
 func RefsContaining(ctx context.Context, repoPath, commit string) ([]string, error) {
 	cmd := exec.CommandContext(ctx, "git", "--git-dir", repoPath,
 		"for-each-ref", "--contains", commit, "--format=%(refname)",
-		"refs/heads/", "refs/tags/")
+		"refs/heads/", "refs/tags/", IncomingPrefix)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

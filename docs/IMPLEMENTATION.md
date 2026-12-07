@@ -369,6 +369,62 @@ row only for the brief window between "removal requested" and "actually gone":
   path outside root; web `DELETE` marks deleted + is admin-only; the mark→prune→
   cascade arc on real PG.
 
+### §8.9 — Staged refresh, cooldown & promotion (RESOLVED; #12, #26)
+
+Design in spec §8.9. Built in four PRs: git primitives, the `ref_updates` store,
+the refresher (this entry), and the API/UI/CLI surface (#22).
+
+- **Git layer** (`internal/git/refresh.go`). `FetchIncoming` fetches
+  `refs/heads/*` and `refs/tags/*` into `refs/tulli/incoming/` with `--prune`.
+  `DiffIncoming` classifies each difference to the served refs (CREATE,
+  FAST_FORWARD, FORCE, TAG_MOVE, DELETE). `PromoteRef` is a compare-and-swap
+  `update-ref`. `refs/tulli/` is written first into `uploadpack.hideRefs` by
+  every `SetHiddenRefs`, so no quarantine reconcile can un-hide staging.
+- **Refresher** (`internal/mirror/refresher.go`), its own loop in the
+  mirror-owning process (default tick 1 m). Each tick it does two things:
+  - It refreshes due repos: every 24 h plus a stable per-repo jitter of up to
+    10 %, at once on "update now", never if nobody pulled the repo in 90 days.
+    A failed fetch backs off 5 m, 10 m, 20 m, … up to the interval.
+  - It promotes eligible updates.
+- **Scanning the new commits.** One fast-lane scan per refresh covers all
+  pending updates: `--log-opts "<staging refs> --not --branches --tags"`, which
+  is exactly the commits not yet served. `RefsContaining` now includes the
+  staging namespace, so a secret in a staged commit is attributed to its staging
+  ref. The normal verdict pipeline then quarantines that staging ref (a no-op on
+  disk, since it is hidden anyway), and the normal override flow waives it. The
+  worker records each update's scan state last, after verdicts and reconcile, so
+  the sweep never sees CLEAN before the verdict exists.
+- **Eligible** = STAGED (HELD needs a human), scan not pending, staging ref not
+  quarantined, and the cooldown has elapsed since `first_seen_at`, unless
+  `promote_now` is set. `promote_now` skips only the cooldown. A repo-wide block
+  stops promotion for the whole repo. A quarantine on the served ref is left
+  alone: promotion never lifts a block.
+- **One clock.** `first_seen_at` is stamped by the refresher's clock (passed to
+  `StageRefUpdate`), the same clock it measures the cooldown with. That avoids
+  app/DB clock skew and keeps the tests deterministic.
+- **Fail closed.** If the scan fails (for example gitleaks is missing), the
+  update stays PENDING and is never served. Every refresh re-enqueues PENDING
+  updates, so a scan lost to a restart is retried.
+- **After a promotion** the refresher runs `ReconcileRepo` (quarantine and HEAD
+  safety on the new state). If a branch moved, it also runs a deep-lane
+  (trivy) scan.
+- **Notifications** skip staging refs: a held-back update was never served, so
+  nobody pulled it.
+- **Known gap.** A waiver is an override on the *staging* ref. Once promoted,
+  the served ref has no finding rows, which is correct. A future full-history
+  rescan, though, would attribute the waived secret to the served ref, where no
+  override exists. Carrying overrides over on promotion is left for when full
+  rescans exist.
+- **Tests.**
+  - Git primitives against real repos, including CAS refusals and an
+    `ls-remote` check that staging is never advertised.
+  - Store contract on Mem and real PG.
+  - Refresher end to end over real git, with the real scan worker and a stub
+    scanner: cooldown, restart on a newer change, finding blocks until waived,
+    moved tag held until approved, create, delete, promote-now, upstream revert
+    supersedes, repo block stops promotion.
+  - Real gitleaks over the staged range, run in CI.
+
 ---
 
 ## 6. Testing

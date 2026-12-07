@@ -98,8 +98,10 @@ func (s *Store) SetRepoCooldown(ctx context.Context, repoID int64, cooldown *tim
 // rejected exactly this movement before, it is a no-op returning that row with
 // created == false. Otherwise a still-open older update is superseded (its
 // cooldown is not inherited) and a new row is inserted: HELD for a TAG_MOVE,
-// STAGED otherwise, with no scan needed for a deletion.
-func (s *Store) StageRefUpdate(ctx context.Context, repoID int64, ref, oldSHA, newSHA, kind string) (core.RefUpdate, bool, error) {
+// STAGED otherwise, with no scan needed for a deletion. seenAt stamps
+// first_seen_at: the refresher passes its own clock, the same one it measures the
+// cooldown with.
+func (s *Store) StageRefUpdate(ctx context.Context, repoID int64, ref, oldSHA, newSHA, kind string, seenAt time.Time) (core.RefUpdate, bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return core.RefUpdate{}, false, err
@@ -132,7 +134,7 @@ func (s *Store) StageRefUpdate(ctx context.Context, repoID int64, ref, oldSHA, n
 	state, scan := core.InitialRefUpdateState(kind, newSHA)
 	id, err := q.InsertRefUpdate(ctx, sqlc.InsertRefUpdateParams{
 		RepoID: repoID, Ref: ref, OldSha: ptr(oldSHA), NewSha: ptr(newSHA),
-		Kind: kind, ScanState: scan, State: state,
+		Kind: kind, ScanState: scan, State: state, FirstSeenAt: pgTime(seenAt),
 	})
 	if err != nil {
 		return core.RefUpdate{}, false, err

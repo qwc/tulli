@@ -25,7 +25,7 @@ type RefreshStore interface {
 	RequestRefresh(ctx context.Context, repoID int64, at time.Time) (bool, error)
 	SetRepoCooldown(ctx context.Context, repoID int64, cooldown *time.Duration) (bool, error)
 
-	StageRefUpdate(ctx context.Context, repoID int64, ref, oldSHA, newSHA, kind string) (core.RefUpdate, bool, error)
+	StageRefUpdate(ctx context.Context, repoID int64, ref, oldSHA, newSHA, kind string, seenAt time.Time) (core.RefUpdate, bool, error)
 	SupersedeOpenRefUpdatesExcept(ctx context.Context, repoID int64, keep []string) (int64, error)
 	OpenRefUpdates(ctx context.Context, repoID int64) ([]core.RefUpdate, error)
 	SetRefUpdateScanState(ctx context.Context, id int64, state string) error
@@ -53,9 +53,11 @@ func RefUpdates(t *testing.T, s RefreshStore) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	seen := time.Now().Truncate(time.Second)
 	stage := func(ref, oldSHA, newSHA, kind string) (core.RefUpdate, bool) {
 		t.Helper()
-		u, created, err := s.StageRefUpdate(ctx, repo, ref, oldSHA, newSHA, kind)
+		seen = seen.Add(time.Minute)
+		u, created, err := s.StageRefUpdate(ctx, repo, ref, oldSHA, newSHA, kind, seen)
 		if err != nil {
 			t.Fatalf("stage %s: %v", ref, err)
 		}
@@ -101,8 +103,11 @@ func RefUpdates(t *testing.T, s RefreshStore) {
 	if old := get(ff.ID); old.State != core.UpdateSuperseded || old.DecidedAt.IsZero() {
 		t.Fatalf("older update = %+v, want SUPERSEDED with decided_at", old)
 	}
-	if newer.FirstSeenAt.Before(ff.FirstSeenAt) {
-		t.Fatalf("superseding update inherited an older first_seen_at")
+	if !newer.FirstSeenAt.After(ff.FirstSeenAt) {
+		t.Fatalf("superseding update kept first_seen_at %v (older: %v); its cooldown must restart", newer.FirstSeenAt, ff.FirstSeenAt)
+	}
+	if again.FirstSeenAt != ff.FirstSeenAt {
+		t.Fatalf("a no-op restage changed first_seen_at")
 	}
 
 	open, err := s.OpenRefUpdates(ctx, repo)
