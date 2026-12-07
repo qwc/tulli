@@ -2,6 +2,24 @@
 
 Tests, CI and code layout. For running tulli, see [running.md](running.md).
 
+## Workflow
+
+`main` is protected: nobody pushes to it directly. Every change goes through a
+pull request:
+
+1. Branch off `main` (`feat/…`, `fix/…`, `docs/…`, `ci/…`), one topic per branch,
+   ideally one Forgejo issue per PR.
+2. Commit in small, meaningful steps; put `Closes #N` in the PR description (or a
+   commit message) so the issue closes on merge.
+3. Open the PR against `main`. CI must be green before it can merge: the
+   `CI / test` and `CI / image` checks are required.
+4. Merge with **rebase**, the only merge style enabled. PR commits land on `main`
+   as they are, with linear history and no merge commits. The branch is deleted
+   after merging.
+
+A push to `main` (that is, a merge) runs CI again and publishes the image via
+`release.yml`.
+
 ## Tests
 
 ```sh
