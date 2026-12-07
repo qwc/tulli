@@ -108,6 +108,7 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 		SourceIP: clientIP(r),
 		Status:   cw.status(),
 		Bytes:    cw.n,
+		Scan:     adm.Scan,
 	})
 }
 

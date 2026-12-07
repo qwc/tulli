@@ -207,7 +207,7 @@ func (s *Server) runGit(ctx context.Context, ch ssh.Channel, command, gitProtoco
 	code := exitCode(cmd.Run())
 	exit(ch, code)
 
-	s.gate.FinishAudit(ctx, core.Access{RepoID: adm.RepoID, UserID: adm.UserID, SourceIP: srcIP, Status: 200, Bytes: cw.n})
+	s.gate.FinishAudit(ctx, core.Access{RepoID: adm.RepoID, UserID: adm.UserID, SourceIP: srcIP, Status: 200, Bytes: cw.n, Scan: adm.Scan})
 }
 
 // countWriter counts the bytes streamed to the client for the audit trail.

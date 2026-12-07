@@ -22,6 +22,12 @@ type Admission struct {
 	UserID   int64  // resolved principal for the audit trail (0 = anonymous)
 	Verb     string
 	BlockMsg string // remote: message when !Allowed (spec §3.3)
+	// Scan is the fail-open-once scan owed for a just-created mirror (nil
+	// otherwise). The transport hands it back through Access.Scan so it is
+	// enqueued only AFTER the fetch was served — otherwise a fast scan could
+	// retro-quarantine a ref before this very fetch's advertisement is built,
+	// breaking the "first fetch is served" contract (spec §7).
+	Scan *ScanRequest
 }
 
 // RepoInfo identifies a mirrored repo for the reconcile sweep (id + on-disk path)
@@ -41,6 +47,7 @@ type Access struct {
 	SourceIP string
 	Status   int
 	Bytes    int64
+	Scan     *ScanRequest // Admission.Scan, passed through: enqueued once served
 }
 
 // VulnMatch is the read model for a CVE match on a repo (spec §8.5): a package
@@ -228,11 +235,12 @@ func (g *Gatekeeper) Admit(ctx context.Context, ref git.RepoRef, verb string, id
 	// Fail-open-once (spec §7): the first fetch of a freshly-mirrored repo is
 	// served now and scanned asynchronously; a HIGH secret retro-quarantines it
 	// for the next fetch. Only on creation, so a warm cache never re-scans here.
+	// The scan is handed back, not enqueued: FinishAudit enqueues it once served.
+	adm = Admission{Allowed: true, RepoPath: dir, RepoID: repoID, Verb: verb}
 	if created && g.enqueuer != nil {
-		g.enqueuer.Enqueue(ScanRequest{RepoID: repoID, RepoPath: dir})
+		adm.Scan = &ScanRequest{RepoID: repoID, RepoPath: dir}
 	}
-
-	return Admission{Allowed: true, RepoPath: dir, RepoID: repoID, Verb: verb}, nil
+	return adm, nil
 }
 
 // blockMsg composes the operator message git shows for a repo-wide quarantine.
@@ -243,9 +251,13 @@ func blockMsg(reason string) string {
 	return "tulli: repo QUARANTINED — " + reason
 }
 
-// FinishAudit records a served fetch. Best-effort: audit-store errors are logged,
-// never surfaced to the client.
+// FinishAudit runs after a fetch was served: it enqueues the fail-open-once scan
+// the admission owed (if any) and records the access. Best-effort: audit-store
+// errors are logged, never surfaced to the client.
 func (g *Gatekeeper) FinishAudit(ctx context.Context, a Access) {
+	if a.Scan != nil && g.enqueuer != nil {
+		g.enqueuer.Enqueue(*a.Scan)
+	}
 	if a.RepoID == 0 {
 		return // repo wasn't recorded; nothing to attribute the event to
 	}

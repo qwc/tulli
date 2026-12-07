@@ -279,40 +279,53 @@ func TestAdmit_CleanServesWithoutHiding(t *testing.T) {
 	}
 }
 
-// Fail-open-once: a freshly-created mirror triggers exactly one async scan; a
-// warm-cache hit (created == false) triggers none.
-func TestAdmit_EnqueuesScanOnlyOnCreate(t *testing.T) {
-	t.Run("created", func(t *testing.T) {
+// Fail-open-once: a freshly-created mirror owes exactly one async scan; a
+// warm-cache hit (created == false) owes none. Admit only hands the scan back —
+// it must not enqueue before the fetch is served (FinishAudit does that).
+func TestAdmit_OwesScanOnlyOnCreate(t *testing.T) {
+	admit := func(t *testing.T, created bool, fs *fakeStore) (Admission, *fakeEnqueuer) {
+		t.Helper()
 		enq := &fakeEnqueuer{}
-		g := New(&fakeMirror{dir: "/m/x.git", created: true}, &fakeStore{repoID: 7}, enq, discardLogger())
-		if _, err := g.Admit(context.Background(), git.RepoRef{Host: "h", Path: "o/r"}, git.VerbInfoRefs, auth.Anonymous); err != nil {
+		g := New(&fakeMirror{dir: "/m/x.git", created: created}, fs, enq, discardLogger())
+		adm, err := g.Admit(context.Background(), git.RepoRef{Host: "h", Path: "o/r"}, git.VerbInfoRefs, auth.Anonymous)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if len(enq.reqs) != 1 || enq.reqs[0].RepoID != 7 || enq.reqs[0].RepoPath != "/m/x.git" {
-			t.Fatalf("enqueued = %+v, want one scan of repo 7", enq.reqs)
+		if len(enq.reqs) != 0 {
+			t.Fatalf("Admit must not enqueue before serving; got %+v", enq.reqs)
+		}
+		return adm, enq
+	}
+	t.Run("created", func(t *testing.T) {
+		adm, _ := admit(t, true, &fakeStore{repoID: 7})
+		if adm.Scan == nil || adm.Scan.RepoID != 7 || adm.Scan.RepoPath != "/m/x.git" {
+			t.Fatalf("Scan = %+v, want a scan of repo 7", adm.Scan)
 		}
 	})
 	t.Run("cache hit", func(t *testing.T) {
-		enq := &fakeEnqueuer{}
-		g := New(&fakeMirror{dir: "/m/x.git", created: false}, &fakeStore{repoID: 7}, enq, discardLogger())
-		if _, err := g.Admit(context.Background(), git.RepoRef{Host: "h", Path: "o/r"}, git.VerbInfoRefs, auth.Anonymous); err != nil {
-			t.Fatal(err)
-		}
-		if len(enq.reqs) != 0 {
-			t.Fatalf("cache hit must not enqueue a scan; got %+v", enq.reqs)
+		if adm, _ := admit(t, false, &fakeStore{repoID: 7}); adm.Scan != nil {
+			t.Fatalf("cache hit must not owe a scan; got %+v", adm.Scan)
 		}
 	})
-	t.Run("quarantined repo does not enqueue", func(t *testing.T) {
-		enq := &fakeEnqueuer{}
-		fs := &fakeStore{repoID: 7, verdict: Verdict{RepoBlocked: true}}
-		g := New(&fakeMirror{dir: "/m/x.git", created: true}, fs, enq, discardLogger())
-		if _, err := g.Admit(context.Background(), git.RepoRef{Host: "h", Path: "o/r"}, git.VerbInfoRefs, auth.Anonymous); err != nil {
-			t.Fatal(err)
-		}
-		if len(enq.reqs) != 0 {
-			t.Fatalf("a blocked repo should not enqueue a fetch-triggered scan; got %+v", enq.reqs)
+	t.Run("quarantined repo owes no scan", func(t *testing.T) {
+		if adm, _ := admit(t, true, &fakeStore{repoID: 7, verdict: Verdict{RepoBlocked: true}}); adm.Scan != nil {
+			t.Fatalf("a blocked repo should not owe a fetch-triggered scan; got %+v", adm.Scan)
 		}
 	})
+}
+
+// The owed scan is enqueued by FinishAudit, i.e. only after the fetch was served.
+func TestFinishAudit_EnqueuesOwedScan(t *testing.T) {
+	enq := &fakeEnqueuer{}
+	g := New(&fakeMirror{}, &fakeStore{}, enq, discardLogger())
+	g.FinishAudit(context.Background(), Access{RepoID: 7, Status: 200})
+	if len(enq.reqs) != 0 {
+		t.Fatalf("no owed scan, nothing to enqueue; got %+v", enq.reqs)
+	}
+	g.FinishAudit(context.Background(), Access{RepoID: 7, Status: 200, Scan: &ScanRequest{RepoID: 7, RepoPath: "/m/x.git"}})
+	if len(enq.reqs) != 1 || enq.reqs[0].RepoID != 7 {
+		t.Fatalf("enqueued = %+v, want one scan of repo 7", enq.reqs)
+	}
 }
 
 func TestFinishAudit_RecordsEvent(t *testing.T) {
