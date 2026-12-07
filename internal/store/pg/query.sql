@@ -224,3 +224,80 @@ SELECT ref, reason FROM (
     ORDER BY repo_id, ref, decided_at DESC
 ) cur
 WHERE decision = 'QUARANTINED';
+
+-- Staged refresh, cooldown & promotion (spec §8.9; #12, #22, #26).
+
+-- name: RefreshCandidates :many
+-- Every live repo with what the refresher needs to decide whether it is due.
+SELECT r.id, r.upstream_url, r.mirror_path, r.first_seen, r.last_synced,
+       r.refresh_requested_at, r.refresh_cooldown_s,
+       (SELECT MAX(a.ts) FROM access_events a WHERE a.repo_id = r.id)::timestamptz AS last_pulled
+FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.id;
+
+-- name: MarkRefreshed :exec
+-- Record a successful refresh that started at $2. An "update now" request made
+-- after the refresh started survives, so it is not silently swallowed.
+UPDATE repos SET last_synced = sqlc.arg('started_at'),
+    refresh_requested_at = CASE WHEN refresh_requested_at <= sqlc.arg('started_at') THEN NULL
+                                ELSE refresh_requested_at END
+WHERE id = sqlc.arg('id');
+
+-- name: RequestRefresh :execrows
+-- "Update now" (#22): record the intent; the refresher picks it up.
+UPDATE repos SET refresh_requested_at = sqlc.arg('at') WHERE id = sqlc.arg('id') AND deleted_at IS NULL;
+
+-- name: SetRepoCooldown :execrows
+UPDATE repos SET refresh_cooldown_s = sqlc.narg('seconds') WHERE id = sqlc.arg('id');
+
+-- name: OpenRefUpdateForRef :one
+SELECT * FROM ref_updates
+WHERE repo_id = $1 AND ref = $2 AND state IN ('STAGED','HELD')
+FOR UPDATE;
+
+-- name: LatestClosedRefUpdate :one
+SELECT * FROM ref_updates
+WHERE repo_id = $1 AND ref = $2 AND state NOT IN ('STAGED','HELD')
+ORDER BY id DESC LIMIT 1;
+
+-- name: SupersedeRefUpdate :exec
+UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW() WHERE id = $1;
+
+-- name: InsertRefUpdate :one
+INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state)
+VALUES ($1, $2, sqlc.narg('old_sha'), sqlc.narg('new_sha'), $3, $4, $5)
+RETURNING id;
+
+-- name: SupersedeOpenRefUpdatesExcept :execrows
+-- Upstream went back to what is served: close open updates for every ref that no
+-- longer differs.
+UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW()
+WHERE repo_id = sqlc.arg('repo_id') AND state IN ('STAGED','HELD')
+  AND NOT (ref = ANY(sqlc.arg('keep')::text[]));
+
+-- name: OpenRefUpdates :many
+SELECT * FROM ref_updates WHERE repo_id = $1 AND state IN ('STAGED','HELD') ORDER BY ref;
+
+-- name: SetRefUpdateScanState :exec
+UPDATE ref_updates SET scan_state = $2 WHERE id = $1;
+
+-- name: ResolveRefUpdate :execrows
+-- Close an open update (PROMOTED / REJECTED / SUPERSEDED). An automatic decision
+-- (NULL actor/reason) keeps an earlier human's actor and reason, e.g. the
+-- reviewer who accepted a held tag move.
+UPDATE ref_updates SET state = sqlc.arg('state'), decided_at = NOW(),
+    decided_by = COALESCE(sqlc.narg('decided_by'), decided_by),
+    reason = COALESCE(sqlc.narg('reason'), reason)
+WHERE id = sqlc.arg('id') AND state IN ('STAGED','HELD');
+
+-- name: ApproveRefUpdate :execrows
+-- A human releases an open update: a HELD one goes back to STAGED, and
+-- promote_now additionally skips the cooldown. Scans must still be clean.
+UPDATE ref_updates SET state = 'STAGED', promote_now = promote_now OR sqlc.arg('promote_now'),
+    decided_by = sqlc.narg('decided_by'), decided_at = NOW(), reason = sqlc.narg('reason')
+WHERE id = sqlc.arg('id') AND state IN ('STAGED','HELD');
+
+-- name: RefUpdateByID :one
+SELECT * FROM ref_updates WHERE id = $1;
+
+-- name: ListRefUpdates :many
+SELECT * FROM ref_updates WHERE repo_id = $1 ORDER BY id DESC LIMIT $2;

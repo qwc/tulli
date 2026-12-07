@@ -83,14 +83,32 @@ type Override struct {
 	CreatedAt   pgtype.Timestamptz
 }
 
-type Repo struct {
+type RefUpdate struct {
 	ID          int64
-	UpstreamUrl string
-	MirrorPath  string
-	FirstSeen   pgtype.Timestamptz
-	LastSynced  pgtype.Timestamptz
-	ScanFloor   pgtype.Timestamptz
-	DeletedAt   pgtype.Timestamptz
+	RepoID      int64
+	Ref         string
+	OldSha      *string
+	NewSha      *string
+	Kind        string
+	FirstSeenAt pgtype.Timestamptz
+	ScanState   string
+	State       string
+	PromoteNow  bool
+	DecidedBy   *int64
+	DecidedAt   pgtype.Timestamptz
+	Reason      *string
+}
+
+type Repo struct {
+	ID                 int64
+	UpstreamUrl        string
+	MirrorPath         string
+	FirstSeen          pgtype.Timestamptz
+	LastSynced         pgtype.Timestamptz
+	ScanFloor          pgtype.Timestamptz
+	DeletedAt          pgtype.Timestamptz
+	RefreshRequestedAt pgtype.Timestamptz
+	RefreshCooldownS   *int32
 }
 
 type RepoRef struct {

@@ -61,6 +61,34 @@ func (q *Queries) AffectedRefs(ctx context.Context, repoID *int64) ([]*string, e
 	return items, nil
 }
 
+const approveRefUpdate = `-- name: ApproveRefUpdate :execrows
+UPDATE ref_updates SET state = 'STAGED', promote_now = promote_now OR $1,
+    decided_by = $2, decided_at = NOW(), reason = $3
+WHERE id = $4 AND state IN ('STAGED','HELD')
+`
+
+type ApproveRefUpdateParams struct {
+	PromoteNow bool
+	DecidedBy  *int64
+	Reason     *string
+	ID         int64
+}
+
+// A human releases an open update: a HELD one goes back to STAGED, and
+// promote_now additionally skips the cooldown. Scans must still be clean.
+func (q *Queries) ApproveRefUpdate(ctx context.Context, arg ApproveRefUpdateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, approveRefUpdate,
+		arg.PromoteNow,
+		arg.DecidedBy,
+		arg.Reason,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const currentDecision = `-- name: CurrentDecision :one
 SELECT decision FROM verdicts
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -322,6 +350,37 @@ func (q *Queries) InsertOverride(ctx context.Context, arg InsertOverrideParams) 
 	return err
 }
 
+const insertRefUpdate = `-- name: InsertRefUpdate :one
+INSERT INTO ref_updates (repo_id, ref, old_sha, new_sha, kind, scan_state, state)
+VALUES ($1, $2, $6, $7, $3, $4, $5)
+RETURNING id
+`
+
+type InsertRefUpdateParams struct {
+	RepoID    int64
+	Ref       string
+	Kind      string
+	ScanState string
+	State     string
+	OldSha    *string
+	NewSha    *string
+}
+
+func (q *Queries) InsertRefUpdate(ctx context.Context, arg InsertRefUpdateParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertRefUpdate,
+		arg.RepoID,
+		arg.Ref,
+		arg.Kind,
+		arg.ScanState,
+		arg.State,
+		arg.OldSha,
+		arg.NewSha,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const insertSSHKey = `-- name: InsertSSHKey :exec
 INSERT INTO ssh_keys (user_id, fingerprint, pubkey) VALUES ($1, $2, $3)
 `
@@ -443,6 +502,38 @@ func (q *Queries) InsertVerdict(ctx context.Context, arg InsertVerdictParams) er
 	return err
 }
 
+const latestClosedRefUpdate = `-- name: LatestClosedRefUpdate :one
+SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates
+WHERE repo_id = $1 AND ref = $2 AND state NOT IN ('STAGED','HELD')
+ORDER BY id DESC LIMIT 1
+`
+
+type LatestClosedRefUpdateParams struct {
+	RepoID int64
+	Ref    string
+}
+
+func (q *Queries) LatestClosedRefUpdate(ctx context.Context, arg LatestClosedRefUpdateParams) (RefUpdate, error) {
+	row := q.db.QueryRow(ctx, latestClosedRefUpdate, arg.RepoID, arg.Ref)
+	var i RefUpdate
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.OldSha,
+		&i.NewSha,
+		&i.Kind,
+		&i.FirstSeenAt,
+		&i.ScanState,
+		&i.State,
+		&i.PromoteNow,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
 const listPendingTriage = `-- name: ListPendingTriage :many
 SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity
 FROM triage tr
@@ -483,6 +574,49 @@ func (q *Queries) ListPendingTriage(ctx context.Context) ([]ListPendingTriageRow
 			&i.Purl,
 			&i.SourceID,
 			&i.Severity,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRefUpdates = `-- name: ListRefUpdates :many
+SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates WHERE repo_id = $1 ORDER BY id DESC LIMIT $2
+`
+
+type ListRefUpdatesParams struct {
+	RepoID int64
+	Limit  int32
+}
+
+func (q *Queries) ListRefUpdates(ctx context.Context, arg ListRefUpdatesParams) ([]RefUpdate, error) {
+	rows, err := q.db.Query(ctx, listRefUpdates, arg.RepoID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefUpdate
+	for rows.Next() {
+		var i RefUpdate
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Ref,
+			&i.OldSha,
+			&i.NewSha,
+			&i.Kind,
+			&i.FirstSeenAt,
+			&i.ScanState,
+			&i.State,
+			&i.PromoteNow,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.Reason,
 		); err != nil {
 			return nil, err
 		}
@@ -605,6 +739,25 @@ func (q *Queries) ManualBlockRefs(ctx context.Context, repoID int64) ([]*string,
 	return items, nil
 }
 
+const markRefreshed = `-- name: MarkRefreshed :exec
+UPDATE repos SET last_synced = $1,
+    refresh_requested_at = CASE WHEN refresh_requested_at <= $1 THEN NULL
+                                ELSE refresh_requested_at END
+WHERE id = $2
+`
+
+type MarkRefreshedParams struct {
+	StartedAt pgtype.Timestamptz
+	ID        int64
+}
+
+// Record a successful refresh that started at $2. An "update now" request made
+// after the refresh started survives, so it is not silently swallowed.
+func (q *Queries) MarkRefreshed(ctx context.Context, arg MarkRefreshedParams) error {
+	_, err := q.db.Exec(ctx, markRefreshed, arg.StartedAt, arg.ID)
+	return err
+}
+
 const markRepoDeleted = `-- name: MarkRepoDeleted :exec
 UPDATE repos SET deleted_at = NOW() WHERE id = $1
 `
@@ -613,6 +766,76 @@ UPDATE repos SET deleted_at = NOW() WHERE id = $1
 func (q *Queries) MarkRepoDeleted(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markRepoDeleted, id)
 	return err
+}
+
+const openRefUpdateForRef = `-- name: OpenRefUpdateForRef :one
+SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates
+WHERE repo_id = $1 AND ref = $2 AND state IN ('STAGED','HELD')
+FOR UPDATE
+`
+
+type OpenRefUpdateForRefParams struct {
+	RepoID int64
+	Ref    string
+}
+
+func (q *Queries) OpenRefUpdateForRef(ctx context.Context, arg OpenRefUpdateForRefParams) (RefUpdate, error) {
+	row := q.db.QueryRow(ctx, openRefUpdateForRef, arg.RepoID, arg.Ref)
+	var i RefUpdate
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.OldSha,
+		&i.NewSha,
+		&i.Kind,
+		&i.FirstSeenAt,
+		&i.ScanState,
+		&i.State,
+		&i.PromoteNow,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const openRefUpdates = `-- name: OpenRefUpdates :many
+SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates WHERE repo_id = $1 AND state IN ('STAGED','HELD') ORDER BY ref
+`
+
+func (q *Queries) OpenRefUpdates(ctx context.Context, repoID int64) ([]RefUpdate, error) {
+	rows, err := q.db.Query(ctx, openRefUpdates, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefUpdate
+	for rows.Next() {
+		var i RefUpdate
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Ref,
+			&i.OldSha,
+			&i.NewSha,
+			&i.Kind,
+			&i.FirstSeenAt,
+			&i.ScanState,
+			&i.State,
+			&i.PromoteNow,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const openTriageIfAbsent = `-- name: OpenTriageIfAbsent :exec
@@ -770,6 +993,81 @@ func (q *Queries) RecordNotificationForLatestVerdict(ctx context.Context, arg Re
 	return id, err
 }
 
+const refUpdateByID = `-- name: RefUpdateByID :one
+SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates WHERE id = $1
+`
+
+func (q *Queries) RefUpdateByID(ctx context.Context, id int64) (RefUpdate, error) {
+	row := q.db.QueryRow(ctx, refUpdateByID, id)
+	var i RefUpdate
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.OldSha,
+		&i.NewSha,
+		&i.Kind,
+		&i.FirstSeenAt,
+		&i.ScanState,
+		&i.State,
+		&i.PromoteNow,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.Reason,
+	)
+	return i, err
+}
+
+const refreshCandidates = `-- name: RefreshCandidates :many
+
+SELECT r.id, r.upstream_url, r.mirror_path, r.first_seen, r.last_synced,
+       r.refresh_requested_at, r.refresh_cooldown_s,
+       (SELECT MAX(a.ts) FROM access_events a WHERE a.repo_id = r.id)::timestamptz AS last_pulled
+FROM repos r WHERE r.deleted_at IS NULL ORDER BY r.id
+`
+
+type RefreshCandidatesRow struct {
+	ID                 int64
+	UpstreamUrl        string
+	MirrorPath         string
+	FirstSeen          pgtype.Timestamptz
+	LastSynced         pgtype.Timestamptz
+	RefreshRequestedAt pgtype.Timestamptz
+	RefreshCooldownS   *int32
+	LastPulled         pgtype.Timestamptz
+}
+
+// Staged refresh, cooldown & promotion (spec §8.9; #12, #22, #26).
+// Every live repo with what the refresher needs to decide whether it is due.
+func (q *Queries) RefreshCandidates(ctx context.Context) ([]RefreshCandidatesRow, error) {
+	rows, err := q.db.Query(ctx, refreshCandidates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefreshCandidatesRow
+	for rows.Next() {
+		var i RefreshCandidatesRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UpstreamUrl,
+			&i.MirrorPath,
+			&i.FirstSeen,
+			&i.LastSynced,
+			&i.RefreshRequestedAt,
+			&i.RefreshCooldownS,
+			&i.LastPulled,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const repoByID = `-- name: RepoByID :one
 SELECT id, upstream_url, mirror_path FROM repos WHERE id = $1
 `
@@ -785,6 +1083,85 @@ func (q *Queries) RepoByID(ctx context.Context, id int64) (RepoByIDRow, error) {
 	var i RepoByIDRow
 	err := row.Scan(&i.ID, &i.UpstreamUrl, &i.MirrorPath)
 	return i, err
+}
+
+const requestRefresh = `-- name: RequestRefresh :execrows
+UPDATE repos SET refresh_requested_at = $1 WHERE id = $2 AND deleted_at IS NULL
+`
+
+type RequestRefreshParams struct {
+	At pgtype.Timestamptz
+	ID int64
+}
+
+// "Update now" (#22): record the intent; the refresher picks it up.
+func (q *Queries) RequestRefresh(ctx context.Context, arg RequestRefreshParams) (int64, error) {
+	result, err := q.db.Exec(ctx, requestRefresh, arg.At, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resolveRefUpdate = `-- name: ResolveRefUpdate :execrows
+UPDATE ref_updates SET state = $1, decided_at = NOW(),
+    decided_by = COALESCE($2, decided_by),
+    reason = COALESCE($3, reason)
+WHERE id = $4 AND state IN ('STAGED','HELD')
+`
+
+type ResolveRefUpdateParams struct {
+	State     string
+	DecidedBy *int64
+	Reason    *string
+	ID        int64
+}
+
+// Close an open update (PROMOTED / REJECTED / SUPERSEDED). An automatic decision
+// (NULL actor/reason) keeps an earlier human's actor and reason, e.g. the
+// reviewer who accepted a held tag move.
+func (q *Queries) ResolveRefUpdate(ctx context.Context, arg ResolveRefUpdateParams) (int64, error) {
+	result, err := q.db.Exec(ctx, resolveRefUpdate,
+		arg.State,
+		arg.DecidedBy,
+		arg.Reason,
+		arg.ID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const setRefUpdateScanState = `-- name: SetRefUpdateScanState :exec
+UPDATE ref_updates SET scan_state = $2 WHERE id = $1
+`
+
+type SetRefUpdateScanStateParams struct {
+	ID        int64
+	ScanState string
+}
+
+func (q *Queries) SetRefUpdateScanState(ctx context.Context, arg SetRefUpdateScanStateParams) error {
+	_, err := q.db.Exec(ctx, setRefUpdateScanState, arg.ID, arg.ScanState)
+	return err
+}
+
+const setRepoCooldown = `-- name: SetRepoCooldown :execrows
+UPDATE repos SET refresh_cooldown_s = $1 WHERE id = $2
+`
+
+type SetRepoCooldownParams struct {
+	Seconds *int32
+	ID      int64
+}
+
+func (q *Queries) SetRepoCooldown(ctx context.Context, arg SetRepoCooldownParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setRepoCooldown, arg.Seconds, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const setTriageStatus = `-- name: SetTriageStatus :exec
@@ -806,6 +1183,36 @@ func (q *Queries) SetTriageStatus(ctx context.Context, arg SetTriageStatusParams
 		arg.Reviewer,
 		arg.Note,
 	)
+	return err
+}
+
+const supersedeOpenRefUpdatesExcept = `-- name: SupersedeOpenRefUpdatesExcept :execrows
+UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW()
+WHERE repo_id = $1 AND state IN ('STAGED','HELD')
+  AND NOT (ref = ANY($2::text[]))
+`
+
+type SupersedeOpenRefUpdatesExceptParams struct {
+	RepoID int64
+	Keep   []string
+}
+
+// Upstream went back to what is served: close open updates for every ref that no
+// longer differs.
+func (q *Queries) SupersedeOpenRefUpdatesExcept(ctx context.Context, arg SupersedeOpenRefUpdatesExceptParams) (int64, error) {
+	result, err := q.db.Exec(ctx, supersedeOpenRefUpdatesExcept, arg.RepoID, arg.Keep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const supersedeRefUpdate = `-- name: SupersedeRefUpdate :exec
+UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW() WHERE id = $1
+`
+
+func (q *Queries) SupersedeRefUpdate(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, supersedeRefUpdate, id)
 	return err
 }
 

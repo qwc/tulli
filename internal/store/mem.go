@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sort"
 	"sync"
+	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
@@ -49,6 +50,11 @@ type Mem struct {
 	nextMatch     int64
 	nextTriage    int64
 	nextVerdict   int64
+
+	// Staged refresh (spec §8.9), see mem_refresh.go.
+	refresh       map[int64]*memRepoRefresh // repo_id -> refresh bookkeeping
+	refUpdates    []core.RefUpdate          // ascending id
+	nextRefUpdate int64
 }
 
 type memVuln struct{ source, sourceID, severity, summary string }
@@ -117,6 +123,7 @@ func NewMem() *Mem {
 		triageByMatch: make(map[int64]int64),
 		triageByID:    make(map[int64]memTriage),
 		notified:      make(map[int64]bool),
+		refresh:       make(map[int64]*memRepoRefresh),
 	}
 }
 
@@ -130,6 +137,7 @@ func (m *Mem) UpsertRepo(_ context.Context, upstreamURL, mirrorPath string) (int
 	m.next++
 	m.repos[upstreamURL] = m.next
 	m.paths[m.next] = mirrorPath
+	m.refreshOf(m.next) // first_seen
 	return m.next, nil
 }
 
@@ -137,6 +145,9 @@ func (m *Mem) InsertAccessEvent(_ context.Context, a core.Access) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, a)
+	if _, ok := m.paths[a.RepoID]; ok {
+		m.refreshOf(a.RepoID).lastPulled = time.Now()
+	}
 	return nil
 }
 
@@ -281,6 +292,14 @@ func (m *Mem) DeleteRepo(_ context.Context, id int64) error {
 	delete(m.findings, id)
 	delete(m.overrides, id)
 	delete(m.blocks, id)
+	delete(m.refresh, id)
+	kept := m.refUpdates[:0]
+	for _, u := range m.refUpdates {
+		if u.RepoID != id {
+			kept = append(kept, u)
+		}
+	}
+	m.refUpdates = kept
 	return nil
 }
 

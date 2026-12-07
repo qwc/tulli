@@ -1,0 +1,23 @@
+package pg
+
+import (
+	"context"
+	"testing"
+
+	"codeberg.org/qwc/tulli/internal/store/storetest"
+)
+
+var _ storetest.RefreshStore = (*Store)(nil)
+
+// The staged-refresh contract (spec §8.9) against a real Postgres: the same
+// checks internal/store.Mem passes, so the two cannot drift.
+func TestPG_RefreshContract(t *testing.T) {
+	dsn := startPG(t)
+	s, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	t.Run("RefUpdates", func(t *testing.T) { storetest.RefUpdates(t, s) })
+	t.Run("RefreshScheduling", func(t *testing.T) { storetest.RefreshScheduling(t, s) })
+}
