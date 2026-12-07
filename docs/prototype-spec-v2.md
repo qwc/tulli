@@ -676,7 +676,9 @@ spike local IO all at once.
 
 - Refresh is the **trigger** for the on-update pipeline (§8.2): new commits →
   gitleaks `old..new`; new/changed tips → SBOM regen (§8.5); new refs recorded
-  in `repo_refs`.
+  in `repo_refs`. Refresh fetches into a **hidden staging namespace**, never
+  straight into the served refs; updates are promoted only after scan + cooldown
+  (§8.9).
 - It is **distinct** from the vuln re-match sweep (§8.5): refresh brings *new
   code* (needs the network + git); re-match re-checks *unchanged code* against a
   drifted DB (needs neither the network nor the repo). Two timers, two purposes.
@@ -698,6 +700,103 @@ last-pull ≥ now − age-out (§8.3) and commit-date ≥ `scan_floor`. Age-out 
 **uniformly, including `main`** (re-activation is automatic — no safety loss); a
 per-repo **pin** list forces always-sweep for refs an admin wants monitored
 regardless of pull recency.
+
+
+### 8.9 Staged refresh, cooldown & promotion (decided 2026-12-07; #12, #22, #26)
+
+**Problem.** A refresh that fetches upstream straight into the served refs makes
+every upstream change visible to clients right away. That includes a release
+poisoned an hour ago. Fast supply-chain attacks (hijacked maintainer account,
+malicious release) are usually caught by the community within hours to days.
+A consumer that waits a little is protected for free.
+
+**Decision: fetch now, serve later.** tulli separates *knowing about* an
+upstream change from *serving* it:
+
+```
+upstream ──refresh──▶ refs/tulli/incoming/{heads,tags}/*   hidden (hideRefs refs/tulli/)
+                            │
+                            │  on-update scans (gitleaks old..new, trivy on new tips)
+                            │  + cooldown elapsed since tulli FIRST SAW the update
+                            ▼
+                      promote: update-ref refs/heads/* , refs/tags/*   served
+```
+
+- **Refresh** = `git fetch` with refspecs
+  `+refs/heads/*:refs/tulli/incoming/heads/*` and
+  `+refs/tags/*:refs/tulli/incoming/tags/*`. Same object store, so promoting is
+  just moving a ref pointer, at no cost. `refs/tulli/` is always hidden, and git
+  refuses wants for unadvertised OIDs (§6.4), so staged objects can't be fetched
+  by SHA either. That's also low-stakes: the commit is public upstream anyway.
+- **Every ref movement** (create, fast-forward, force-push, tag move, delete)
+  becomes a `ref_updates` row, the promotion queue and the audit trail of
+  upstream history at once:
+
+  ```sql
+  CREATE TABLE ref_updates (
+      id            BIGSERIAL PRIMARY KEY,
+      repo_id       BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+      ref           TEXT NOT NULL,                -- served name, e.g. refs/tags/v1.2.3
+      old_sha       TEXT,                         -- NULL = new ref
+      new_sha       TEXT,                         -- NULL = deleted upstream
+      kind          TEXT NOT NULL CHECK (kind IN ('CREATE','FAST_FORWARD','FORCE','TAG_MOVE','DELETE')),
+      first_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      scan_state    TEXT NOT NULL DEFAULT 'PENDING' CHECK (scan_state IN ('PENDING','CLEAN','FINDINGS')),
+      state         TEXT NOT NULL DEFAULT 'STAGED'
+                    CHECK (state IN ('STAGED','HELD','PROMOTED','SUPERSEDED','REJECTED')),
+      decided_by    BIGINT REFERENCES users(id),  -- NULL = automatic
+      decided_at    TIMESTAMPTZ,
+      reason        TEXT
+  );
+  ```
+
+  A newer update to the same ref supersedes a still-staged older one. Its
+  cooldown restarts, so an attacker can't "age" a payload by pushing it early.
+
+**Rules.**
+
+1. **The cooldown counts from tulli's `first_seen_at`, never the commit or tag
+   date.** Commit dates are attacker-controlled and trivially backdated.
+   Default **72 h**, overridable per repo (`0` = promote as soon as scanned).
+2. **Scan first, then serve.** An update is promoted only when its scans are
+   done and clean. A HIGH finding means it is **never promoted**: clients keep
+   the last good tip, and the finding goes to the UI as usual. A reviewer can
+   waive the finding (override, §6.7), which makes the update eligible again.
+   For updates this replaces fail-open-once with *never served*.
+3. **A moved tag is held for triage.** An existing tag that points to a
+   different object upstream is never auto-promoted (`state = HELD`). The old
+   target stays served, and a triage item asks a human to accept or reject the
+   move. Rewriting a release tag is a classic attack signal.
+4. **New refs and deletions take the same path.** A new tag or branch is
+   invisible until promoted. A build asking for it too early gets git's own
+   "not found"; the UI shows "pending until <time>". An in-band reason needs
+   the sideband work (Strategy B, #4). An upstream deletion is promoted (the
+   ref is removed) after the cooldown as well.
+5. **The first fetch of a brand-new repo stays fail-open-once (§7).** There is
+   no previous good version to fall back to, so the cooldown applies to updates
+   only.
+6. **A client fetch never triggers a refresh.** With a cooldown it would gain
+   nothing, and it would tie upstream load to client traffic.
+
+**Scheduling.**
+
+- **Refresh:** nightly window with per-repo jitter (§8.8). Repos not pulled for
+  90 days (default, the §8.3 age-out) drop out of refresh, and a fresh pull
+  re-activates them.
+- **Promotion sweep:** local and cheap (DB query + `update-ref`), so it runs
+  frequently (minutes), in the reconciler's sweep loop.
+- **"Update now" (#22):** an admin/reviewer action that refreshes one repo
+  immediately into staging. It does **not** skip the cooldown.
+- **"Promote now":** a separate, explicit admin action that skips the cooldown
+  for one staged update. It is recorded with actor and reason, like an override.
+  Scans must still be clean.
+
+**Open (decide during implementation).** Whether the trivy deep lane must have
+finished before promotion or only gitleaks (CVEs never block today, §6.6, so
+probably gitleaks only, plus "deep scan finished" as an info flag); the
+per-repo override surface (UI vs. `tullictl` first); and how promoting a branch
+interacts with an existing ref-level quarantine on that ref (most likely: a
+promotion never lifts a block, only reconcile/verdicts do).
 
 ---
 
@@ -909,7 +1008,9 @@ CREATE INDEX idx_triage_status ON triage(status, repo_id);
   any detector over the mirror and store its results — **no concrete in-house
   heuristic built now** (that's the deferred extension, §8.7).
 - **Mirror refresh scheduler** (§8.8): jittered nightly `git remote update` over
-  all mirrors, triggering the on-update pipeline.
+  all mirrors, triggering the on-update pipeline. **Staged** (§8.9): refresh
+  lands in a hidden namespace, and updates are promoted only after scan + a 72 h
+  cooldown.
 
 **Deferred (unblocked, not built):**
 
@@ -970,9 +1071,9 @@ CREATE INDEX idx_triage_status ON triage(status, repo_id);
 6. **Triage workflow.** Who is the "responsible owner" per repo (routing of the
    review queue)? Notification cadence for the interval re-match diffs (§8.5) —
    per-finding, digest, threshold-gated?
-7. **Refresh scheduler tuning** (§8.8). Nightly window + jitter shape, upstream
-   rate-limit/backoff strategy at thousands-of-repos scale, and the refresh
-   age-out default for long-cold repos.
+7. **Refresh scheduler tuning** (§8.8). Nightly window + jitter shape and the
+   upstream rate-limit/backoff strategy at thousands-of-repos scale. *(Staging,
+   cooldown, promotion and the 90-day refresh age-out are decided: §8.9.)*
 8. **Native diff-heuristic set** (§8.7) — *for when the extension is built.*
    Which delta signals are worth the false-positive cost in-house (install-script
    added, binary blob, identity change) vs. delegating entirely to
