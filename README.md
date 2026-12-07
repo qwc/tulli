@@ -71,13 +71,15 @@ flowchart LR
         review["Reviewers<br/>web UI / tullictl"]
     end
 
-    upstream[("Upstream FOSS<br/>github.com, gitlab.com, ...")]
+    subgraph internet["The internet"]
+        upstream[("Upstream FOSS<br/>github.com, gitlab.com, ...")]
+    end
 
     dev -- "git clone / fetch<br/>HTTP or SSH" --> gate
     build -- "url.insteadOf /<br/>PREMIRRORS" --> gate
     gate -- "clean: serve" --> mirror
     gate -. "quarantined:<br/>refuse repo / hide ref" .-> dev
-    upstream -- "mirrored on first fetch" --> mirror
+    mirror -- "fetches on first use" --> upstream
     mirror -- "new refs" --> scan
     scan -- "findings" --> verdicts
     review -- "triage, block, waive" --> verdicts
