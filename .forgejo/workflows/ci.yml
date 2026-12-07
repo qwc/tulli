@@ -66,6 +66,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: install buildah
-        run: sudo apt-get update && sudo apt-get install -y buildah
+        # The job container (node:20-bookworm) runs as root and has no sudo.
+        run: apt-get update && apt-get install -y --no-install-recommends buildah
       - name: build image (validate, no push)
+        env:
+          BUILDAH_ISOLATION: chroot
         run: buildah bud --storage-driver vfs -t tulli:ci .

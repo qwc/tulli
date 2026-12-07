@@ -14,6 +14,10 @@ on:
 
 env:
   IMAGE: git.mmo.to/qwc-open/tulli
+  # The job runs in an unprivileged container: no overlay mounts (→ vfs) and no
+  # new namespaces for RUN steps (→ chroot isolation).
+  STORAGE_DRIVER: vfs
+  BUILDAH_ISOLATION: chroot
 
 jobs:
   image:
@@ -22,7 +26,8 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: install buildah
-        run: sudo apt-get update && sudo apt-get install -y buildah
+        # The job container (node:20-bookworm) runs as root and has no sudo.
+        run: apt-get update && apt-get install -y --no-install-recommends buildah
 
       - name: compute tags
         id: tags
