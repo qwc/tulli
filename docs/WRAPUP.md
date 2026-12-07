@@ -254,9 +254,9 @@ prototype only logs.
 
 The prototype relies on `SameSite=Lax` alone. Add a per-session HMAC CSRF token in
 a hidden field, verified on every state-changing route.
-- [ ] Mint + embed token in forms
-- [ ] Verify on POST handlers
-- [ ] Tests (missing/invalid token → 403)
+- [x] Mint + embed token in forms
+- [x] Verify on POST handlers
+- [x] Tests (missing/invalid token → 403)
 
 ### Production cookie & secret checklist
 **Labels:** `security`, `ops`, `hardening`

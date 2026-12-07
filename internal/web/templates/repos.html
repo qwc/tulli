@@ -22,7 +22,7 @@
       </td>
       {{if canReview $.Me.Role}}
       <td>
-        <form method="post" action="/repos/{{.ID}}/refresh">
+        <form method="post" action="/repos/{{.ID}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="return" value="/">
           <button type="submit" title="fetch upstream now; changes are staged and still wait for scans and the cooldown">Update now</button>
         </form>

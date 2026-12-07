@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"strconv"
@@ -33,10 +34,17 @@ func newSessions(secret []byte, ttl time.Duration) *sessions {
 }
 
 // issue returns a signed cookie value asserting uid, valid for the TTL, plus its
-// expiry time (for the cookie's Expires/Max-Age).
+// expiry time (for the cookie's Expires/Max-Age). A random nonce makes every
+// login a distinct session, so values derived from it (the CSRF token) differ
+// too, even for two logins of the same user within one second.
 func (s *sessions) issue(uid int64) (value string, expiry time.Time) {
 	expiry = time.Now().Add(s.ttl)
-	payload := strconv.FormatInt(uid, 10) + ":" + strconv.FormatInt(expiry.Unix(), 10)
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		panic("session nonce: " + err.Error()) // crypto/rand never fails on supported platforms
+	}
+	payload := strconv.FormatInt(uid, 10) + ":" + strconv.FormatInt(expiry.Unix(), 10) + ":" +
+		base64.RawURLEncoding.EncodeToString(nonce)
 	return payload + "." + s.sign(payload), expiry
 }
 
@@ -49,10 +57,11 @@ func (s *sessions) verify(value string) (uid int64, ok bool) {
 	if !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
 		return 0, false
 	}
-	uidStr, expStr, found := strings.Cut(payload, ":")
-	if !found {
+	parts := strings.Split(payload, ":") // uid:exp:nonce
+	if len(parts) != 3 || parts[2] == "" {
 		return 0, false
 	}
+	uidStr, expStr := parts[0], parts[1]
 	exp, err := strconv.ParseInt(expStr, 10, 64)
 	if err != nil || time.Now().Unix() >= exp {
 		return 0, false

@@ -44,7 +44,7 @@
         {{if .Waived}}
           <span class="muted">waived</span>
         {{else}}
-        <form method="post" action="/repos/{{$.Data.ID}}/overrides">
+        <form method="post" action="/repos/{{$.Data.ID}}/overrides"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="ref" value="{{.Ref}}">
           <input type="hidden" name="fingerprint" value="{{.Fingerprint}}">
           <input type="text" name="reason" placeholder="waiver reason" required>
@@ -77,7 +77,7 @@
       {{if $edit}}
       <td>
         {{if and .TriageID (eq .TriageStatus "PENDING")}}
-        <form method="post" action="/triage/{{.TriageID}}">
+        <form method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="return" value="/repos/{{$.Data.ID}}">
           <button name="decision" value="accept" type="submit">Accept</button>
           <button name="decision" value="dismiss" type="submit">Dismiss</button>
@@ -102,7 +102,7 @@
   &middot; cooldown <span class="mono">{{.Cooldown}}</span>{{if .CooldownDefault}} <span class="muted">(default)</span>{{end}}
 </p>
 {{if $edit}}
-<form method="post" action="/repos/{{$.Data.ID}}/refresh">
+<form method="post" action="/repos/{{$.Data.ID}}/refresh"><input type="hidden" name="csrf" value="{{$.CSRF}}">
   <button type="submit">Update now</button>
   <span class="muted">Fetches upstream into staging. New commits are still scanned and wait for the cooldown.</span>
 </form>
@@ -124,7 +124,7 @@
       <td class="mono">{{if .EligibleAt}}{{when .EligibleAt}}{{else}}—{{end}}</td>
       {{if $edit}}
       <td>
-        <form method="post" action="/repos/{{$.Data.ID}}/updates/{{.ID}}/reject">
+        <form method="post" action="/repos/{{$.Data.ID}}/updates/{{.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="text" name="reason" placeholder="reason" required style="width:9rem">
           {{if eq .State "HELD"}}<button formaction="/repos/{{$.Data.ID}}/updates/{{.ID}}/approve" type="submit">Approve</button>{{end}}
           {{if canAdmin $.Me.Role}}<button formaction="/repos/{{$.Data.ID}}/updates/{{.ID}}/promote-now" type="submit" title="skip the cooldown (scans must still be clean)">Promote now</button>{{end}}
@@ -161,7 +161,7 @@
 </details>
 {{end}}
 {{if canAdmin $.Me.Role}}
-<form method="post" action="/repos/{{$.Data.ID}}/cooldown">
+<form method="post" action="/repos/{{$.Data.ID}}/cooldown"><input type="hidden" name="csrf" value="{{$.CSRF}}">
   <label>Cooldown for this repo <span class="muted">(e.g. 24h, 0 = serve as soon as scanned, empty = default)</span></label>
   <input type="text" name="cooldown" placeholder="{{.Cooldown}}" style="width:8rem">
   <button type="submit">Set cooldown</button>
@@ -173,7 +173,7 @@
 <div class="grid2">
   <fieldset>
     <legend>Block a ref (or the whole repo)</legend>
-    <form method="post" action="/repos/{{.Data.ID}}/block">
+    <form method="post" action="/repos/{{.Data.ID}}/block"><input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label>Ref <span class="muted">(leave empty for repo-wide)</span></label>
       <input type="text" name="ref" placeholder="refs/heads/evil">
       <label>Reason</label>
@@ -183,7 +183,7 @@
   </fieldset>
   <fieldset>
     <legend>Lift a manual block</legend>
-    <form method="post" action="/repos/{{.Data.ID}}/unblock">
+    <form method="post" action="/repos/{{.Data.ID}}/unblock"><input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label>Ref <span class="muted">(leave empty for repo-wide)</span></label>
       <input type="text" name="ref" placeholder="refs/heads/evil">
       <p><button type="submit">Unblock</button></p>
@@ -200,7 +200,7 @@
   records (findings, verdicts, waivers, triage). Irreversible. A later fetch of the
   same URL re-mirrors from scratch.</p>
   <form method="post" action="/repos/{{.Data.ID}}/delete"
-        onsubmit="return confirm('Remove this repository and all its data? This cannot be undone.');">
+        onsubmit="return confirm('Remove this repository and all its data? This cannot be undone.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <button class="danger" type="submit">Remove repository</button>
   </form>
 </fieldset>

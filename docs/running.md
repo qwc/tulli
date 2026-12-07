@@ -62,7 +62,10 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_SESSION_SECRET` | — | *(random, ephemeral)* | signs session cookies — set it in any real deployment |
 | `TULLI_WEB_SECURE_COOKIES` | — | `false` | set `true` when the web port is behind TLS |
 
-`tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`.
+`tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`. Scripts should
+call the API with a bearer token like it does. A write authenticated only by
+the browser session cookie must carry the `X-CSRF-Token` header and is
+otherwise refused (CSRF protection).
 
 ## Upstream updates: staged, scanned, cooled down
 

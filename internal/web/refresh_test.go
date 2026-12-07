@@ -191,7 +191,7 @@ func TestUI_StagedUpdatesAndHeldTriage(t *testing.T) {
 	}
 
 	// Approving from the triage page returns there; a hostile return is ignored.
-	resp, err := c.PostForm(ts.URL+fmt.Sprintf("/repos/%d/updates/%d/approve", repo, held.ID),
+	resp, err := postForm(t, c, ts, fmt.Sprintf("/repos/%d/updates/%d/approve", repo, held.ID),
 		url.Values{"reason": {"re-tag confirmed"}, "return": {"/triage"}})
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +203,7 @@ func TestUI_StagedUpdatesAndHeldTriage(t *testing.T) {
 	if u, _, _ := mem.RefUpdateByID(context.Background(), held.ID); u.State != core.UpdateStaged {
 		t.Fatalf("approve via form: state %s", u.State)
 	}
-	resp, err = c.PostForm(ts.URL+fmt.Sprintf("/repos/%d/refresh", repo), url.Values{"return": {"//evil.example"}})
+	resp, err = postForm(t, c, ts, fmt.Sprintf("/repos/%d/refresh", repo), url.Values{"return": {"//evil.example"}})
 	if err != nil {
 		t.Fatal(err)
 	}

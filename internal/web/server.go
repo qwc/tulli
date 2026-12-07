@@ -157,6 +157,10 @@ func (s *Server) guard(min auth.Role, h handlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusForbidden, "role "+string(id.Role)+" may not perform this action")
 			return
 		}
+		if !s.csrfOK(r) {
+			writeErr(w, http.StatusForbidden, "cookie-authenticated writes need the "+csrfHeader+" header; scripts should use a bearer token")
+			return
+		}
 		h(w, r, id)
 	}
 }

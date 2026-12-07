@@ -242,10 +242,20 @@ carve-out into its own executable stays a `main()`+Dockerfile change.
   carry untrusted upstream data (paths, rule text, commit messages). Never
   `text/template`; no `template.HTML` on those fields. Templates embedded via
   `//go:embed`, parsed once in `New()`.
-- **CSRF — simple now, harden before leaving prototype.** Prototype ships
-  `SameSite=Lax` alone (blocks cross-site POST). **TODO before prod: add a
-  per-session HMAC CSRF token** in a hidden form field, verified on every
-  state-changing route.
+- **CSRF (done, #6; `internal/web/csrf.go`).** Three layers for
+  cookie-authenticated writes:
+  - `SameSite=Lax` on the session cookie.
+  - Writes the browser labels `Sec-Fetch-Site: cross-site` are refused,
+    including login.
+  - A synchronizer token: an HMAC of the session cookie under the session
+    secret. It is a hidden `csrf` field in every POST form, or the
+    `X-CSRF-Token` header for cookie-authenticated `/api` writes. It is
+    stateless and rotates with every login: the session payload now carries a
+    random nonce, so two logins never share a cookie or a token.
+
+  Bearer-token requests (tullictl, robots) are exempt, because browsers never
+  add that header on their own. A test asserts that every rendered POST form
+  carries the token.
 - **Deferred but unblocked:** LDAP/OIDC login buttons (6e), passwords (never),
   triage views (6d), per-repo RBAC (6g), an audit-events page (needs a
   `RecentAccessEvents` query, not yet written).

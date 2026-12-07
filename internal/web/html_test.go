@@ -7,6 +7,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -95,7 +96,7 @@ func TestUI_ReviewerBlockViaForm(t *testing.T) {
 	}
 
 	// Submit the block form.
-	resp, err := c.PostForm(ts.URL+"/repos/1/block", url.Values{
+	resp, err := postForm(t, c, ts, "/repos/1/block", url.Values{
 		"ref":    {"refs/heads/evil"},
 		"reason": {"planted secret"},
 	})
@@ -126,7 +127,7 @@ func TestUI_ViewerCannotWrite(t *testing.T) {
 		t.Fatalf("viewer detail = %d, should not show block form\n%s", code, body)
 	}
 	// And a write is forbidden.
-	resp, err := c.PostForm(ts.URL+"/repos/1/block", url.Values{"ref": {"x"}, "reason": {"y"}})
+	resp, err := postForm(t, c, ts, "/repos/1/block", url.Values{"ref": {"x"}, "reason": {"y"}})
 	if err != nil {
 		t.Fatalf("post: %v", err)
 	}
@@ -144,7 +145,7 @@ func TestUI_LogoutClearsSession(t *testing.T) {
 	if code, _ := getBody(t, c, ts.URL+"/"); code != 200 {
 		t.Fatalf("pre-logout GET / = %d, want 200", code)
 	}
-	resp, err := c.PostForm(ts.URL+"/logout", nil)
+	resp, err := postForm(t, c, ts, "/logout", nil)
 	if err != nil {
 		t.Fatalf("logout: %v", err)
 	}
@@ -188,7 +189,7 @@ func TestUI_TriageQuarantineWritesBlock(t *testing.T) {
 	}
 
 	// Quarantine decision → 303, records a manual block on the ref.
-	resp, err := c.PostForm(ts.URL+"/triage/"+itoa(triageID),
+	resp, err := postForm(t, c, ts, "/triage/"+itoa(triageID),
 		url.Values{"decision": {"quarantine"}, "note": {"exploitable"}})
 	if err != nil {
 		t.Fatal(err)
@@ -233,4 +234,28 @@ func TestUI_AdminOnlyUsersPage(t *testing.T) {
 	if code, _ := getBody(t, rev, ts.URL+"/users"); code != http.StatusForbidden {
 		t.Fatalf("reviewer /users = %d, want 403", code)
 	}
+}
+
+var csrfInput = regexp.MustCompile(`name="csrf" value="([^"]+)"`)
+
+// csrfOf reads the session's CSRF token from a rendered page, as a browser
+// would submit it.
+func csrfOf(t *testing.T, c *http.Client, ts *httptest.Server) string {
+	t.Helper()
+	_, body := getBody(t, c, ts.URL+"/account")
+	m := csrfInput.FindStringSubmatch(body)
+	if m == nil {
+		t.Fatal("no csrf token in the rendered page")
+	}
+	return m[1]
+}
+
+// postForm submits a form the way the UI does: with the page's CSRF token.
+func postForm(t *testing.T, c *http.Client, ts *httptest.Server, path string, v url.Values) (*http.Response, error) {
+	t.Helper()
+	if v == nil {
+		v = url.Values{}
+	}
+	v.Set("csrf", csrfOf(t, c, ts))
+	return c.PostForm(ts.URL+path, v)
 }

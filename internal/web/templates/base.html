@@ -56,7 +56,7 @@
   </nav>
   <span class="spacer"></span>
   <span class="muted">{{.Me.Login}} <span class="badge role">{{.Me.Role}}</span></span>
-  <form class="inline" method="post" action="/logout"><button>Sign out</button></form>
+  <form class="inline" method="post" action="/logout"><input type="hidden" name="csrf" value="{{$.CSRF}}"><button>Sign out</button></form>
   {{end}}
 </header>
 <main>

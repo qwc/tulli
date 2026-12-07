@@ -23,7 +23,7 @@
       <td>{{if eq .ScanState "FINDINGS"}}<span class="badge bad">FINDINGS</span>{{else}}{{.ScanState}}{{end}}</td>
       <td class="mono">{{when .FirstSeenAt}}</td>
       <td>
-        <form method="post" action="/repos/{{.RepoID}}/updates/{{.ID}}/reject">
+        <form method="post" action="/repos/{{.RepoID}}/updates/{{.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="return" value="/triage">
           <input type="text" name="reason" placeholder="reason" required style="width:10rem">
           <button formaction="/repos/{{.RepoID}}/updates/{{.ID}}/approve" type="submit">Approve</button>
@@ -51,7 +51,7 @@
       <td class="mono">{{.SourceID}}</td>
       <td>{{if eq .Severity "HIGH"}}<span class="badge bad">{{.Severity}}</span>{{else}}{{.Severity}}{{end}}</td>
       <td>
-        <form method="post" action="/triage/{{.TriageID}}">
+        <form method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="return" value="/triage">
           <input type="text" name="note" placeholder="note (optional)" style="width:10rem">
           <button name="decision" value="accept" type="submit">Accept</button>

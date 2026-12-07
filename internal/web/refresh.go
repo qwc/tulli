@@ -298,7 +298,7 @@ func (s *Server) htmlRefresh(w http.ResponseWriter, r *http.Request, me auth.Ide
 		return
 	}
 	if ie := s.applyRefresh(r.Context(), id, me.Login); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, safeReturn(r.FormValue("return"), repoPath(id)), http.StatusSeeOther)
@@ -317,7 +317,7 @@ func (s *Server) htmlUpdateDecision(w http.ResponseWriter, r *http.Request, me a
 	}
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if ie := s.applyUpdateDecision(r.Context(), id, updateID, r.PathValue("action"), reason, me); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, safeReturn(r.FormValue("return"), repoPath(id)), http.StatusSeeOther)
@@ -330,7 +330,7 @@ func (s *Server) htmlCooldown(w http.ResponseWriter, r *http.Request, me auth.Id
 		return
 	}
 	if ie := s.applyCooldown(r.Context(), id, r.FormValue("cooldown"), me.Login); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, repoPath(id), http.StatusSeeOther)

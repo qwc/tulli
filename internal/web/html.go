@@ -2,7 +2,6 @@ package web
 
 import (
 	"bytes"
-	"context"
 	"embed"
 	"html/template"
 	"net/http"
@@ -67,9 +66,12 @@ type page struct {
 	Me    auth.Identity
 	Title string
 	Data  any
+	// CSRF is the session's form token; every POST form carries it as a hidden
+	// "csrf" field (see csrf.go). Empty before login.
+	CSRF string
 }
 
-func (s *Server) render(w http.ResponseWriter, status int, name string, me auth.Identity, title string, data any) {
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, me auth.Identity, title string, data any) {
 	t, ok := s.tmpl[name]
 	if !ok {
 		s.log.Error("unknown template", "name", name)
@@ -79,7 +81,7 @@ func (s *Server) render(w http.ResponseWriter, status int, name string, me auth.
 	// Render into a buffer first so a template error yields a clean 500 rather
 	// than a half-written 200.
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data}); err != nil {
+	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r)}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
@@ -120,9 +122,7 @@ func (s *Server) clearSession(w http.ResponseWriter) {
 
 // guardHTML authenticates via cookie/bearer and enforces a minimum role,
 // redirecting unauthenticated browsers to /login and rendering a 403 page when
-// the role is insufficient. CSRF defence for the prototype is the SameSite=Lax
-// session cookie (blocks cross-site POST); a per-session HMAC CSRF token should
-// be added before leaving prototype phase.
+// the role is insufficient. Writes must also pass the CSRF check (csrf.go).
 func (s *Server) guardHTML(min auth.Role, h handlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, ok := s.authenticate(r)
@@ -131,7 +131,12 @@ func (s *Server) guardHTML(min auth.Role, h handlerFunc) http.HandlerFunc {
 			return
 		}
 		if roleRank(id.Role) < roleRank(min) {
-			s.render(w, http.StatusForbidden, "forbidden", id, "Forbidden", min)
+			s.render(w, r, http.StatusForbidden, "forbidden", id, "Forbidden", min)
+			return
+		}
+		if !s.csrfOK(r) {
+			s.log.Warn("csrf check failed", "path", r.URL.Path, "actor", id.Login, "sec_fetch_site", r.Header.Get("Sec-Fetch-Site"))
+			http.Error(w, "This form has expired or came from another site. Go back, reload the page and try again.", http.StatusForbidden)
 			return
 		}
 		h(w, r, id)
@@ -147,14 +152,20 @@ func (s *Server) getLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, http.StatusOK, "login", auth.Anonymous, "Sign in", loginView{})
+	s.render(w, r, http.StatusOK, "login", auth.Anonymous, "Sign in", loginView{})
 }
 
 func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
+	// Login CSRF (planting the attacker's session in the victim's browser):
+	// there is no session to bind a token to yet, so refuse cross-site posts.
+	if crossSite(r) {
+		http.Error(w, "cross-site login refused", http.StatusForbidden)
+		return
+	}
 	tok := strings.TrimSpace(r.FormValue("token"))
 	uid, ok := s.loginUID(r, tok)
 	if !ok {
-		s.render(w, http.StatusUnauthorized, "login", auth.Anonymous, "Sign in",
+		s.render(w, r, http.StatusUnauthorized, "login", auth.Anonymous, "Sign in",
 			loginView{Error: "Invalid or unknown token."})
 		return
 	}
@@ -179,6 +190,10 @@ func (s *Server) loginUID(r *http.Request, tok string) (int64, bool) {
 }
 
 func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie(sessionCookieName); err == nil && !s.csrfOK(r) {
+		http.Error(w, "This form has expired or came from another site. Go back, reload the page and try again.", http.StatusForbidden)
+		return
+	}
 	s.clearSession(w)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
@@ -190,7 +205,7 @@ type reposView struct{ Repos []repoView }
 func (s *Server) reposPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	repos, err := s.store.ListRepos(r.Context())
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "repos", me, "Repos", reposView{})
+		s.render(w, r, http.StatusInternalServerError, "repos", me, "Repos", reposView{})
 		return
 	}
 	out := make([]repoView, 0, len(repos))
@@ -205,7 +220,7 @@ func (s *Server) reposPage(w http.ResponseWriter, r *http.Request, me auth.Ident
 			Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs,
 		})
 	}
-	s.render(w, http.StatusOK, "repos", me, "Repos", reposView{Repos: out})
+	s.render(w, r, http.StatusOK, "repos", me, "Repos", reposView{Repos: out})
 }
 
 // repoPageView is the detail page: the repo verdict + findings, flattened (no
@@ -230,19 +245,20 @@ func (s *Server) repoPage(w http.ResponseWriter, r *http.Request, me auth.Identi
 		http.NotFound(w, r)
 		return
 	}
-	s.renderRepo(w, r.Context(), me, id, "", http.StatusOK)
+	s.renderRepo(w, r, me, id, "", http.StatusOK)
 }
 
 // renderRepo builds and renders the detail page (shared by GET and by the form
 // handlers that re-render on error).
-func (s *Server) renderRepo(w http.ResponseWriter, ctx context.Context, me auth.Identity, id int64, formErr string, status int) {
+func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Identity, id int64, formErr string, status int) {
+	ctx := r.Context()
 	detail, err := s.buildRepoDetail(ctx, id)
 	if err != nil {
 		s.log.Error("repo detail failed", "repo", id, "err", err)
 		http.Error(w, "repo lookup failed", http.StatusInternalServerError)
 		return
 	}
-	s.render(w, status, "repo", me, "Repo", repoPageView{
+	s.render(w, r, status, "repo", me, "Repo", repoPageView{
 		ID:          detail.ID,
 		UpstreamURL: detail.UpstreamURL,
 		Blocked:     detail.Blocked,
@@ -272,7 +288,7 @@ func (s *Server) htmlSetBlock(w http.ResponseWriter, r *http.Request, me auth.Id
 	ref := strings.TrimSpace(r.FormValue("ref"))
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if ie := s.applyBlock(r.Context(), id, ref, active, reason, me.Login); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, repoPath(id), http.StatusSeeOther)
@@ -288,7 +304,7 @@ func (s *Server) htmlOverride(w http.ResponseWriter, r *http.Request, me auth.Id
 	fingerprint := strings.TrimSpace(r.FormValue("fingerprint"))
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if ie := s.applyOverride(r.Context(), id, ref, fingerprint, reason, me.Login); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, repoPath(id), http.StatusSeeOther)
@@ -304,7 +320,7 @@ func (s *Server) htmlDelete(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	if ie := s.applyDelete(r.Context(), id, me.Login); ie != nil {
-		s.renderRepo(w, r.Context(), me, id, ie.msg, ie.code)
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -318,29 +334,29 @@ type accountView struct {
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	s.render(w, http.StatusOK, "account", me, "Account", accountView{})
+	s.render(w, r, http.StatusOK, "account", me, "Account", accountView{})
 }
 
 func (s *Server) accountAddKey(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	if me.UserID == 0 {
-		s.render(w, http.StatusForbidden, "account", me, "Account",
+		s.render(w, r, http.StatusForbidden, "account", me, "Account",
 			accountView{Error: "The bootstrap admin has no stored account; create a real user to upload keys."})
 		return
 	}
 	raw := strings.TrimSpace(r.FormValue("public_key"))
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(raw))
 	if err != nil {
-		s.render(w, http.StatusBadRequest, "account", me, "Account",
+		s.render(w, r, http.StatusBadRequest, "account", me, "Account",
 			accountView{Error: "That does not look like a valid SSH public key."})
 		return
 	}
 	fp := ssh.FingerprintSHA256(pub)
 	if err := s.store.InsertSSHKey(r.Context(), me.UserID, fp, raw); err != nil {
-		s.render(w, http.StatusInternalServerError, "account", me, "Account",
+		s.render(w, r, http.StatusInternalServerError, "account", me, "Account",
 			accountView{Error: "Storing the key failed."})
 		return
 	}
-	s.render(w, http.StatusOK, "account", me, "Account",
+	s.render(w, r, http.StatusOK, "account", me, "Account",
 		accountView{Message: "Key registered: " + fp})
 }
 
@@ -355,15 +371,15 @@ type triageView struct {
 func (s *Server) triagePage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	items, err := s.store.ListPendingTriage(r.Context())
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list failed"})
+		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list failed"})
 		return
 	}
 	held, err := s.heldUpdates(r.Context())
 	if err != nil {
-		s.render(w, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list held updates failed"})
+		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list held updates failed"})
 		return
 	}
-	s.render(w, http.StatusOK, "triage", me, "Triage", triageView{Items: items, Held: held})
+	s.render(w, r, http.StatusOK, "triage", me, "Triage", triageView{Items: items, Held: held})
 }
 
 // triageDecide records a triage decision. QUARANTINE also writes a manual_block
@@ -424,10 +440,11 @@ type usersView struct {
 }
 
 func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	s.renderUsers(w, r.Context(), me, usersView{})
+	s.renderUsers(w, r, me, usersView{})
 }
 
-func (s *Server) renderUsers(w http.ResponseWriter, ctx context.Context, me auth.Identity, v usersView) {
+func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Identity, v usersView) {
+	ctx := r.Context()
 	users, err := s.store.ListUsers(ctx)
 	if err != nil {
 		s.log.Error("list users failed", "err", err)
@@ -439,7 +456,7 @@ func (s *Server) renderUsers(w http.ResponseWriter, ctx context.Context, me auth
 	if v.Error != "" {
 		status = http.StatusBadRequest
 	}
-	s.render(w, status, "users", me, "Users", v)
+	s.render(w, r, status, "users", me, "Users", v)
 }
 
 func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -447,11 +464,11 @@ func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Ide
 	role := auth.Role(r.FormValue("role"))
 	kind := auth.Kind(r.FormValue("kind"))
 	if name == "" || roleRank(role) == 0 || !validKind(kind) {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "A name, a valid role and a valid kind are required."})
+		s.renderUsers(w, r, me, usersView{Error: "A name, a valid role and a valid kind are required."})
 		return
 	}
 	if _, err := s.store.InsertUser(r.Context(), name, role, kind); err != nil {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "Creating the user failed."})
+		s.renderUsers(w, r, me, usersView{Error: "Creating the user failed."})
 		return
 	}
 	http.Redirect(w, r, "/users", http.StatusSeeOther)
@@ -465,16 +482,16 @@ func (s *Server) usersMintToken(w http.ResponseWriter, r *http.Request, me auth.
 	}
 	raw, err := newToken()
 	if err != nil {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "Token generation failed."})
+		s.renderUsers(w, r, me, usersView{Error: "Token generation failed."})
 		return
 	}
 	if err := s.store.InsertToken(r.Context(), uid, auth.HashToken(raw)); err != nil {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "Storing the token failed."})
+		s.renderUsers(w, r, me, usersView{Error: "Storing the token failed."})
 		return
 	}
 	// The raw token is displayed once; only its hash is stored.
 	name := strings.TrimSpace(r.FormValue("login"))
-	s.renderUsers(w, r.Context(), me, usersView{MintedToken: raw, MintedFor: name})
+	s.renderUsers(w, r, me, usersView{MintedToken: raw, MintedFor: name})
 }
 
 func (s *Server) usersAddKey(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -486,11 +503,11 @@ func (s *Server) usersAddKey(w http.ResponseWriter, r *http.Request, me auth.Ide
 	raw := strings.TrimSpace(r.FormValue("public_key"))
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(raw))
 	if err != nil {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "That does not look like a valid SSH public key."})
+		s.renderUsers(w, r, me, usersView{Error: "That does not look like a valid SSH public key."})
 		return
 	}
 	if err := s.store.InsertSSHKey(r.Context(), uid, ssh.FingerprintSHA256(pub), raw); err != nil {
-		s.renderUsers(w, r.Context(), me, usersView{Error: "Storing the key failed."})
+		s.renderUsers(w, r, me, usersView{Error: "Storing the key failed."})
 		return
 	}
 	http.Redirect(w, r, "/users", http.StatusSeeOther)

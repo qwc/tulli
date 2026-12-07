@@ -9,7 +9,7 @@
 
 <fieldset>
   <legend>Add an SSH public key</legend>
-  <form method="post" action="/account/keys">
+  <form method="post" action="/account/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <label>authorized_keys line</label>
     <textarea name="public_key" placeholder="ssh-ed25519 AAAA... you@host" required></textarea>
     <p class="muted">We store the fingerprint so pulls over SSH are attributed to you.</p>
