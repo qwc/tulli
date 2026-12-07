@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/notify"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/verdict"
@@ -38,6 +39,8 @@ func makeBareRepo(t *testing.T) string {
 	return dir
 }
 
+// hiddenRefs returns the quarantine entries of uploadpack.hideRefs (without the
+// always-present staging namespace, spec §8.9).
 func hiddenRefs(t *testing.T, repoPath string) []string {
 	t.Helper()
 	out, err := exec.Command("git", "config", "--file", repoPath+"/config", "--get-all", "uploadpack.hideRefs").Output()
@@ -46,7 +49,7 @@ func hiddenRefs(t *testing.T, repoPath string) []string {
 	}
 	var got []string
 	for _, l := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		if l != "" {
+		if l != "" && l != git.StagingNamespace {
 			got = append(got, l)
 		}
 	}

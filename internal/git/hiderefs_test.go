@@ -21,7 +21,21 @@ func makeBareRepo(t *testing.T) string {
 	return dir
 }
 
+// getHidden returns the quarantine entries of uploadpack.hideRefs, i.e. without
+// the always-present staging namespace (asserted separately).
 func getHidden(t *testing.T, repoPath string) []string {
+	t.Helper()
+	var got []string
+	for _, h := range rawHidden(t, repoPath) {
+		if h != StagingNamespace {
+			got = append(got, h)
+		}
+	}
+	return got
+}
+
+// rawHidden returns every uploadpack.hideRefs entry as written.
+func rawHidden(t *testing.T, repoPath string) []string {
 	t.Helper()
 	out, err := exec.Command("git", "config", "--file", repoPath+"/config", "--get-all", "uploadpack.hideRefs").Output()
 	if err != nil {
@@ -65,6 +79,11 @@ func TestSetHiddenRefs(t *testing.T) {
 	}
 	if got := getHidden(t, repo); got != nil {
 		t.Fatalf("after clear hidden = %v, want none", got)
+	}
+
+	// The staging namespace survives every reconcile, including a clear.
+	if raw := rawHidden(t, repo); len(raw) != 1 || raw[0] != StagingNamespace {
+		t.Fatalf("after clear raw hideRefs = %v, want only %s", raw, StagingNamespace)
 	}
 
 	// Clearing an already-empty set is a no-op success (--unset-all exit 5).
