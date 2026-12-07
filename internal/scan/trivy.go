@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"os/exec"
 	"strings"
+	"sync"
+	"time"
 )
 
 // Trivy is the deep-lane SBOM/CVE scanner (spec §8.5–8.6). It scans a
@@ -17,9 +20,16 @@ type Trivy struct {
 	// runFn executes trivy over a worktree and returns its JSON report.
 	// Injectable so the parser and worker are tested without the binary.
 	runFn func(ctx context.Context, worktree string) ([]byte, error)
+	// dbFn downloads a fresh vulnerability DB into the cache (RefreshDB).
+	dbFn func(ctx context.Context) error
+
+	// Scans always run offline (--skip-db-update) against the cached DB; the
+	// refresh replaces that DB. Scans share the read lock, a refresh takes the
+	// write lock, so no scan ever sees a half-written DB.
+	dbMu sync.RWMutex
 }
 
-func NewTrivy() *Trivy { return &Trivy{runFn: runTrivy} }
+func NewTrivy() *Trivy { return &Trivy{runFn: runTrivy, dbFn: runTrivyDBDownload} }
 
 func (t *Trivy) Name() string { return "trivy" }
 
@@ -31,11 +41,62 @@ func (t *Trivy) ScanTree(ctx context.Context, scope ScanScope) (DeepResult, erro
 	if scope.Worktree == "" {
 		return DeepResult{}, fmt.Errorf("trivy: empty worktree scope")
 	}
+	t.dbMu.RLock()
 	out, err := t.runFn(ctx, scope.Worktree)
+	t.dbMu.RUnlock()
 	if err != nil {
 		return DeepResult{}, err
 	}
 	return parseTrivy(out)
+}
+
+// RefreshDB downloads the current vulnerability DB (#9, #33). The image ships a
+// DB pre-warmed at build time; a long-running instance must refresh it, or new
+// advisories never match. A failed download keeps the old DB (trivy only
+// replaces it after a complete download), so scanning goes on.
+func (t *Trivy) RefreshDB(ctx context.Context) error {
+	t.dbMu.Lock()
+	defer t.dbMu.Unlock()
+	return t.dbFn(ctx)
+}
+
+// RunDBRefresh refreshes the DB once right away, then every interval, until ctx
+// is cancelled. Failures are logged and retried on the next tick.
+func (t *Trivy) RunDBRefresh(ctx context.Context, interval time.Duration, log *slog.Logger) {
+	refresh := func() {
+		start := time.Now()
+		if err := t.RefreshDB(ctx); err != nil {
+			if ctx.Err() == nil {
+				log.Warn("trivy DB refresh failed; scanning continues with the previous DB", "err", err)
+			}
+			return
+		}
+		log.Info("trivy DB refreshed", "dur", time.Since(start).Round(time.Second).String())
+	}
+	refresh()
+	tick := time.NewTicker(interval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			refresh()
+		}
+	}
+}
+
+// runTrivyDBDownload fetches the vulnerability DB into trivy's cache dir
+// (TRIVY_CACHE_DIR; the DB source can be overridden with TRIVY_DB_REPOSITORY).
+func runTrivyDBDownload(ctx context.Context) error {
+	if _, err := exec.LookPath("trivy"); err != nil {
+		return fmt.Errorf("trivy not installed: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "trivy", "image", "--download-db-only", "--quiet")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("trivy --download-db-only: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // trivyReport is the subset of `trivy fs --format json` we consume.

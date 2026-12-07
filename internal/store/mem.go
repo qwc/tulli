@@ -690,3 +690,6 @@ func (m *Mem) RepoCount() int {
 	defer m.mu.Unlock()
 	return len(m.repos)
 }
+
+// Ping always succeeds: the in-memory store has nothing to reach.
+func (m *Mem) Ping(context.Context) error { return nil }

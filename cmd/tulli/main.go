@@ -11,11 +11,17 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
@@ -41,6 +47,7 @@ type backend interface {
 	scan.DeepStore
 	mirror.Store
 	mirror.RefreshStore
+	Ping(ctx context.Context) error
 	auth.Store
 	web.Store
 }
@@ -80,6 +87,11 @@ func webSessionSecret(log *slog.Logger) []byte {
 }
 
 func main() {
+	// `tulli healthcheck`: probe the running instance's /healthz and exit 0/1.
+	// For a compose/docker HEALTHCHECK; the image has no curl.
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		os.Exit(healthcheck(envOr("TULLI_ADDR", ":8080")))
+	}
 	addr := flag.String("addr", envOr("TULLI_ADDR", ":8080"), "HTTP listen address")
 	sshAddr := flag.String("ssh-addr", envOr("TULLI_SSH_ADDR", ""), "SSH listen address (e.g. :2222); empty disables the SSH door")
 	webAddr := flag.String("web-addr", envOr("TULLI_WEB_ADDR", ""), "web/API listen address (e.g. :8081); empty disables the web surface")
@@ -96,23 +108,48 @@ func main() {
 		"stop refreshing mirrors nobody pulled for this long")
 	refreshTick := flag.Duration("refresh-tick", envDuration("TULLI_REFRESH_TICK", time.Minute),
 		"how often the refresher looks for due refreshes and promotable updates")
+	trivyDB := flag.Duration("trivy-db-refresh", envDuration("TULLI_TRIVY_DB_REFRESH", 24*time.Hour),
+		"how often the trivy vulnerability DB is downloaded (at start, then on this interval); 0 keeps the DB baked into the image")
+	shutdownGrace := flag.Duration("shutdown-timeout", envDuration("TULLI_SHUTDOWN_TIMEOUT", 25*time.Second),
+		"on SIGTERM, how long in-flight fetches may finish before tulli exits")
 	flag.Parse()
 
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	os.Exit(run(log, runConfig{
+		addr: *addr, sshAddr: *sshAddr, webAddr: *webAddr, data: *data, upstreamBase: *upstreamBase,
+		reconcile: *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
+		refreshTick: *refreshTick, trivyDB: *trivyDB, shutdownGrace: *shutdownGrace,
+	}))
+}
+
+type runConfig struct {
+	addr, sshAddr, webAddr, data, upstreamBase             string
+	reconcile, refreshEvery, cooldown, ageOut, refreshTick time.Duration
+	trivyDB, shutdownGrace                                 time.Duration
+}
+
+// run starts tulli and blocks until SIGTERM/SIGINT or a fatal server error. It
+// returns the process exit code. Being a function (not main) lets deferred
+// cleanups, such as closing the Postgres pool, actually run.
+func run(log *slog.Logger, cfg runConfig) int {
+	if err := checkProductionConfig(os.Getenv); err != nil {
+		log.Error("refusing to start", "err", err)
+		return 1
+	}
 
 	httpBackend, err := git.NewBackend()
 	if err != nil {
 		log.Error("git http-backend unavailable", "err", err)
-		os.Exit(1)
+		return 1
 	}
 
-	mirrorRoot := filepath.Join(*data, "mirrors")
+	mirrorRoot := filepath.Join(cfg.data, "mirrors")
 	if err := os.MkdirAll(mirrorRoot, 0o755); err != nil {
 		log.Error("cannot create mirror root", "path", mirrorRoot, "err", err)
-		os.Exit(1)
+		return 1
 	}
 
-	m := git.NewMirror(mirrorRoot, *upstreamBase, log)
+	m := git.NewMirror(mirrorRoot, cfg.upstreamBase, log)
 
 	// Store: Postgres when TULLI_DATABASE_URL is set, else in-memory
 	// (non-persistent). Both satisfy the full backend surface.
@@ -122,7 +159,7 @@ func main() {
 		pgs, err := pg.Open(context.Background(), dsn)
 		if err != nil {
 			log.Error("postgres store unavailable", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		defer pgs.Close()
 		st = pgs
@@ -131,7 +168,16 @@ func main() {
 		st = store.NewMem()
 	}
 
-	ctx := context.Background()
+	// Background work (scans, reconcile, refresh) runs on ctx; it is cancelled
+	// only after the servers drained, so a fetch that is still being served
+	// can finish its audit + scan enqueue.
+	ctx, cancelWork := context.WithCancel(context.Background())
+	defer cancelWork()
+	// SIGTERM (docker stop, the homelab update recreate) or Ctrl-C starts a
+	// graceful shutdown.
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
+	defer stopSignals()
+	fatal := make(chan error, 3) // a server that dies on its own
 
 	// Reconciler (mirror-owning process): applies DB verdicts to on-disk hideRefs;
 	// its periodic sweep also recomputes verdicts written out of process (the
@@ -139,23 +185,33 @@ func main() {
 	reconciler := mirror.NewReconciler(st, log).WithNotifier(notify.NewLogNotifier(log)).WithRemover(m)
 	worker := scan.NewWorker(scan.NewGitleaks(), st, git.RefsContaining, reconciler, log)
 	go worker.Run(ctx)
-	go reconciler.Run(ctx, *reconcile)
+	go reconciler.Run(ctx, cfg.reconcile)
 
 	// Deep lane (stage 6c): Trivy SBOM/CVE over a materialised tree. Independent
 	// of the fast/secret worker so a slow external tool can't starve it; its
 	// output goes to the vuln tables + triage queue and NEVER gates (§6.6).
-	deepWorker := scan.NewDeepWorker(scan.NewTrivy(), st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log)
+	trivy := scan.NewTrivy()
+	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log)
 	go deepWorker.Run(ctx)
+	// The image ships a DB pre-warmed at build time; a long-running instance
+	// keeps it current here (#9, #33). Scans themselves stay offline.
+	if cfg.trivyDB > 0 {
+		if _, err := exec.LookPath("trivy"); err == nil {
+			go trivy.RunDBRefresh(ctx, cfg.trivyDB, log)
+		} else {
+			log.Warn("trivy not installed: deep-lane scans and DB refresh are disabled")
+		}
+	}
 
 	// Staged refresh (spec §8.9): fetch upstream into hidden staging refs, scan
 	// the new commits on the fast lane, and serve them only after the cooldown.
-	if *refreshEvery > 0 {
+	if cfg.refreshEvery > 0 {
 		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
-			Interval: *refreshEvery, Cooldown: *cooldown, AgeOut: *ageOut, Tick: *refreshTick,
+			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
 		}, log)
 		go refresher.Run(ctx)
-		log.Info("refresh enabled", "interval", refreshEvery.String(), "cooldown", cooldown.String(),
-			"age_out", ageOut.String())
+		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", cfg.cooldown.String(),
+			"age_out", cfg.ageOut.String())
 	} else {
 		log.Warn("refresh disabled: mirrors stay at their first-clone state")
 	}
@@ -171,42 +227,93 @@ func main() {
 	// port off the git surface. It writes desired state to the DB; the reconciler
 	// applies it. The bootstrap admin token (from env, never a flag) mints the
 	// first real users; empty means only DB-token users can authenticate.
-	if *webAddr != "" {
+	var webSrv *http.Server
+	if cfg.webAddr != "" {
 		secret := webSessionSecret(log)
 		secureCookies := envOr("TULLI_WEB_SECURE_COOKIES", "") == "true"
 		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log).
-			WithCooldown(*cooldown)
-		go func() {
-			log.Info("tulli web listening", "addr", *webAddr)
-			if err := http.ListenAndServe(*webAddr, websrv.Handler()); err != nil {
-				log.Error("web server exited", "err", err)
-				os.Exit(1)
-			}
-		}()
+			WithCooldown(cfg.cooldown)
+		webSrv = &http.Server{Addr: cfg.webAddr, Handler: websrv.Handler(), ReadHeaderTimeout: 30 * time.Second}
+		go serveHTTP(webSrv, "web", log, fatal)
 	}
 
 	// SSH door (second transport onto the same hallway). Optional: only when an
 	// address is configured. SSH is authenticated — unknown keys are rejected.
-	if *sshAddr != "" {
-		hostKey, err := sshsrv.LoadOrCreateHostKey(filepath.Join(*data, "ssh_host_ed25519_key"))
+	if cfg.sshAddr != "" {
+		hostKey, err := sshsrv.LoadOrCreateHostKey(filepath.Join(cfg.data, "ssh_host_ed25519_key"))
 		if err != nil {
 			log.Error("ssh host key unavailable", "err", err)
-			os.Exit(1)
+			return 1
 		}
 		ssrv := sshsrv.New(gate, authr, hostKey, log)
 		go func() {
-			log.Info("tulli ssh listening", "addr", *sshAddr)
-			if err := ssrv.ListenAndServe(ctx, *sshAddr); err != nil {
-				log.Error("ssh server exited", "err", err)
-				os.Exit(1)
+			log.Info("tulli ssh listening", "addr", cfg.sshAddr)
+			if err := ssrv.ListenAndServe(sigCtx, cfg.sshAddr); err != nil {
+				fatal <- fmt.Errorf("ssh server: %w", err)
 			}
 		}()
 	}
 
-	srv := httpsrv.New(gate, authr, httpBackend, log)
-	log.Info("tulli listening", "addr", *addr, "mirrors", mirrorRoot, "upstreamBase", *upstreamBase, "store", storeKind)
-	if err := http.ListenAndServe(*addr, srv.Handler()); err != nil {
-		log.Error("server exited", "err", err)
-		os.Exit(1)
+	srv := httpsrv.New(gate, authr, httpBackend, log).WithHealth(st.Ping)
+	gitSrv := &http.Server{Addr: cfg.addr, Handler: srv.Handler(), ReadHeaderTimeout: 30 * time.Second}
+	log.Info("tulli listening", "addr", cfg.addr, "mirrors", mirrorRoot, "upstreamBase", cfg.upstreamBase, "store", storeKind)
+	go serveHTTP(gitSrv, "git", log, fatal)
+
+	code := 0
+	select {
+	case <-sigCtx.Done():
+		log.Info("shutdown requested; draining in-flight requests", "timeout", cfg.shutdownGrace.String())
+	case err := <-fatal:
+		log.Error("server failed", "err", err)
+		code = 1
 	}
+	stopSignals() // a second signal kills immediately
+
+	// Stop accepting, let in-flight fetches finish (bounded), then stop the
+	// background work. Clones and ref updates are atomic (temp dir + rename,
+	// update-ref), so even a hard kill leaves mirrors consistent; the drain just
+	// avoids cutting clients off.
+	drainCtx, cancelDrain := context.WithTimeout(context.Background(), cfg.shutdownGrace)
+	defer cancelDrain()
+	for _, hs := range []*http.Server{gitSrv, webSrv} {
+		if hs == nil {
+			continue
+		}
+		if err := hs.Shutdown(drainCtx); err != nil {
+			log.Warn("drain incomplete", "addr", hs.Addr, "err", err)
+		}
+	}
+	cancelWork()
+	log.Info("tulli stopped")
+	return code
+}
+
+// serveHTTP runs one HTTP server until it is shut down; any other exit is fatal.
+func serveHTTP(hs *http.Server, name string, log *slog.Logger, fatal chan<- error) {
+	log.Info("tulli "+name+" listening", "addr", hs.Addr)
+	if err := hs.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		fatal <- fmt.Errorf("%s server: %w", name, err)
+	}
+}
+
+// healthcheck GETs /healthz on the local git port. addr is a listen address
+// (":8080", "0.0.0.0:8080" or "host:8080"); only its port is used.
+func healthcheck(addr string) int {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "healthcheck: bad TULLI_ADDR:", err)
+		return 1
+	}
+	c := &http.Client{Timeout: 10 * time.Second}
+	resp, err := c.Get("http://127.0.0.1:" + port + "/healthz")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "healthcheck:", err)
+		return 1
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintln(os.Stderr, "healthcheck: status", resp.Status)
+		return 1
+	}
+	return 0
 }

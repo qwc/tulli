@@ -57,6 +57,9 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
 | `TULLI_REFRESH_AGE_OUT` | `-refresh-age-out` | `2160h` (90 days) | mirrors nobody pulled for this long are not refreshed; the next pull re-activates them |
 | `TULLI_REFRESH_TICK` | `-refresh-tick` | `1m` | how often the refresher looks for due refreshes and promotable updates |
+| `TULLI_TRIVY_DB_REFRESH` | `-trivy-db-refresh` | `24h` | download a fresh trivy vulnerability DB at start and then on this interval (outbound HTTPS to the DB registry; `TRIVY_DB_REPOSITORY` overrides the source); `0` keeps the DB baked into the image |
+| `TULLI_SHUTDOWN_TIMEOUT` | `-shutdown-timeout` | `25s` | on SIGTERM, how long in-flight fetches may finish before tulli exits |
+| `TULLI_ENV` | — | *(unset)* | `production` turns missing or unsafe settings into startup errors, see below |
 | `TULLI_DATABASE_URL` | — | *(unset)* | Postgres DSN; unset ⇒ in-memory (non-persistent). Migrations run on start. |
 | `TULLI_BOOTSTRAP_ADMIN_TOKEN` | — | *(none)* | token for the very first admin login |
 | `TULLI_SESSION_SECRET` | — | *(random, ephemeral)* | signs session cookies — set it in any real deployment |
@@ -66,6 +69,30 @@ Every setting is an environment variable; the main ones also exist as flags.
 call the API with a bearer token like it does. A write authenticated only by
 the browser session cookie must carry the `X-CSRF-Token` header and is
 otherwise refused (CSRF protection).
+
+## Running unattended (production mode)
+
+For an instance that runs on its own and follows new images (the homelab
+setup in #33), set `TULLI_ENV=production`. tulli then refuses to start, and
+lists every problem at once, unless:
+
+- `TULLI_DATABASE_URL` is set, because the in-memory store forgets everything
+  on restart;
+- with the web UI on, `TULLI_SESSION_SECRET` has at least 32 bytes
+  (`openssl rand -hex 32`) and `TULLI_WEB_SECURE_COOKIES=true`, with TLS
+  terminating in front, e.g. at nginx;
+- `TULLI_BOOTSTRAP_ADMIN_TOKEN`, if set, has at least 24 characters and is not
+  `demo-admin`. Unset it once real admin users exist.
+
+Operational contract:
+
+| | |
+|---|---|
+| Image | `git.mmo.to/qwc-open/tulli:latest`, multi-arch (amd64, arm64), follows `main`; `:main-<sha12>` per commit for rollback |
+| Health | `GET :8080/healthz` → `200 ok`, or `503` when Postgres doesn't answer within 5 s. Inside the container: `tulli healthcheck` (exit 0/1) |
+| Shutdown | SIGTERM drains in-flight fetches for `TULLI_SHUTDOWN_TIMEOUT` (25 s), then exits 0. Give the container ≥ 30 s (`stop_grace_period`). Clones and ref updates are atomic, so even a hard kill leaves mirrors consistent |
+| Upgrades | Migrations run on start, forward-only. A failed migration exits non-zero before anything is served |
+| Trivy DB | Refreshed at start and every `TULLI_TRIVY_DB_REFRESH`. A failed download keeps the previous DB |
 
 ## Upstream updates: staged, scanned, cooled down
 

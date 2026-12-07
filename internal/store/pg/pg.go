@@ -501,3 +501,6 @@ func (s *Store) InsertAccessEvent(ctx context.Context, a core.Access) error {
 	}
 	return s.q.InsertAccessEvent(ctx, p)
 }
+
+// Ping checks that the database answers (health endpoint, #33).
+func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }

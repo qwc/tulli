@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
@@ -34,10 +35,34 @@ type Server struct {
 	authr   auth.Authenticator
 	backend Handoff
 	log     *slog.Logger
+	health  func(ctx context.Context) error // optional readiness check (WithHealth)
 }
 
 func New(gate Gate, authr auth.Authenticator, backend Handoff, log *slog.Logger) *Server {
 	return &Server{gate: gate, authr: authr, backend: backend, log: log}
+}
+
+// WithHealth adds a readiness check to GET /healthz (e.g. a database ping).
+// Returns the server for chaining.
+func (s *Server) WithHealth(check func(ctx context.Context) error) *Server {
+	s.health = check
+	return s
+}
+
+// healthz is the liveness/readiness probe for compose healthchecks and the
+// homelab update script (#33): 200 "ok" when the process serves and its
+// dependencies answer within 5 seconds, 503 otherwise.
+func (s *Server) healthz(w http.ResponseWriter, r *http.Request) {
+	if s.health != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		defer cancel()
+		if err := s.health(ctx); err != nil {
+			s.log.Warn("health check failed", "err", err)
+			http.Error(w, "unhealthy: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+	}
+	_, _ = w.Write([]byte("ok\n"))
 }
 
 // errInvalidToken marks a present-but-unresolvable credential (surfaced as 401);
@@ -46,9 +71,7 @@ var errInvalidToken = errors.New("invalid credentials")
 
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte("ok\n"))
-	})
+	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("/repos/", http.HandlerFunc(s.serveRepos))
 	return mux
 }

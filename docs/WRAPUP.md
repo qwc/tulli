@@ -262,8 +262,8 @@ a hidden field, verified on every state-changing route.
 **Labels:** `security`, `ops`, `hardening`
 **Priority:** medium
 
-- [ ] Require `TULLI_WEB_SECURE_COOKIES=true` behind TLS (document/enforce)
-- [ ] Require an explicit `TULLI_SESSION_SECRET` in prod (warn is not enough)
+- [x] Require `TULLI_WEB_SECURE_COOKIES=true` behind TLS (document/enforce) — `TULLI_ENV=production`
+- [x] Require an explicit `TULLI_SESSION_SECRET` in prod (warn is not enough) — `TULLI_ENV=production`
 - [ ] Consider DB-backed revocable session store (seam already exists)
 
 ### Demo & packaging

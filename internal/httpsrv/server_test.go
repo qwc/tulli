@@ -2,6 +2,7 @@ package httpsrv
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -91,6 +92,21 @@ func TestHealthz(t *testing.T) {
 	rr := do(srv, "GET", "/healthz")
 	if rr.Code != http.StatusOK || rr.Body.String() != "ok\n" {
 		t.Fatalf("healthz = %d %q", rr.Code, rr.Body.String())
+	}
+}
+
+// With a health check wired, /healthz reflects it (503 when the DB is down).
+func TestHealthz_ReflectsCheck(t *testing.T) {
+	srv, _, _ := newTestServer(allow("/m/x.git"))
+	var down error
+	srv.WithHealth(func(context.Context) error { return down })
+	if rr := do(srv, "GET", "/healthz"); rr.Code != http.StatusOK {
+		t.Fatalf("healthy: %d %q", rr.Code, rr.Body.String())
+	}
+	down = errors.New("db: connection refused")
+	rr := do(srv, "GET", "/healthz")
+	if rr.Code != http.StatusServiceUnavailable || !strings.Contains(rr.Body.String(), "connection refused") {
+		t.Fatalf("unhealthy: %d %q", rr.Code, rr.Body.String())
 	}
 }
 
