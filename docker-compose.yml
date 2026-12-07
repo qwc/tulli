@@ -68,6 +68,8 @@ services:
       # Real upstreams by default (…/repos/github.com/owner/repo). ./demo.sh
       # overrides this with file:///fixtures for the offline acceptance run.
       TULLI_UPSTREAM_BASE: "${TULLI_UPSTREAM_BASE:-https://}"
+      # Upstream hosts to mirror from; empty = any host (fine for local testing).
+      TULLI_UPSTREAM_HOSTS: "${TULLI_UPSTREAM_HOSTS:-}"
       TULLI_DATABASE_URL: "postgres://tulli:tulli@postgres:5432/tulli?sslmode=disable"
       # Snappy so manual/triage/override actions land quickly (default 30s).
       TULLI_RECONCILE_INTERVAL: "${TULLI_RECONCILE_INTERVAL:-10s}"

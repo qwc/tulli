@@ -11,6 +11,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/git"
+	"codeberg.org/qwc/tulli/internal/settings"
 )
 
 // Admission is the hallway's decision. The transport serves from RepoPath (CGI
@@ -165,11 +166,19 @@ type Gatekeeper struct {
 	mirror   Mirror
 	store    Store
 	enqueuer Enqueuer // may be nil (scanning disabled)
+	settings settings.Provider
 	log      *slog.Logger
 }
 
 func New(m Mirror, s Store, enq Enqueuer, log *slog.Logger) *Gatekeeper {
 	return &Gatekeeper{mirror: m, store: s, enqueuer: enq, log: log}
+}
+
+// WithSettings sets the operator settings the gate enforces (the upstream host
+// allowlist). Without them, any upstream host is mirrored.
+func (g *Gatekeeper) WithSettings(p settings.Provider) *Gatekeeper {
+	g.settings = p
+	return g
 }
 
 // Admit runs resolve(done by the adapter) → ensure-mirrored → record-repo → gate.
@@ -189,6 +198,14 @@ func (g *Gatekeeper) Admit(ctx context.Context, ref git.RepoRef, verb string, id
 			Verb:     verb,
 			BlockMsg: "tulli is a read-only proxy; push (git-receive-pack) is not supported",
 		}, nil
+	}
+
+	// Upstream host allowlist: an unlisted host is refused before anything
+	// touches the store or the network, so a client can't make tulli clone from
+	// arbitrary hosts (internal services, or just filling the disk).
+	if !settings.AllowsHost(g.settings, ref.Host) {
+		return Admission{Allowed: false, Verb: verb,
+			BlockMsg: "tulli: " + ref.Host + " is not an upstream this proxy mirrors"}, nil
 	}
 
 	// Tombstone check (#24): if this repo has a pending removal, go inert BEFORE

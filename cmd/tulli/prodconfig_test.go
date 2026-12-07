@@ -13,6 +13,7 @@ func TestCheckProductionConfig(t *testing.T) {
 		"TULLI_SESSION_SECRET":        strings.Repeat("s", 64),
 		"TULLI_WEB_SECURE_COOKIES":    "true",
 		"TULLI_BOOTSTRAP_ADMIN_TOKEN": strings.Repeat("t", 32),
+		"TULLI_UPSTREAM_HOSTS":        "github.com,codeberg.org",
 	}
 	with := func(k, v string) func(string) string {
 		return func(key string) string {
@@ -36,6 +37,8 @@ func TestCheckProductionConfig(t *testing.T) {
 		{"bootstrap token unset is fine", "TULLI_BOOTSTRAP_ADMIN_TOKEN", "", ""},
 		{"web disabled: no secret needed", "TULLI_WEB_ADDR", "", ""},
 		{"case-insensitive switch", "TULLI_ENV", "Production", ""},
+		{"no upstream host list", "TULLI_UPSTREAM_HOSTS", "", "TULLI_UPSTREAM_HOSTS"},
+		{"explicitly any host", "TULLI_UPSTREAM_HOSTS", "*", ""},
 	}
 	for _, tc := range cases {
 		getenv := func(k string) string { return good[k] }

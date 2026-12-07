@@ -52,6 +52,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_WEB_ADDR` | `-web-addr` | *(off)* | web UI + JSON API listen address; empty disables it |
 | `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
 | `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
+| `TULLI_UPSTREAM_HOSTS` | `-upstream-hosts` | *(any)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. Empty or `*` allows any host |
 | `TULLI_RECONCILE_INTERVAL` | `-reconcile-interval` | `30s` | period of the reconcile safety sweep (DB verdicts → on-disk enforcement) |
 | `TULLI_REFRESH_INTERVAL` | `-refresh-interval` | `24h` | how often each mirror is fetched from upstream into hidden staging refs (plus up to 10% per-repo jitter); `0` disables refresh |
 | `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
@@ -82,6 +83,9 @@ lists every problem at once, unless:
 - with the web UI on, `TULLI_SESSION_SECRET` has at least 32 bytes
   (`openssl rand -hex 32`) and `TULLI_WEB_SECURE_COOKIES=true`, with TLS
   terminating in front, e.g. at nginx;
+- `TULLI_UPSTREAM_HOSTS` is set. Without it, anyone who can reach tulli can
+  make it clone from any host, including services on your internal network.
+  `*` allows any host on purpose;
 - `TULLI_BOOTSTRAP_ADMIN_TOKEN`, if set, has at least 24 characters and is not
   `demo-admin`. Unset it once real admin users exist.
 

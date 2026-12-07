@@ -23,6 +23,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/httpsrv"
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/scan"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
@@ -119,6 +120,12 @@ type stack struct {
 // installed in CI/dev; pass noopScanner for the non-scanning tests.
 func newStack(t *testing.T, upstreamBase string, scanner scan.Scanner) *stack {
 	t.Helper()
+	return newStackWith(t, upstreamBase, scanner, nil)
+}
+
+// newStackWith is newStack with operator settings (nil = defaults).
+func newStackWith(t *testing.T, upstreamBase string, scanner scan.Scanner, opts settings.Provider) *stack {
+	t.Helper()
 	backend, err := git.NewBackend()
 	if err != nil {
 		t.Skipf("git http-backend unavailable: %v", err)
@@ -133,7 +140,7 @@ func newStack(t *testing.T, upstreamBase string, scanner scan.Scanner) *stack {
 	worker := scan.NewWorker(scanner, st, git.RefsContaining, reconciler, discardLogger())
 	go worker.Run(ctx)
 
-	gate := core.New(mir, st, worker, discardLogger())
+	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts)
 	srv := httpsrv.New(gate, auth.NewDBProvider(st), backend, discardLogger())
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
@@ -501,4 +508,30 @@ func TestE2E_GitHubCloneThroughProxy(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(mirrors, "github.com/octocat/Hello-World.git", "HEAD")); err != nil {
 		t.Errorf("github mirror not created: %v", err)
 	}
+}
+
+// The upstream host allowlist: a clone from an unlisted host fails with the
+// operator message and nothing is mirrored; a listed host clones as usual.
+func TestE2E_UpstreamHostAllowlist(t *testing.T) {
+	up := t.TempDir()
+	makeUpstream(t, filepath.Join(up, "allowed.example/acme/widget"), "ok\n")
+	makeUpstream(t, filepath.Join(up, "internal.example/acme/secret"), "internal\n")
+	s := newStackWith(t, "file://"+up, noopScanner{}, settings.Static{Hosts: []string{"allowed.example"}})
+
+	cmd := exec.Command("git", "clone", "-q", s.ts.URL+"/repos/internal.example/acme/secret", filepath.Join(t.TempDir(), "x"))
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		t.Fatalf("clone from an unlisted host should fail; output:\n%s", out)
+	}
+	if !strings.Contains(string(out), "not an upstream this proxy mirrors") {
+		t.Fatalf("clone failed without the operator message:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(s.mirrors, "internal.example")); !os.IsNotExist(err) {
+		t.Fatalf("an unlisted host was mirrored (stat err %v)", err)
+	}
+	if s.st.RepoCount() != 0 {
+		t.Fatalf("an unlisted host was recorded as a repo")
+	}
+
+	run(t, "", "git", "clone", "-q", s.ts.URL+"/repos/allowed.example/acme/widget", filepath.Join(t.TempDir(), "ok"))
 }

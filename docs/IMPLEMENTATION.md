@@ -439,6 +439,17 @@ a row when a scan completes:
 - **Retries.** A failed scan leaves no row, so the next sweep retries it.
 - `scans.status` stays write-once `COMPLETE`: a `RUNNING` row would add nothing
   the backfill needs.
+
+**Upstream host allowlist.** `TULLI_UPSTREAM_HOSTS` lists the hosts tulli
+mirrors from. The gate checks it first, before the tombstone lookup, the store
+and the clone, so an unlisted host never reaches the network, the disk or the
+`repos` table. Both doors share the gate. Production mode requires the setting
+(`*` opts out on purpose). It lives in `internal/settings` behind `Provider`, so
+an admin page can override it at runtime later, and the #20 setup page builds
+its `insteadOf` lines from it.
+- Known gap: removing a host from the list stops serving its mirrors, but the
+  refresher keeps fetching them until they are removed (#24). The host was
+  allowed when the mirror was created, so this is not a client-driven fetch.
 - **Notifications** skip staging refs: a held-back update was never served, so
   nobody pulled it.
 - **Surface (#22).** All writes record intent only; the refresher acts on its

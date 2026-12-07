@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -31,6 +32,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/notify"
 	"codeberg.org/qwc/tulli/internal/scan"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/sshsrv"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/store/pg"
@@ -99,6 +101,8 @@ func main() {
 	data := flag.String("data", envOr("TULLI_DATA", "./data"), "data dir (mirrors live in <data>/mirrors)")
 	upstreamBase := flag.String("upstream-base", envOr("TULLI_UPSTREAM_BASE", "https://"),
 		"upstream base: a bare scheme like https:// (default) or a URL prefix for file:// fixtures")
+	upstreamHosts := flag.String("upstream-hosts", envOr("TULLI_UPSTREAM_HOSTS", ""),
+		"upstream hosts tulli mirrors from, comma-separated (e.g. github.com,gitlab.com); empty or * allows any host")
 	reconcile := flag.Duration("reconcile-interval", envDuration("TULLI_RECONCILE_INTERVAL", 30*time.Second),
 		"how often the reconcile safety sweep runs (catches out-of-process verdict/override writes)")
 	refreshEvery := flag.Duration("refresh-interval", envDuration("TULLI_REFRESH_INTERVAL", 24*time.Hour),
@@ -120,16 +124,17 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	os.Exit(run(log, runConfig{
 		addr: *addr, sshAddr: *sshAddr, webAddr: *webAddr, data: *data, upstreamBase: *upstreamBase,
-		reconcile: *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
+		upstreamHosts: *upstreamHosts,
+		reconcile:     *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
 		refreshTick: *refreshTick, trivyDB: *trivyDB, shutdownGrace: *shutdownGrace,
 		backfill: *backfill,
 	}))
 }
 
 type runConfig struct {
-	addr, sshAddr, webAddr, data, upstreamBase             string
-	reconcile, refreshEvery, cooldown, ageOut, refreshTick time.Duration
-	trivyDB, shutdownGrace, backfill                       time.Duration
+	addr, sshAddr, webAddr, data, upstreamBase, upstreamHosts string
+	reconcile, refreshEvery, cooldown, ageOut, refreshTick    time.Duration
+	trivyDB, shutdownGrace, backfill                          time.Duration
 }
 
 // run starts tulli and blocks until SIGTERM/SIGINT or a fatal server error. It
@@ -154,6 +159,18 @@ func run(log *slog.Logger, cfg runConfig) int {
 	}
 
 	m := git.NewMirror(mirrorRoot, cfg.upstreamBase, log)
+
+	hosts, err := settings.ParseHosts(cfg.upstreamHosts)
+	if err != nil {
+		log.Error("bad TULLI_UPSTREAM_HOSTS", "err", err)
+		return 1
+	}
+	opSettings := settings.Static{Hosts: hosts}
+	if len(hosts) == 0 {
+		log.Warn("upstream hosts: ANY host is mirrored; set TULLI_UPSTREAM_HOSTS to restrict")
+	} else {
+		log.Info("upstream hosts", "allowed", strings.Join(hosts, ","))
+	}
 
 	// Store: Postgres when TULLI_DATABASE_URL is set, else in-memory
 	// (non-persistent). Both satisfy the full backend surface.
@@ -234,7 +251,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	}
 
 	// First fetch triggers both lanes.
-	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log)
+	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log).WithSettings(opSettings)
 
 	// Identity provider (stage 6a): the local database is the first provider;
 	// LDAP/OIDC slot in behind auth.Authenticator later.

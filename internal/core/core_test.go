@@ -11,6 +11,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/git"
+	"codeberg.org/qwc/tulli/internal/settings"
 )
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
@@ -367,5 +368,32 @@ func TestAdmit_StampsIdentity(t *testing.T) {
 	}
 	if badm.Allowed || badm.UserID != 9 {
 		t.Errorf("blocked admission = %+v, want !Allowed with UserID 9", badm)
+	}
+}
+
+// An upstream host outside the allowlist is refused before the gate looks up
+// the store or clones anything; listed hosts proceed as usual.
+func TestAdmit_UpstreamHostAllowlist(t *testing.T) {
+	allow := settings.Static{Hosts: []string{"github.com"}}
+
+	fm := &fakeMirror{dir: "/mirrors/x.git"}
+	fs := &fakeStore{repoID: 1}
+	g := New(fm, fs, nil, discardLogger()).WithSettings(allow)
+	for _, host := range []string{"192.168.1.10", "localhost:3000", "gitlab.com"} {
+		adm, err := g.Admit(context.Background(), git.RepoRef{Host: host, Path: "o/r"}, git.VerbUploadPack, auth.Anonymous)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if adm.Allowed || !strings.Contains(adm.BlockMsg, "not an upstream") {
+			t.Fatalf("%s: admission = %+v, want refused", host, adm)
+		}
+	}
+	if fm.calls != 0 || fs.lookups != 0 || fs.upserts != 0 {
+		t.Fatalf("refused hosts reached the mirror/store: ensure=%d lookups=%d upserts=%d", fm.calls, fs.lookups, fs.upserts)
+	}
+
+	adm, err := g.Admit(context.Background(), git.RepoRef{Host: "GitHub.com", Path: "o/r"}, git.VerbUploadPack, auth.Anonymous)
+	if err != nil || !adm.Allowed {
+		t.Fatalf("listed host: admission = %+v, err %v, want allowed", adm, err)
 	}
 }

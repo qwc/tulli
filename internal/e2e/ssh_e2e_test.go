@@ -20,6 +20,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/scan"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/sshsrv"
 	"codeberg.org/qwc/tulli/internal/store"
 )
@@ -34,6 +35,11 @@ type sshStack struct {
 // loopback port. It reuses the same gate/mirror/store the HTTP stack does — the
 // SSH server is just a second transport. Skips if git is unavailable.
 func newSSHStack(t *testing.T, upstreamBase string) *sshStack {
+	t.Helper()
+	return newSSHStackWith(t, upstreamBase, nil)
+}
+
+func newSSHStackWith(t *testing.T, upstreamBase string, opts settings.Provider) *sshStack {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -50,7 +56,7 @@ func newSSHStack(t *testing.T, upstreamBase string) *sshStack {
 	reconciler := mirror.NewReconciler(st, discardLogger())
 	worker := scan.NewWorker(noopScanner{}, st, git.RefsContaining, reconciler, discardLogger())
 	go worker.Run(ctx)
-	gate := core.New(mir, st, worker, discardLogger())
+	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -227,5 +233,21 @@ func TestE2E_SSH_RefLevelQuarantineHidesRef(t *testing.T) {
 	// A full clone succeeds and omits the hidden ref.
 	if out, err := sshGit(t, s, key, "clone", "-q", url, filepath.Join(t.TempDir(), "c")); err != nil {
 		t.Fatalf("clone after ref quarantine failed: %v\n%s", err, out)
+	}
+}
+
+// The allowlist holds on the SSH door too: the gate is shared.
+func TestE2E_SSH_UpstreamHostAllowlist(t *testing.T) {
+	up := t.TempDir()
+	makeUpstream(t, filepath.Join(up, "internal.example/acme/secret"), "internal\n")
+	s := newSSHStackWith(t, "file://"+up, settings.Static{Hosts: []string{"github.com"}})
+	key, _ := registerClientKey(t, s)
+
+	out, err := sshGit(t, s, key, "clone", "-q", s.url("internal.example/acme/secret"), filepath.Join(t.TempDir(), "x"))
+	if err == nil {
+		t.Fatalf("ssh clone from an unlisted host should fail; output:\n%s", out)
+	}
+	if !strings.Contains(out, "not an upstream this proxy mirrors") {
+		t.Fatalf("ssh clone failed without the operator message:\n%s", out)
 	}
 }

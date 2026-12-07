@@ -18,6 +18,9 @@ import (
 //     short), and TULLI_WEB_SECURE_COOKIES=true (TLS terminates in front).
 //   - TULLI_BOOTSTRAP_ADMIN_TOKEN, if set, is at least 24 characters and not
 //     the compose demo value.
+//   - TULLI_UPSTREAM_HOSTS is set: an instance that mirrors from any host lets
+//     every client make it clone from internal services. "*" opts out
+//     explicitly.
 const (
 	minSessionSecret  = 32
 	minBootstrapToken = 24
@@ -39,6 +42,9 @@ func checkProductionConfig(getenv func(string) string) error {
 		if getenv("TULLI_WEB_SECURE_COOKIES") != "true" {
 			errs = append(errs, errors.New("TULLI_WEB_SECURE_COOKIES=true is required in production (serve the web UI behind TLS)"))
 		}
+	}
+	if strings.TrimSpace(getenv("TULLI_UPSTREAM_HOSTS")) == "" {
+		errs = append(errs, errors.New("TULLI_UPSTREAM_HOSTS is required in production (e.g. github.com,gitlab.com,codeberg.org; * allows any host)"))
 	}
 	if tok := getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"); tok != "" {
 		if tok == demoAdminToken || len(tok) < minBootstrapToken {
