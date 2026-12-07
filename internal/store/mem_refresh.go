@@ -49,6 +49,31 @@ func (m *Mem) RefreshCandidates(_ context.Context) ([]core.RefreshCandidate, err
 	return out, nil
 }
 
+func (m *Mem) RepoRefreshInfo(ctx context.Context, repoID int64) (core.RefreshCandidate, bool, error) {
+	cs, err := m.RefreshCandidates(ctx)
+	if err != nil {
+		return core.RefreshCandidate{}, false, err
+	}
+	for _, c := range cs {
+		if c.ID == repoID {
+			return c, true, nil
+		}
+	}
+	return core.RefreshCandidate{}, false, nil
+}
+
+func (m *Mem) ListHeldRefUpdates(_ context.Context) ([]core.RefUpdate, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []core.RefUpdate
+	for _, u := range m.refUpdates {
+		if u.State == core.UpdateHeld && !m.deleted[u.RepoID] {
+			out = append(out, u)
+		}
+	}
+	return out, nil
+}
+
 func (m *Mem) MarkRefreshed(_ context.Context, repoID int64, startedAt time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

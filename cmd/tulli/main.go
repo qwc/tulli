@@ -174,7 +174,8 @@ func main() {
 	if *webAddr != "" {
 		secret := webSessionSecret(log)
 		secureCookies := envOr("TULLI_WEB_SECURE_COOKIES", "") == "true"
-		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log)
+		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log).
+			WithCooldown(*cooldown)
 		go func() {
 			log.Info("tulli web listening", "addr", *webAddr)
 			if err := http.ListenAndServe(*webAddr, websrv.Handler()); err != nil {

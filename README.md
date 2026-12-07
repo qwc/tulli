@@ -164,8 +164,8 @@ they are served, and a moved release tag waits for a human · web UI, JSON API
 and the `tullictl` CLI · Docker image and compose stack · CI.
 
 **Next:** LDAP/OIDC sign-in, first-class robot users, per-repo access control,
-UI/CLI for staged updates (update now, promote now, held tags), real notification channels (mail / webhook), and
-hardening before production use. See the
+real notification channels (mail / webhook), and hardening before production
+use. See the
 [issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
 
 ## Documentation

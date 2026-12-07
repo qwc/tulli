@@ -301,3 +301,14 @@ SELECT * FROM ref_updates WHERE id = $1;
 
 -- name: ListRefUpdates :many
 SELECT * FROM ref_updates WHERE repo_id = $1 ORDER BY id DESC LIMIT $2;
+
+-- name: RepoRefreshInfo :one
+SELECT r.id, r.upstream_url, r.mirror_path, r.first_seen, r.last_synced,
+       r.refresh_requested_at, r.refresh_cooldown_s,
+       (SELECT MAX(a.ts) FROM access_events a WHERE a.repo_id = r.id)::timestamptz AS last_pulled
+FROM repos r WHERE r.id = $1 AND r.deleted_at IS NULL;
+
+-- name: ListHeldRefUpdates :many
+-- Held updates (moved tags, §8.9 rule 3) across all live repos, for triage.
+SELECT u.* FROM ref_updates u JOIN repos r ON r.id = u.repo_id
+WHERE u.state = 'HELD' AND r.deleted_at IS NULL ORDER BY u.id;

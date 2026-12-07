@@ -65,6 +65,8 @@ type Store interface {
 	ListPendingTriage(ctx context.Context) ([]core.TriageItem, error)
 	TriageByID(ctx context.Context, triageID int64) (repoID int64, ref, sourceID string, ok bool, err error)
 	SetTriageStatus(ctx context.Context, triageID int64, status, reviewer, note string) error
+	// Staged refresh (§8.9, #22), see refresh.go.
+	RefreshStore
 }
 
 type Server struct {
@@ -75,6 +77,7 @@ type Server struct {
 	secureCookies bool
 	tmpl          map[string]*template.Template
 	log           *slog.Logger
+	cooldown      time.Duration // global refresh cooldown, for display (0 = DefaultCooldown)
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -106,6 +109,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/unblock", s.guard(auth.RoleReviewer, s.unblockRef))
 	mux.HandleFunc("POST /api/repos/{id}/overrides", s.guard(auth.RoleReviewer, s.addOverride))
 	mux.HandleFunc("DELETE /api/repos/{id}", s.guard(auth.RoleAdmin, s.deleteRepo))
+	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guard(auth.RoleReviewer, s.apiRefresh))
+	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guard(auth.RoleReviewer, s.apiUpdateDecision))
+	mux.HandleFunc("PUT /api/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.createToken))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
@@ -120,6 +126,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/unblock", s.guardHTML(auth.RoleReviewer, s.htmlUnblock))
 	mux.HandleFunc("POST /repos/{id}/overrides", s.guardHTML(auth.RoleReviewer, s.htmlOverride))
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
+	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
+	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
+	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/keys", s.guardHTML(auth.RoleViewer, s.accountAddKey))
 	mux.HandleFunc("GET /triage", s.guardHTML(auth.RoleReviewer, s.triagePage))
@@ -294,6 +303,9 @@ type repoDetail struct {
 	repoView
 	Findings []findingView `json:"findings"`
 	Vulns    []vulnView    `json:"vulnerabilities"`
+	// Refresh is the staged-refresh status (§8.9): cooldown, open updates and
+	// recent history.
+	Refresh refreshView `json:"refresh"`
 }
 
 func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -362,10 +374,15 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus,
 		})
 	}
+	refresh, err := s.buildRefreshView(ctx, id)
+	if err != nil {
+		return repoDetail{}, err
+	}
 	return repoDetail{
 		repoView: repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
 		Findings: findings,
 		Vulns:    vulns,
+		Refresh:  refresh,
 	}, nil
 }
 

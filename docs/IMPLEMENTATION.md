@@ -410,6 +410,19 @@ the refresher (this entry), and the API/UI/CLI surface (#22).
   (trivy) scan.
 - **Notifications** skip staging refs: a held-back update was never served, so
   nobody pulled it.
+- **Surface (#22).** All writes record intent only; the refresher acts on its
+  next tick.
+  - `POST /api/repos/{id}/refresh` ("update now", reviewer).
+  - `POST /api/repos/{id}/updates/{uid}/{approve|reject|promote-now}`. Approve
+    and reject need a reviewer, promote-now an admin. Every decision needs a
+    reason.
+  - `PUT /api/repos/{id}/cooldown` (admin).
+  - Matching UI forms and `tullictl` commands. Held tags also appear on
+    `/triage`.
+  - `decided_by` is a user id, so the bootstrap admin (no user row) is recorded
+    only in the audit log line every decision emits.
+  - Post-action `return` targets are restricted to local paths. This also fixes
+    a pre-existing open redirect in the triage form.
 - **Known gap.** A waiver is an override on the *staging* ref. Once promoted,
   the served ref has no finding rows, which is correct. A future full-history
   rescan, though, would attribute the waived secret to the served ref, where no

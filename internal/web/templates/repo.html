@@ -94,6 +94,81 @@
 <p class="muted">No vulnerabilities recorded (no deep scan yet, or none found).</p>
 {{end}}
 
+{{with .Data.Refresh}}
+<h2>Upstream updates <span class="muted" style="font-weight:400">(staged: scanned, then served after the cooldown)</span></h2>
+<p>
+  Last refresh: <span class="mono">{{when .LastRefreshed}}</span>
+  {{if .RefreshRequested}}&middot; <span class="badge role">update requested {{when .RefreshRequested}}</span>{{end}}
+  &middot; cooldown <span class="mono">{{.Cooldown}}</span>{{if .CooldownDefault}} <span class="muted">(default)</span>{{end}}
+</p>
+{{if $edit}}
+<form method="post" action="/repos/{{$.Data.ID}}/refresh">
+  <button type="submit">Update now</button>
+  <span class="muted">Fetches upstream into staging. New commits are still scanned and wait for the cooldown.</span>
+</form>
+{{end}}
+{{if .Open}}
+<table>
+  <thead><tr><th>Ref</th><th>Change</th><th>Scan</th><th>State</th><th>First seen</th><th>Served from</th>{{if $edit}}<th>Decide</th>{{end}}</tr></thead>
+  <tbody>
+  {{range .Open}}
+    <tr>
+      <td class="mono">{{.Ref}}</td>
+      <td><span class="badge {{if eq .Kind "TAG_MOVE" "FORCE"}}bad{{else}}role{{end}}">{{.Kind}}</span>
+        <span class="mono muted">{{if .OldSHA}}{{short .OldSHA}}{{else}}∅{{end}} &rarr; {{if .NewSHA}}{{short .NewSHA}}{{else}}∅{{end}}</span></td>
+      <td>{{if eq .ScanState "FINDINGS"}}<span class="badge bad">FINDINGS</span>{{else if eq .ScanState "CLEAN"}}<span class="badge clean">CLEAN</span>{{else}}<span class="muted">{{.ScanState}}</span>{{end}}</td>
+      <td>{{if eq .State "HELD"}}<span class="badge bad">HELD</span> <span class="muted">needs a human</span>{{else}}{{.State}}{{end}}
+        {{if .PromoteNow}}<span class="badge role">promote now</span>{{end}}
+        {{if .Reason}}<div class="muted">{{.Reason}}{{if .DecidedBy}} &mdash; {{.DecidedBy}}{{end}}</div>{{end}}</td>
+      <td class="mono">{{when .FirstSeenAt}}</td>
+      <td class="mono">{{if .EligibleAt}}{{when .EligibleAt}}{{else}}—{{end}}</td>
+      {{if $edit}}
+      <td>
+        <form method="post" action="/repos/{{$.Data.ID}}/updates/{{.ID}}/reject">
+          <input type="text" name="reason" placeholder="reason" required style="width:9rem">
+          {{if eq .State "HELD"}}<button formaction="/repos/{{$.Data.ID}}/updates/{{.ID}}/approve" type="submit">Approve</button>{{end}}
+          {{if canAdmin $.Me.Role}}<button formaction="/repos/{{$.Data.ID}}/updates/{{.ID}}/promote-now" type="submit" title="skip the cooldown (scans must still be clean)">Promote now</button>{{end}}
+          <button class="danger" type="submit">Reject</button>
+        </form>
+      </td>
+      {{end}}
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<p class="muted">An update is served once its scan is clean (or its findings are waived) and the cooldown has passed.
+  A finding in staged commits is listed under its <code>refs/tulli/incoming/…</code> ref; waiving it there releases the update.</p>
+{{else}}
+<p class="muted">No staged updates: the mirror serves what upstream had at the last refresh, or the rest is still cooling down.</p>
+{{end}}
+{{if .History}}
+<details>
+  <summary>Recent decisions ({{len .History}})</summary>
+  <table>
+    <thead><tr><th>Ref</th><th>Change</th><th>State</th><th>Decided</th><th>By / reason</th></tr></thead>
+    <tbody>
+    {{range .History}}
+      <tr>
+        <td class="mono">{{.Ref}}</td>
+        <td>{{.Kind}} <span class="mono muted">{{if .OldSHA}}{{short .OldSHA}}{{else}}∅{{end}} &rarr; {{if .NewSHA}}{{short .NewSHA}}{{else}}∅{{end}}</span></td>
+        <td>{{.State}}</td>
+        <td class="mono">{{when .DecidedAt}}</td>
+        <td class="muted">{{if .DecidedBy}}{{.DecidedBy}}{{else}}automatic{{end}}{{if .Reason}}: {{.Reason}}{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+</details>
+{{end}}
+{{if canAdmin $.Me.Role}}
+<form method="post" action="/repos/{{$.Data.ID}}/cooldown">
+  <label>Cooldown for this repo <span class="muted">(e.g. 24h, 0 = serve as soon as scanned, empty = default)</span></label>
+  <input type="text" name="cooldown" placeholder="{{.Cooldown}}" style="width:8rem">
+  <button type="submit">Set cooldown</button>
+</form>
+{{end}}
+{{end}}
+
 {{if $edit}}
 <div class="grid2">
   <fieldset>

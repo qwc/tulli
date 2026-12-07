@@ -536,6 +536,46 @@ func (q *Queries) LatestClosedRefUpdate(ctx context.Context, arg LatestClosedRef
 	return i, err
 }
 
+const listHeldRefUpdates = `-- name: ListHeldRefUpdates :many
+SELECT u.id, u.repo_id, u.ref, u.old_sha, u.new_sha, u.kind, u.first_seen_at, u.scan_state, u.state, u.promote_now, u.decided_by, u.decided_at, u.reason FROM ref_updates u JOIN repos r ON r.id = u.repo_id
+WHERE u.state = 'HELD' AND r.deleted_at IS NULL ORDER BY u.id
+`
+
+// Held updates (moved tags, §8.9 rule 3) across all live repos, for triage.
+func (q *Queries) ListHeldRefUpdates(ctx context.Context) ([]RefUpdate, error) {
+	rows, err := q.db.Query(ctx, listHeldRefUpdates)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RefUpdate
+	for rows.Next() {
+		var i RefUpdate
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Ref,
+			&i.OldSha,
+			&i.NewSha,
+			&i.Kind,
+			&i.FirstSeenAt,
+			&i.ScanState,
+			&i.State,
+			&i.PromoteNow,
+			&i.DecidedBy,
+			&i.DecidedAt,
+			&i.Reason,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingTriage = `-- name: ListPendingTriage :many
 SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity
 FROM triage tr
@@ -1084,6 +1124,40 @@ func (q *Queries) RepoByID(ctx context.Context, id int64) (RepoByIDRow, error) {
 	row := q.db.QueryRow(ctx, repoByID, id)
 	var i RepoByIDRow
 	err := row.Scan(&i.ID, &i.UpstreamUrl, &i.MirrorPath)
+	return i, err
+}
+
+const repoRefreshInfo = `-- name: RepoRefreshInfo :one
+SELECT r.id, r.upstream_url, r.mirror_path, r.first_seen, r.last_synced,
+       r.refresh_requested_at, r.refresh_cooldown_s,
+       (SELECT MAX(a.ts) FROM access_events a WHERE a.repo_id = r.id)::timestamptz AS last_pulled
+FROM repos r WHERE r.id = $1 AND r.deleted_at IS NULL
+`
+
+type RepoRefreshInfoRow struct {
+	ID                 int64
+	UpstreamUrl        string
+	MirrorPath         string
+	FirstSeen          pgtype.Timestamptz
+	LastSynced         pgtype.Timestamptz
+	RefreshRequestedAt pgtype.Timestamptz
+	RefreshCooldownS   *int32
+	LastPulled         pgtype.Timestamptz
+}
+
+func (q *Queries) RepoRefreshInfo(ctx context.Context, id int64) (RepoRefreshInfoRow, error) {
+	row := q.db.QueryRow(ctx, repoRefreshInfo, id)
+	var i RepoRefreshInfoRow
+	err := row.Scan(
+		&i.ID,
+		&i.UpstreamUrl,
+		&i.MirrorPath,
+		&i.FirstSeen,
+		&i.LastSynced,
+		&i.RefreshRequestedAt,
+		&i.RefreshCooldownS,
+		&i.LastPulled,
+	)
 	return i, err
 }
 

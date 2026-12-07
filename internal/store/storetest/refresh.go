@@ -21,6 +21,8 @@ type RefreshStore interface {
 	InsertUser(ctx context.Context, name string, role auth.Role, kind auth.Kind) (int64, error)
 
 	RefreshCandidates(ctx context.Context) ([]core.RefreshCandidate, error)
+	RepoRefreshInfo(ctx context.Context, repoID int64) (core.RefreshCandidate, bool, error)
+	ListHeldRefUpdates(ctx context.Context) ([]core.RefUpdate, error)
 	MarkRefreshed(ctx context.Context, repoID int64, startedAt time.Time) error
 	RequestRefresh(ctx context.Context, repoID int64, at time.Time) (bool, error)
 	SetRepoCooldown(ctx context.Context, repoID int64, cooldown *time.Duration) (bool, error)
@@ -83,6 +85,13 @@ func RefUpdates(t *testing.T, s RefreshStore) {
 	if tag.State != core.UpdateHeld {
 		t.Fatalf("tag move state = %s, want HELD", tag.State)
 	}
+	held, err := s.ListHeldRefUpdates(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countRepo(held, repo); n != 1 {
+		t.Fatalf("held updates for repo = %d, want 1 (the tag move)", n)
+	}
 	del, _ := stage("refs/heads/gone", sha1, "", core.RefDelete)
 	if del.ScanState != core.ScanClean || del.NewSHA != "" {
 		t.Fatalf("delete entry = %+v, want scan CLEAN and no new sha", del)
@@ -141,6 +150,10 @@ func RefUpdates(t *testing.T, s RefreshStore) {
 	moved, created := stage("refs/tags/v1", sha1, sha2, core.RefTagMove)
 	if !created || moved.State != core.UpdateHeld {
 		t.Fatalf("a different tag move must be held again: created=%v %+v", created, moved)
+	}
+
+	if held, _ := s.ListHeldRefUpdates(ctx); countRepo(held, repo) != 1 {
+		t.Fatalf("held after reject + new move = %d, want 1", countRepo(held, repo))
 	}
 
 	// Closing is only possible from an open state.
@@ -222,6 +235,12 @@ func RefreshScheduling(t *testing.T, s RefreshStore) {
 		return *found
 	}
 
+	if info, ok, err := s.RepoRefreshInfo(ctx, repo); err != nil || !ok || info.ID != repo || info.UpstreamURL != "https://example.test/sched" {
+		t.Fatalf("RepoRefreshInfo = %+v ok=%v err=%v", info, ok, err)
+	}
+	if _, ok, _ := s.RepoRefreshInfo(ctx, gone); ok {
+		t.Fatal("RepoRefreshInfo of a tombstoned repo reported ok")
+	}
 	c := find()
 	if c.FirstSeen.IsZero() || !c.LastRefreshed.IsZero() || !c.LastPulled.IsZero() ||
 		!c.RefreshRequested.IsZero() || c.Cooldown != nil || c.MirrorPath != "/m/sched.git" {
@@ -274,4 +293,14 @@ func RefreshScheduling(t *testing.T, s RefreshStore) {
 	if c := find(); c.Cooldown != nil {
 		t.Fatalf("cooldown after reset = %v, want default (nil)", *c.Cooldown)
 	}
+}
+
+func countRepo(us []core.RefUpdate, repoID int64) int {
+	n := 0
+	for _, u := range us {
+		if u.RepoID == repoID {
+			n++
+		}
+	}
+	return n
 }

@@ -2,7 +2,7 @@
 <h1>Repositories</h1>
 {{if .Data.Repos}}
 <table>
-  <thead><tr><th>Repository</th><th>Status</th></tr></thead>
+  <thead><tr><th>Repository</th><th>Status</th>{{if canReview $.Me.Role}}<th>Upstream</th>{{end}}</tr></thead>
   <tbody>
   {{range .Data.Repos}}
     <tr>
@@ -20,6 +20,14 @@
           <span class="badge clean">CLEAN</span>
         {{end}}
       </td>
+      {{if canReview $.Me.Role}}
+      <td>
+        <form method="post" action="/repos/{{.ID}}/refresh">
+          <input type="hidden" name="return" value="/">
+          <button type="submit" title="fetch upstream now; changes are staged and still wait for scans and the cooldown">Update now</button>
+        </form>
+      </td>
+      {{end}}
     </tr>
   {{end}}
   </tbody>

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"golang.org/x/crypto/ssh"
 
@@ -30,6 +31,21 @@ func parseTemplates() map[string]*template.Template {
 	funcs := template.FuncMap{
 		"canReview": func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleReviewer) },
 		"canAdmin":  func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleAdmin) },
+		"when": func(t any) string { // timestamps for display, UTC to the minute
+			switch v := t.(type) {
+			case time.Time:
+				if v.IsZero() {
+					return "—"
+				}
+				return v.UTC().Format("2006-01-02 15:04 UTC")
+			case *time.Time:
+				if v == nil || v.IsZero() {
+					return "—"
+				}
+				return v.UTC().Format("2006-01-02 15:04 UTC")
+			}
+			return "—"
+		},
 		"short": func(s string) string { // short commit sha for display
 			if len(s) > 10 {
 				return s[:10]
@@ -203,6 +219,7 @@ type repoPageView struct {
 	HiddenRefs  []string
 	Findings    []findingView
 	Vulns       []vulnView
+	Refresh     refreshView
 	Error       string
 	CanEdit     bool // reviewer+ sees the action forms
 }
@@ -233,6 +250,7 @@ func (s *Server) renderRepo(w http.ResponseWriter, ctx context.Context, me auth.
 		HiddenRefs:  detail.HiddenRefs,
 		Findings:    detail.Findings,
 		Vulns:       detail.Vulns,
+		Refresh:     detail.Refresh,
 		Error:       formErr,
 		CanEdit:     roleRank(me.Role) >= roleRank(auth.RoleReviewer),
 	})
@@ -330,6 +348,7 @@ func (s *Server) accountAddKey(w http.ResponseWriter, r *http.Request, me auth.I
 
 type triageView struct {
 	Items []core.TriageItem
+	Held  []refUpdateView // moved tags waiting for a human (§8.9 rule 3)
 	Error string
 }
 
@@ -339,7 +358,12 @@ func (s *Server) triagePage(w http.ResponseWriter, r *http.Request, me auth.Iden
 		s.render(w, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list failed"})
 		return
 	}
-	s.render(w, http.StatusOK, "triage", me, "Triage", triageView{Items: items})
+	held, err := s.heldUpdates(r.Context())
+	if err != nil {
+		s.render(w, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list held updates failed"})
+		return
+	}
+	s.render(w, http.StatusOK, "triage", me, "Triage", triageView{Items: items, Held: held})
 }
 
 // triageDecide records a triage decision. QUARANTINE also writes a manual_block
@@ -387,11 +411,7 @@ func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, me auth.Id
 	}
 
 	// Return to wherever the action came from (repo page or the queue).
-	back := r.FormValue("return")
-	if back == "" {
-		back = "/triage"
-	}
-	http.Redirect(w, r, back, http.StatusSeeOther)
+	http.Redirect(w, r, safeReturn(r.FormValue("return"), "/triage"), http.StatusSeeOther)
 }
 
 // --- admin: users ---

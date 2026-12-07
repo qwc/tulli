@@ -6,6 +6,39 @@
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 
+<h2>Held upstream updates</h2>
+<p class="muted">A tag that upstream moved to a different commit is never served
+  automatically: rewriting a release tag is a classic attack signal. Approve to
+  let it through the normal scan + cooldown path, or reject to keep serving the
+  old target.</p>
+{{if .Data.Held}}
+<table>
+  <thead><tr><th>Repo</th><th>Ref</th><th>Change</th><th>Scan</th><th>First seen</th><th>Decision</th></tr></thead>
+  <tbody>
+  {{range .Data.Held}}
+    <tr>
+      <td class="mono"><a href="/repos/{{.RepoID}}">{{.Repo}}</a></td>
+      <td class="mono">{{.Ref}}</td>
+      <td class="mono">{{short .OldSHA}} &rarr; {{short .NewSHA}}</td>
+      <td>{{if eq .ScanState "FINDINGS"}}<span class="badge bad">FINDINGS</span>{{else}}{{.ScanState}}{{end}}</td>
+      <td class="mono">{{when .FirstSeenAt}}</td>
+      <td>
+        <form method="post" action="/repos/{{.RepoID}}/updates/{{.ID}}/reject">
+          <input type="hidden" name="return" value="/triage">
+          <input type="text" name="reason" placeholder="reason" required style="width:10rem">
+          <button formaction="/repos/{{.RepoID}}/updates/{{.ID}}/approve" type="submit">Approve</button>
+          <button class="danger" type="submit">Reject</button>
+        </form>
+      </td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{else}}
+<p class="muted">No held updates.</p>
+{{end}}
+
+<h2>CVE matches</h2>
 {{if .Data.Items}}
 <table>
   <thead><tr><th>Repo</th><th>Ref</th><th>Package</th><th>Advisory</th><th>Severity</th><th>Decision</th></tr></thead>

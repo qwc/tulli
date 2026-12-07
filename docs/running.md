@@ -64,6 +64,33 @@ Every setting is an environment variable; the main ones also exist as flags.
 
 `tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`.
 
+## Upstream updates: staged, scanned, cooled down
+
+After the first clone, tulli never serves upstream changes directly (spec §8.9).
+A refresh, daily or on demand, fetches them into hidden staging refs. Each
+change waits there until three things are true:
+
+- the new commits were scanned clean, or their findings were waived;
+- the cooldown has passed (72 h by default), counted from when tulli first saw
+  the change, not from the commit date;
+- for a tag that upstream **moved** to a different commit, a human approved it.
+
+Until then clients keep getting the last good state. The repo page in the web
+UI shows the staged updates, when each one will be served, and the decision
+history. Held tags also appear on the triage page.
+
+| Action | Who | UI | CLI |
+|---|---|---|---|
+| Fetch upstream now ("update now"); does **not** skip the cooldown | reviewer | *Update now* on the repo list and repo page | `tullictl refresh <repo>` |
+| Release a held tag move | reviewer | *Approve* | `tullictl update-approve <repo> <update> <reason>` |
+| Never serve this change | reviewer | *Reject* | `tullictl update-reject <repo> <update> <reason>` |
+| Skip the cooldown (the scan still has to be clean) | admin | *Promote now* | `tullictl update-promote-now <repo> <update> <reason>` |
+| Per-repo cooldown (`0` = serve as soon as scanned) | admin | *Set cooldown* | `tullictl cooldown <repo> <24h\|default>` |
+
+A secret found in a staged commit is listed under its `refs/tulli/incoming/…`
+ref. Waiving it there (override) releases the update. Update ids are shown in
+`tullictl repo <id>` under `refresh`.
+
 ## Docker compose: the full testing stack
 
 ```sh

@@ -15,6 +15,11 @@
 //	tullictl override <repoID> <ref|-> <fingerprint> <reason...>
 //	tullictl user-create  <name> <role> <kind>
 //	tullictl token-create <userID>
+//	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
+//	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
+//	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
+//	tullictl update-promote-now <repoID> <updateID> <reason...>   (admin; skip the cooldown)
+//	tullictl cooldown <repoID> <duration|default>     (admin; e.g. 24h, 0)
 package main
 
 import (
@@ -61,6 +66,14 @@ func main() {
 		err = needN(args, 1, "token-create <userID>", func() error {
 			return c.post("/api/users/"+args[0]+"/tokens", nil)
 		})
+	case "refresh":
+		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/refresh", nil) })
+	case "update-approve", "update-reject", "update-promote-now":
+		err = updateCmd(c, args, strings.TrimPrefix(os.Args[1], "update-"))
+	case "cooldown":
+		err = needN(args, 2, "cooldown <repoID> <duration|default>", func() error {
+			return c.do(http.MethodPut, "/api/repos/"+args[0]+"/cooldown", map[string]any{"cooldown": args[1]})
+		})
 	default:
 		usage()
 		os.Exit(2)
@@ -90,6 +103,16 @@ func overrideCmd(c *client, args []string) error {
 		"ref":         refArg(args[1]),
 		"fingerprint": args[2],
 		"reason":      strings.Join(args[3:], " "),
+	})
+}
+
+// updateCmd decides on a staged upstream update: <repoID> <updateID> <reason...>.
+func updateCmd(c *client, args []string, action string) error {
+	if len(args) < 3 {
+		return fmt.Errorf("update-%s <repoID> <updateID> <reason...>", action)
+	}
+	return c.post(fmt.Sprintf("/api/repos/%s/updates/%s/%s", args[0], args[1], action), map[string]any{
+		"reason": strings.Join(args[2:], " "),
 	})
 }
 
@@ -171,5 +194,12 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   unblock       <repoID> <ref|-> <reason...>
   override      <repoID> <ref|-> <fingerprint> <reason...>
   user-create   <name> <role> <kind>
-  token-create  <userID>`))
+  token-create  <userID>
+  refresh       <repoID>                         (update now; changes are staged, not served)
+  update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
+  update-reject      <repoID> <updateID> <reason...>
+  update-promote-now <repoID> <updateID> <reason...>   (admin; skips the cooldown, not the scan)
+  cooldown      <repoID> <duration|default>      (admin; e.g. 24h, 0 = as soon as scanned)
+
+Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

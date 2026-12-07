@@ -57,20 +57,46 @@ func (s *Store) RefreshCandidates(ctx context.Context) ([]core.RefreshCandidate,
 	}
 	out := make([]core.RefreshCandidate, len(rows))
 	for i, r := range rows {
-		c := core.RefreshCandidate{
-			RepoInfo:         core.RepoInfo{ID: r.ID, UpstreamURL: r.UpstreamUrl, MirrorPath: r.MirrorPath},
-			FirstSeen:        ts(r.FirstSeen),
-			LastRefreshed:    ts(r.LastSynced),
-			LastPulled:       ts(r.LastPulled),
-			RefreshRequested: ts(r.RefreshRequestedAt),
-		}
-		if r.RefreshCooldownS != nil {
-			d := time.Duration(*r.RefreshCooldownS) * time.Second
-			c.Cooldown = &d
-		}
-		out[i] = c
+		out[i] = refreshCandidate(sqlc.RepoRefreshInfoRow(r))
 	}
 	return out, nil
+}
+
+// RepoRefreshInfo is one live repo's refresh bookkeeping (for display).
+func (s *Store) RepoRefreshInfo(ctx context.Context, repoID int64) (core.RefreshCandidate, bool, error) {
+	r, err := s.q.RepoRefreshInfo(ctx, repoID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return core.RefreshCandidate{}, false, nil
+	}
+	if err != nil {
+		return core.RefreshCandidate{}, false, err
+	}
+	return refreshCandidate(r), true, nil
+}
+
+func refreshCandidate(r sqlc.RepoRefreshInfoRow) core.RefreshCandidate {
+	c := core.RefreshCandidate{
+		RepoInfo:         core.RepoInfo{ID: r.ID, UpstreamURL: r.UpstreamUrl, MirrorPath: r.MirrorPath},
+		FirstSeen:        ts(r.FirstSeen),
+		LastRefreshed:    ts(r.LastSynced),
+		LastPulled:       ts(r.LastPulled),
+		RefreshRequested: ts(r.RefreshRequestedAt),
+	}
+	if r.RefreshCooldownS != nil {
+		d := time.Duration(*r.RefreshCooldownS) * time.Second
+		c.Cooldown = &d
+	}
+	return c
+}
+
+// ListHeldRefUpdates lists updates waiting for a human (moved tags) across all
+// live repos, oldest first.
+func (s *Store) ListHeldRefUpdates(ctx context.Context) ([]core.RefUpdate, error) {
+	rows, err := s.q.ListHeldRefUpdates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return refUpdates(rows), nil
 }
 
 func (s *Store) MarkRefreshed(ctx context.Context, repoID int64, startedAt time.Time) error {
