@@ -126,7 +126,7 @@ type Verdict struct {
 
 // Store is the persistence seam. It is deliberately dialect-agnostic so a local
 // SQLite backend and a production Postgres backend can both satisfy it (see
-// IMPLEMENTATION.md). The consumer (core) defines it; implementations live in
+// docs/IMPLEMENTATION.md). The consumer (core) defines it; implementations live in
 // internal/store.
 type Store interface {
 	UpsertRepo(ctx context.Context, upstreamURL, mirrorPath string) (int64, error)
@@ -162,7 +162,7 @@ func (g *Gatekeeper) Admit(ctx context.Context, ref git.RepoRef, verb string, id
 	// Every admission (allow or block) is attributed to the resolved principal.
 	defer func() { adm.UserID = id.UserID }()
 
-	// Read-only invariant (IMPLEMENTATION.md §1): never serve push.
+	// Read-only invariant (docs/IMPLEMENTATION.md §1): never serve push.
 	if verb == git.VerbReceivePack {
 		return Admission{
 			Allowed:  false,

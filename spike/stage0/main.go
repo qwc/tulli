@@ -1,4 +1,4 @@
-// Stage-0 spike for `tulli` (IMPLEMENTATION.md §5, stage 0).
+// Stage-0 spike for `tulli` (docs/IMPLEMENTATION.md §5, stage 0).
 //
 // Goal: prove Strategy A — that we can hand a git smart-HTTP request off to the
 // real `git http-backend` from a Go net/http server via net/http/cgi, and that

@@ -1,6 +1,6 @@
 # Stage-0 spike — prove Strategy A (git-http-backend CGI handoff)
 
-Reference artifact for `IMPLEMENTATION.md` §5 stage 0. Throwaway in spirit, kept
+Reference artifact for `docs/IMPLEMENTATION.md` §5 stage 0. Throwaway in spirit, kept
 as a runnable proof.
 
 ## Question

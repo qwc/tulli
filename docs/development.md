@@ -1,0 +1,75 @@
+# Developing tulli
+
+Tests, CI and code layout. For running tulli, see [running.md](running.md).
+
+## Tests
+
+```sh
+go test ./...            # unit + integration (real Postgres via embedded-postgres)
+go test -race ./...      # with the race detector (single-flight is concurrency-critical)
+go test -short ./...     # fast: skip Postgres and the real-GitHub e2e test
+```
+
+- **Unit:** pure logic, with fakes — `internal/git` (path resolution;
+  single-flight/cache/retry/cancel via an injected clone fn; pkt-line + hideRefs
+  against a real bare repo), `internal/core` (Admit, gate, fail-open-once
+  enqueue), `internal/verdict` (blocking set + recompute), `internal/scan`
+  (gitleaks/trivy parsing + worker pipeline via an injected runner, so the
+  binaries aren't required), `internal/mirror` (reconcile + sweep),
+  `internal/httpsrv`, `internal/sshsrv`, `internal/web`.
+- **Integration (`internal/e2e`):** wires the real git/core/httpsrv stack behind
+  an `httptest` server and runs real `git clone` — against a local `file://`
+  upstream (deterministic) and, unless `-short`, a real GitHub clone.
+- **Postgres (`internal/store/pg`):** boots embedded-postgres, applies the
+  schema, and runs the store's queries against a real PG. Needs a writable
+  `$HOME` (download cache) and network access on the first run.
+
+Dependencies are vendored (`vendor/`), so `go build` and `go test` work without
+a writable module cache.
+
+## CI/CD
+
+Forgejo Actions workflows live in [`.forgejo/workflows/`](../.forgejo/workflows):
+
+- **`ci.yml`** (push to main + every PR): `gofmt` gate, `go vet`, `go build`,
+  and the full `go test -race ./...` with gitleaks installed and embedded-postgres
+  running, so the secret-scan and real-PG tests run instead of being skipped. On
+  PRs it also builds the image to check the Dockerfile.
+- **`release.yml`** (push to main + `v*` tags): builds the container image and
+  pushes it to the Forgejo registry (`git.mmo.to/qwc-open/tulli`) — `:latest` and
+  `:main-<sha>` on main, `:<version>` and `:latest` on a tag.
+
+Images are built with **buildah** (daemonless, `--storage-driver vfs`), so the
+runner needs no Docker socket and no privileged mode. `runs-on: ubuntu-latest`
+must match a label your Forgejo runner advertises.
+
+## Layout
+
+```
+cmd/tulli         main; wiring (git doors + web + scan workers + reconciler)
+cmd/tullictl      admin CLI (bearer token, talks to the JSON API)
+internal/core     the "hallway": Gatekeeper (Admit/FinishAudit) + seams
+internal/git      path resolve, lazy mirror (single-flight), http-backend handoff,
+                  ERR pkt-line + hideRefs + ref containment (attribution)
+internal/httpsrv  HTTP door onto the hallway
+internal/sshsrv   SSH door onto the hallway (x/crypto/ssh)
+internal/verdict  blocking-set rule + recompute (findings + overrides + blocks → verdict)
+internal/scan     Scanner seam + gitleaks (fast lane) + trivy (deep lane) + async workers
+internal/mirror   reconciler: DB verdicts → on-disk enforcement (event + sweep + boot)
+internal/notify   notify seam: tells whoever pulled a repo that later got quarantined
+internal/auth     identity: credential → user, pluggable provider seam
+internal/web      JSON API + browser UI + RBAC — the single writer of human intents
+internal/store    backends: Mem (test fake) + pg/ (Postgres, sqlc)
+internal/e2e      end-to-end tests with real git
+migrations/       embedded goose schema (design spec §9)
+demo/, demo.sh    fixtures + scripted acceptance demo
+spike/stage0      throwaway proof of the CGI handoff (kept for reference)
+```
+
+## Design documents
+
+- [prototype-spec-v2.md](prototype-spec-v2.md) — the working design (read §0
+  first); [prototype-spec.md](prototype-spec.md) is the superseded v1.
+- [IMPLEMENTATION.md](IMPLEMENTATION.md) — build order and per-stage decisions
+  (§5 is the stage log).
+- [WRAPUP.md](WRAPUP.md) — prototype wrap-up: what's built, what's open.

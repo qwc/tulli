@@ -18,7 +18,7 @@ import (
 // The first fetch of an un-mirrored repo blocks while the clone runs (accepted
 // prototype shortcut, spec §2.1/§11.2). Concurrent first-fetches of the SAME
 // repo are collapsed with a single-flight: only one clone runs, the rest wait
-// for it (the gap Goblet flagged — IMPLEMENTATION.md §8).
+// for it (the gap Goblet flagged — docs/IMPLEMENTATION.md §8).
 type Mirror struct {
 	root         string // <data>/mirrors
 	upstreamBase string

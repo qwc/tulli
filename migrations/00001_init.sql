@@ -1,5 +1,5 @@
 -- +goose Up
--- Full schema of record (prototype-spec-v2.md §9). Stage 2 uses only `repos` and
+-- Full schema of record (docs/prototype-spec-v2.md §9). Stage 2 uses only `repos` and
 -- `access_events`; the rest is created now so later stages add rows, not tables.
 
 CREATE TABLE users (

@@ -2,201 +2,181 @@
 
 [![CI](https://git.mmo.to/qwc-open/tulli/actions/workflows/ci.yml/badge.svg)](https://git.mmo.to/qwc-open/tulli/actions?workflow=ci.yml)
 
-A caching git proxy for public open-source repos that **mirrors, continuously
-scans, and quarantines** external FOSS code — a customs house for everything your
-builds pull from the WWW. (`tulli` is Finnish for *customs*.)
+**A customs house for the open-source code your builds pull from the internet.**
+(`tulli` is Finnish for *customs*.)
 
-Motivation: Yocto/Zephyr-style builds pull thousands of upstream repos; one-time
-human approval doesn't scale and misses post-approval compromise. tulli is the
-enforcement point — it owns the git server, so a quarantine is one check at the
-top of the fetch path.
+tulli is a git proxy that sits between your builds and public upstream repos.
+It **mirrors** what you fetch, **keeps scanning** it, and **quarantines**
+repositories, branches or tags that turn bad. It then tells everyone who
+already pulled them.
 
-- **Design:** [`prototype-spec-v2.md`](prototype-spec-v2.md) (read §0 first).
-- **Build plan / decisions:** [`IMPLEMENTATION.md`](IMPLEMENTATION.md).
+## Why
+
+Modern builds such as Yocto, Zephyr or any large monorepo pull **hundreds to
+thousands of external git repositories**. Most organisations protect themselves
+with a one-time approval: someone looks at a dependency once, signs it off, and
+it gets pulled from then on.
+
+That doesn't hold up:
+
+- **It doesn't scale.** Nobody can review thousands of repos by hand, let alone
+  every new tag.
+- **Repositories rot after approval.** Repos aren't born malicious. A leaked
+  credential, a hijacked maintainer account or a poisoned release tag shows up
+  *later*, long after the sign-off.
+- **Nobody knows who is affected.** When something turns bad, the question is
+  "which teams and builds already pulled it?" With direct internet fetches,
+  nobody can answer that.
+
+## What tulli does
+
+tulli becomes the single point that external code passes through, and checks it
+**continuously**, not just once:
+
+- **Transparent.** Developers and builds keep their URLs. A one-line
+  `git config url.insteadOf` (or Yocto `PREMIRRORS`) routes fetches through
+  tulli. There's no manifest to edit, no registration step and no network
+  interception.
+- **Mirror on first use.** The first fetch of a repo makes tulli mirror it
+  automatically. Later fetches are served locally, which also makes them
+  faster.
+- **Continuous scanning in two lanes.** A *fast lane* (gitleaks) looks for
+  leaked secrets across history. A *deep lane* (Trivy) builds an SBOM and
+  matches it against known CVEs.
+- **Quarantine at the right granularity.** tulli can block a whole repo, or just
+  one branch or tag: "`main` is fine, `v1.2.3` is not."
+- **Humans decide what machines can't.** Secret findings block automatically.
+  CVEs go to a **triage queue** where reviewers accept, dismiss or quarantine
+  them. Every block and every waiver is recorded with who did it and why.
+- **Notify who's affected.** Every fetch is attributed to a user (SSH key or
+  token). When something gets quarantined, tulli knows exactly who already
+  pulled it.
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph clients["Your side"]
+        direction TB
+        dev["Developers"]
+        build["CI / Yocto / Zephyr builds"]
+    end
+
+    subgraph tulli["tulli - the customs house"]
+        direction TB
+        gate{"Gate:<br/>verdict for<br/>this repo / ref?"}
+        mirror[("Local mirrors<br/>bare git")]
+        scan["Scanners<br/>gitleaks: secrets<br/>Trivy: SBOM + CVEs"]
+        verdicts[("Verdicts<br/>findings, blocks, waivers,<br/>audit trail")]
+        review["Reviewers<br/>web UI / tullictl"]
+    end
+
+    upstream[("Upstream FOSS<br/>github.com, gitlab.com, ...")]
+
+    dev -- "git clone / fetch<br/>HTTP or SSH" --> gate
+    build -- "url.insteadOf /<br/>PREMIRRORS" --> gate
+    gate -- "clean: serve" --> mirror
+    gate -. "quarantined:<br/>refuse repo / hide ref" .-> dev
+    upstream -- "mirrored on first fetch" --> mirror
+    mirror -- "new refs" --> scan
+    scan -- "findings" --> verdicts
+    review -- "triage, block, waive" --> verdicts
+    verdicts -- "enforced on every fetch" --> gate
+    verdicts -. "notify everyone<br/>who already pulled it" .-> build
+```
+
+tulli runs its own git server, so a quarantine is **one check at the top of the
+fetch path**. It doesn't depend on a flag in some other tool. A blocked repo is
+refused with a clear message (`remote: tulli: repo QUARANTINED — …`). A blocked
+ref is simply withheld while the rest of the repo still clones.
+
+### Fail open once, then quarantine retroactively
+
+Blocking every first fetch until a scan finishes would make tulli the thing
+everyone routes around. Serving everything forever would make it pointless.
+tulli does neither:
+
+```mermaid
+sequenceDiagram
+    actor Dev as Developer / build
+    participant T as tulli
+    participant U as Upstream
+    participant S as Scanners
+    actor R as Reviewer
+
+    Dev->>T: git clone .../repos/github.com/acme/lib
+    T->>U: mirror (first fetch only)
+    T-->>Dev: served right away (fail open, once)
+    T-)S: scan every ref (async)
+    S--)T: HIGH: secret on tag v1.2.3
+    T->>T: quarantine ref v1.2.3
+    T-->>Dev: notify: "you pulled acme/lib, v1.2.3 is quarantined"
+    Dev->>T: git fetch
+    T-->>Dev: main still served, v1.2.3 withheld
+    R->>T: review: waive the finding (with a reason) or keep the block
+```
+
+The same loop runs for CVEs, with one difference: the deep lane never blocks on
+its own. A CVE match opens a **triage** item, and a reviewer decides whether it
+warrants a quarantine.
+
+## Quick start
+
+You need `git` and `docker` (with compose).
+
+```sh
+docker compose up -d --build
+
+# fetch something through tulli
+git clone http://localhost:8080/repos/github.com/octocat/Hello-World
+
+# or make it transparent for all of github.com
+git config --global \
+  url."http://localhost:8080/repos/github.com/".insteadOf "https://github.com/"
+```
+
+Then open the web UI at <http://localhost:8081> and sign in with the bootstrap
+token `demo-admin`. To watch a quarantine happen, clone a repo with known leaked
+(revoked) keys:
+
+```sh
+git clone http://localhost:8080/repos/github.com/trufflesecurity/test_keys
+```
+
+`./demo.sh` runs a scripted, offline walk through the whole secret-quarantine
+loop. Configuration, native builds, SSH and running behind a corporate
+TLS-inspecting proxy are covered in **[docs/running.md](docs/running.md)**.
 
 ## Status
 
-Early prototype, built in stages (see `IMPLEMENTATION.md` §5).
+tulli is a **working prototype**: a single read-only Go binary (clone and fetch
+only, never push) serving git over HTTP and SSH, with Postgres for state.
 
-- **Stage 0 ✅** — Strategy A validated (`spike/stage0/`).
-- **Stage 1 ✅** — walking skeleton: single read-only binary that lazily mirrors a
-  public upstream on first fetch (single-flighted) and serves it via
-  `git-http-backend`.
-- **Stage 2 ✅** — persistence + audit: full §9 schema (goose), Postgres store
-  (`pgx` + `sqlc`) recording `repos` + `access_events`. Postgres when
-  `TULLI_DATABASE_URL` is set, else an in-memory store.
-- **Stage 3 ✅** — the gate: a repo-wide quarantine aborts the clone with an `ERR`
-  pkt-line (`remote: tulli: repo QUARANTINED — …`); a ref-level quarantine hides
-  just that ref via `uploadpack.hideRefs` while the rest of the repo still clones.
-- **Stage 4 ✅** — secret quarantine, end to end: the first fetch is served, then
-  scanned asynchronously (gitleaks, **fail-open-once**); a HIGH secret
-  retro-quarantines the affected ref(s); a fingerprint override lifts the block.
-  A reconciler keeps on-disk `hideRefs` matching the DB (event-driven + a periodic
-  safety sweep). No operator CLI/web yet — administration is the stage-6 web API.
-- **Stage 5 ✅** — SSH transport: a second door onto the same hallway
-  (`git clone ssh://…`). Blocks surface on the session's stderr (`remote: …`);
-  ref-level quarantine flows through the exec'd `git upload-pack` for free.
-- **Stage 6a ✅** — identity & access: an SSH public key or an HTTP token resolves
-  to a user (with a role and human/robot kind) behind a pluggable provider seam
-  (local DB now; LDAP/OIDC later). SSH requires a known key; HTTP fetches stay
-  anonymous-friendly (a present-but-invalid token is a 401). Fetches are attributed
-  to the resolved user in the audit trail. Verdicts also carry provenance — human
-  quarantines live in a `manual_blocks` input table so the recompute sweep can't
-  clobber them.
-- **Stage 6b-core ✅** — the human-facing surface: a JSON API (`internal/web`, own
-  port, off the git surface) is the single writer of human intents — block/unblock
-  a ref or repo, override a finding, manage users/tokens/keys — with bearer-token
-  auth and role-based access (viewer/reviewer/admin). `cmd/tullictl` is the CLI
-  client. A block written through the API becomes a git-side quarantine on the next
-  reconcile sweep. A browser UI (token→session login) is the next slice.
+**Built:** transparent lazy mirroring · repo- and ref-level quarantine ·
+gitleaks fast lane with fail-open-once · Trivy SBOM/CVE deep lane with a triage
+queue · manual blocks and waivers with full provenance · SSH-key and token
+identity with roles (viewer / reviewer / admin) · per-user audit trail ·
+notifying affected users (log sink for now) · web UI, JSON API and the
+`tullictl` CLI · Docker image and compose stack · CI.
 
-### Known limitation (Strategy A)
+**Next:** LDAP/OIDC sign-in, first-class robot users, per-repo access control,
+scheduled mirror refresh, real notification channels (mail / webhook), and
+hardening before production use. See the
+[issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
 
-A **ref-level** quarantine is enforced by hiding the ref, which is *silent* to the
-git client: a full clone just omits it; `git clone -b <hidden>` gets git's own
-"not found". Surfacing *why* a ref is hidden needs either the sideband
-success-message (Strategy B) or the web/triage UI — both deferred. A **repo-wide**
-quarantine does carry its reason in-band (the `ERR` message). See spec §3.3.
+## Documentation
 
-## Build & run
-
-```sh
-go build -o tulli ./cmd/tulli
-./tulli                     # listens on :8080, mirrors under ./data/mirrors
-```
-
-Point git at it (the transparent seam — spec §4):
-
-```sh
-git config --global \
-  url."http://localhost:8080/repos/github.com/".insteadOf "https://github.com/"
-git clone https://github.com/octocat/Hello-World     # fetched through tulli
-```
-
-…or address it directly:
-
-```sh
-git clone http://localhost:8080/repos/github.com/octocat/Hello-World
-```
-
-### Config
-
-| Flag | Env | Default | Meaning |
-|---|---|---|---|
-| `-addr` | `TULLI_ADDR` | `:8080` | listen address |
-| `-data` | `TULLI_DATA` | `./data` | mirrors live in `<data>/mirrors` |
-| `-upstream-base` | `TULLI_UPSTREAM_BASE` | `https://` | upstream base; a bare scheme, or a URL prefix for `file://` test fixtures |
-| `-reconcile-interval` | `TULLI_RECONCILE_INTERVAL` | `30s` | how often the reconcile safety sweep runs (catches out-of-process verdict/override writes) |
-| — | `TULLI_DATABASE_URL` | (unset) | Postgres DSN for the store; unset ⇒ in-memory (non-persistent). Migrations run automatically on start. |
-
-## Docker & the demo
-
-`docker compose up` brings up Postgres + the proxy (the image bundles `git` and
-`gitleaks`). `./demo.sh` then runs the spec §12 acceptance end to end — it needs
-only `git` and `docker` on the host (gitleaks, `psql`, and Postgres all run in
-containers):
-
-```sh
-./demo.sh                 # builds fixtures, brings up the stack, walks steps 1–4
-docker compose down -v    # tear down
-```
-
-The demo: clones a clean repo (→ CLEAN); points a leaky tag at another repo and
-watches gitleaks retro-quarantine it (fail-open-once); shows the tag withheld
-while `main` still clones; then overrides the finding by fingerprint (a direct
-SQL `INSERT`, standing in for the stage-6 web API) and watches the reconcile
-sweep lift the block. `TULLI_RECONCILE_INTERVAL` is set to `3s` in compose so the
-lift is quick.
-
-### Behind a corporate proxy (Zscaler etc.)
-
-If you build or run tulli behind a **TLS-inspecting proxy**, its root CA has to
-be trusted or the image build (fetching gitleaks/trivy, the trivy vuln DB) and
-serving (tulli's HTTPS `git` fetches) fail on certificate verification. Drop your
-proxy's root CA — PEM, `.crt` extension — into **`certs/`** and rebuild:
-
-```sh
-cp /path/to/zscaler-root.crt certs/
-docker compose build          # or: docker build .
-```
-
-The Dockerfile installs everything in `certs/*.crt` into the system trust store
-in both build stages, so `git`, `curl`, `trivy`, and the Go binary all trust it —
-at build time *and* at runtime. Empty `certs/` (the default) is a no-op. The
-dropped files are git-ignored so you don't commit your org's internal CA. See
-[`certs/README.md`](certs/README.md).
-
-Two more knobs for locked-down networks (all optional, all in
-`docker-compose.yml` / `--build-arg`):
-
-- **Explicit (non-transparent) proxy** — route traffic through it with
-  `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY` (build args for the image downloads, env
-  for tulli's runtime `git`/`trivy` fetches). The proxy CA still comes from `certs/`.
-- **Internal Debian mirror** — if `deb.debian.org` is unreachable, point the base
-  packages at your mirror: `--build-arg APT_MIRROR=http://apt.corp/debian` (it
-  rewrites both `…/debian` and `…/debian-security`). Keep it HTTP where you can —
-  Debian packages are GPG-signed, so the transport needs no TLS trust.
-
-## Test
-
-```sh
-go test ./...            # unit + integration
-go test -race ./...      # with the race detector (single-flight is concurrency-critical)
-go test -short ./...     # skip the network (real GitHub) integration test
-```
-
-- **Unit:** `internal/git` (path resolve; single-flight/cache/retry/cancel via an
-  injected clone fn; pkt-line + hideRefs against a real bare repo), `internal/core`
-  (Admit / gate / fail-open-once enqueue), `internal/verdict` (blocking-set +
-  recompute), `internal/scan` (gitleaks JSON parse + worker pipeline, via an
-  injected runner — the binary is not required), `internal/mirror` (reconcile +
-  sweep), `internal/httpsrv` (routing, block/error mapping) — with fakes.
-- **Integration (`internal/e2e`):** wires the real git/core/httpsrv stack behind
-  an `httptest` server and drives actual `git clone` — over a local `file://`
-  upstream (deterministic) and, unless `-short`, a real GitHub clone.
-- **Postgres (`internal/store/pg`):** boots embedded-postgres, applies the schema,
-  and runs the store's queries against a real PG. Skipped in `-short`; needs a
-  writable `$HOME` (download cache) and network on first run.
-
-## CI/CD
-
-Forgejo Actions workflows live in [`.forgejo/workflows/`](.forgejo/workflows):
-
-- **`ci.yml`** (push to main + every PR) — `gofmt` gate, `go vet`, `go build`,
-  and the full `go test -race ./...` with gitleaks installed and
-  embedded-postgres running, so the secret-scan and real-PG integration tests
-  execute rather than skip. On PRs it also `docker build`s the image to prove the
-  Dockerfile.
-- **`release.yml`** (push to main + `v*` tags) — builds and pushes the container
-  image to the Forgejo registry (`git.mmo.to/qwc-open/tulli`): `:latest` +
-  `:main-<sha>` on main, `:<version>` + `:latest` on a tag.
-
-Images build with **buildah** (daemonless, `--storage-driver vfs`), so no Docker
-socket or privileged runner is required. `runs-on: ubuntu-latest` must match a
-label your Forgejo runner advertises.
-
-## Layout
-
-```
-cmd/tulli         main; wiring (server + scan worker + reconciler)
-internal/git      path resolve, lazy mirror (single-flight), http-backend handoff,
-                  ERR pkt-line + hideRefs + ref-containment (attribution)
-internal/core     the hallway: Gatekeeper (Admit/FinishAudit) + seams
-internal/verdict  blocking-set rule + recompute (findings + overrides → verdict)
-internal/scan     Scanner seam + gitleaks adapter + async fail-open-once worker
-internal/mirror   reconciler: DB verdicts → on-disk hideRefs (event + sweep)
-internal/httpsrv  HTTP door onto the hallway
-internal/sshsrv   SSH door onto the hallway (x/crypto/ssh)
-internal/auth     identity & access: credential → user, pluggable provider seam
-internal/web      JSON API + RBAC — the human-intent writer (cmd/tullictl client)
-internal/store    backends: Mem (test fake) + pg/ (Postgres, sqlc)
-migrations/       embedded goose schema (spec §9)
-spike/stage0      throwaway proof of the CGI handoff (reference)
-```
+| Document | What's in it |
+|---|---|
+| [docs/running.md](docs/running.md) | Build, configure, docker compose, live demo repos, corporate proxies |
+| [docs/development.md](docs/development.md) | Tests, CI/CD, code layout |
+| [docs/prototype-spec-v2.md](docs/prototype-spec-v2.md) | The design: theses, architecture, data model (read §0 first) |
+| [docs/IMPLEMENTATION.md](docs/IMPLEMENTATION.md) | Build plan and per-stage decisions |
+| [docs/WRAPUP.md](docs/WRAPUP.md) | Prototype wrap-up: what's in, what's open |
 
 ## License
 
 [GNU AGPL-3.0](LICENSE). tulli is a network service, so the AGPL's §13 keeps
-improvements shared: anyone who runs a modified version and lets users reach it
-over the network must offer them the source. Using tulli imposes no obligation;
-only modifying-and-serving does.
+improvements shared: if you run a modified version and let users reach it over
+the network, you must offer them the source. Just *using* tulli puts no
+obligation on you.

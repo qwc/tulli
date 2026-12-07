@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproduce the tulli stage-0 spike: prove the git-http-backend CGI handoff
-# (IMPLEMENTATION.md §5 stage 0). Self-contained; uses a temp workspace.
+# (docs/IMPLEMENTATION.md §5 stage 0). Self-contained; uses a temp workspace.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 work="$(mktemp -d)"

@@ -1,0 +1,136 @@
+# Running tulli
+
+How to build, configure and run tulli — natively, via `docker compose`, and
+behind a corporate proxy. For *what* tulli is and *why*, see the
+[README](../README.md).
+
+## Build & run natively
+
+Needs `git` on `PATH`. For real scanning also `gitleaks` (secrets) and `trivy`
+(SBOM/CVE); without them those scans log a "not installed" error and everything
+else still works.
+
+```sh
+go build -o tulli ./cmd/tulli
+TULLI_ADDR=:8080 TULLI_SSH_ADDR=:2222 TULLI_WEB_ADDR=:8081 \
+  TULLI_DATA=./data \
+  TULLI_BOOTSTRAP_ADMIN_TOKEN="demo-admin" \
+  TULLI_SESSION_SECRET="$(head -c32 /dev/urandom | base64)" \
+  ./tulli
+```
+
+- git over HTTP: `git clone http://localhost:8080/repos/github.com/octocat/Hello-World`
+- git over SSH: `ssh://git@localhost:2222/…` (upload your key in the UI first —
+  SSH rejects unknown keys)
+- browser UI / JSON API: <http://localhost:8081> — sign in with `demo-admin`
+- persistence: add `TULLI_DATABASE_URL=postgres://…` (unset ⇒ in-memory store)
+
+### Making it transparent
+
+tulli doesn't intercept the network — you point the *fetcher* at it, so no
+manifest or recipe has to change. The URL maps 1:1:
+`…/repos/<host>/<owner>/<repo>` ⇔ `https://<host>/<owner>/<repo>`.
+
+```sh
+# plain git (and anything that shells out to git)
+git config --global \
+  url."http://localhost:8080/repos/github.com/".insteadOf "https://github.com/"
+git clone https://github.com/octocat/Hello-World     # now fetched through tulli
+```
+
+For Yocto, use `PREMIRRORS` pointing at the same prefix. See
+[design spec §4](prototype-spec-v2.md).
+
+## Configuration
+
+Every setting is an environment variable; the main ones also exist as flags.
+
+| Env | Flag | Default | Meaning |
+|---|---|---|---|
+| `TULLI_ADDR` | `-addr` | `:8080` | git-over-HTTP listen address |
+| `TULLI_SSH_ADDR` | `-ssh-addr` | *(off)* | git-over-SSH listen address; empty disables SSH |
+| `TULLI_WEB_ADDR` | `-web-addr` | *(off)* | web UI + JSON API listen address; empty disables it |
+| `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
+| `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
+| `TULLI_RECONCILE_INTERVAL` | `-reconcile-interval` | `30s` | period of the reconcile safety sweep (DB verdicts → on-disk enforcement) |
+| `TULLI_DATABASE_URL` | — | *(unset)* | Postgres DSN; unset ⇒ in-memory (non-persistent). Migrations run on start. |
+| `TULLI_BOOTSTRAP_ADMIN_TOKEN` | — | *(none)* | token for the very first admin login |
+| `TULLI_SESSION_SECRET` | — | *(random, ephemeral)* | signs session cookies — set it in any real deployment |
+| `TULLI_WEB_SECURE_COOKIES` | — | `false` | set `true` when the web port is behind TLS |
+
+`tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`.
+
+## Docker compose: the full testing stack
+
+```sh
+docker compose up -d --build
+```
+
+| Surface | Address |
+|---|---|
+| git over HTTP | <http://localhost:8080> |
+| web UI | <http://localhost:8081> — sign in with `demo-admin` (`TULLI_BOOTSTRAP_ADMIN_TOKEN`) |
+| git over SSH | `ssh://git@localhost:2222` |
+
+Defaults: real `https://` upstreams, mirrors and SSH host key in a persistent
+`/data` volume, Postgres in a named volume. The image bundles `git`, `gitleaks`,
+`trivy` and a pre-warmed vuln DB, so the deep lane scans offline. Every value is
+overridable from the shell or a `.env` file. `docker compose down` keeps the
+volumes; `down -v` wipes them.
+
+### Real repos for a live demo
+
+```sh
+# secrets → auto-quarantine (fast lane, gitleaks)
+git clone http://localhost:8080/repos/github.com/trufflesecurity/test_keys   # tiny: 3 HIGH findings (revoked keys)
+git clone http://localhost:8080/repos/github.com/Plazmaz/leaky-repo          # ~235 findings, good for the findings UI
+
+# vulnerable dependencies → triage queue (deep lane, Trivy — never auto-blocks)
+git clone http://localhost:8080/repos/github.com/OWASP/NodeGoat              # outdated npm deps → many CVEs
+```
+
+The first fetch fans out to both lanes. Secrets quarantine almost immediately;
+CVEs show up in the **Triage** tab a little later. These repos keep their secrets
+on the default branch, so you'll see whole-repo quarantine — the "clean `main`,
+one hidden bad tag" case is what the scripted demo shows.
+
+## The scripted demo
+
+`./demo.sh` runs the design-spec §12 acceptance end to end against the compose
+stack, with synthetic offline fixtures. The host needs only `git` and `docker`.
+
+```sh
+./demo.sh                 # builds fixtures, brings up the stack, walks steps 1–4
+docker compose down -v    # tear down
+```
+
+It clones a clean repo (→ CLEAN); points a leaky tag at another repo and watches
+gitleaks retro-quarantine it (fail-open-once); shows the tag withheld while
+`main` still clones; then overrides the finding and watches the reconcile sweep
+lift the block.
+
+## Behind a corporate proxy (Zscaler etc.)
+
+If you build or run tulli behind a **TLS-inspecting proxy**, its root CA has to
+be trusted, or the image build (fetching gitleaks/trivy and the trivy vuln DB)
+and tulli's own HTTPS `git` fetches fail certificate verification. Put your
+proxy's root CA (PEM, `.crt` extension) in **`certs/`** and rebuild:
+
+```sh
+cp /path/to/zscaler-root.crt certs/
+docker compose build          # or: docker build .
+```
+
+The Dockerfile adds everything in `certs/*.crt` to the system trust store in both
+build stages, so `git`, `curl`, `trivy` and the Go binary trust it at build time
+*and* at runtime. An empty `certs/` (the default) changes nothing, and the files
+you add there are git-ignored. See [`certs/README.md`](../certs/README.md).
+
+Two more optional knobs (in `docker-compose.yml` / `--build-arg`):
+
+- **Explicit (non-transparent) proxy** — `HTTP_PROXY`/`HTTPS_PROXY`/`NO_PROXY`
+  as build args for the image downloads and as env for tulli's runtime
+  `git`/`trivy` fetches. The proxy CA still comes from `certs/`.
+- **Internal Debian mirror** — `--build-arg APT_MIRROR=http://apt.corp/debian`
+  (rewrites both `…/debian` and `…/debian-security`). Keep it HTTP where you
+  can: Debian packages are GPG-signed, so the download doesn't need TLS.

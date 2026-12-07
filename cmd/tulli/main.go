@@ -1,5 +1,5 @@
-// Command tulli is the FOSS repo proxy (see prototype-spec-v2.md,
-// IMPLEMENTATION.md). A single read-only binary that lazily mirrors a public
+// Command tulli is the FOSS repo proxy (see docs/prototype-spec-v2.md,
+// docs/IMPLEMENTATION.md). A single read-only binary that lazily mirrors a public
 // upstream on first fetch, gates it against the verdict store (repo-wide block
 // via ERR pkt-line, ref-level via uploadpack.hideRefs — spec §6), serves it via
 // git-http-backend, scans it asynchronously (gitleaks, fail-open-once, spec §7),
