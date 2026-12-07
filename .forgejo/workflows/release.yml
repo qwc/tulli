@@ -1,18 +1,28 @@
-# Forgejo Actions CD — build the container image with kaniko and push it to the
-# Forgejo container registry. Runs on pushes to main (→ :latest + :main-<sha>)
-# and on version tags (v1.2.3 → :1.2.3 + :latest).
+# Forgejo Actions CD: build the container image for amd64 and arm64 with kaniko,
+# push both to the Forgejo container registry, then publish multi-arch tags.
+#
+#   push to main  → :latest and :main-<sha12>   (multi-arch)
+#   tag v1.2.3    → :1.2.3 and :latest          (multi-arch)
+#
+# Every build also leaves its per-arch tags (:main-<sha12>-amd64, …-arm64), and
+# :main-<sha12> stays as the immutable per-commit tag for rollback.
 #
 # Why kaniko: the runners are unprivileged docker containers (no Docker socket,
 # no privileged mode, no user namespaces). kaniko builds by unpacking the image
 # inside its own container, so it needs none of those. We use the maintained
-# osscontainertools fork (Google archived the original in 2025), pinned by
-# digest; its images are published as martizih/kaniko.
+# osscontainertools fork (Google archived the original in 2025), pinned by the
+# digest of its multi-arch index (has linux/amd64 and linux/arm64); its images
+# are published as martizih/kaniko.
 #
-# The job runs IN the kaniko -debug image (busybox shell, no node), so there is
-# no actions/checkout: kaniko fetches the exact commit itself via a git context.
+# Each arch builds natively on a runner of that arch: amd64 on `ubuntu-latest`,
+# arm64 on `homelab` (gondolin, #33). No emulation. kaniko can't write a
+# manifest list, so a last job joins the per-arch images with regctl.
+#
+# Never runs on PRs (the org's repos are mirrored to GitHub; the arm64 runner
+# only takes trusted pushes). ci.yml builds an amd64 image on PRs, without push.
 #
 # Registry auth: Forgejo's automatic Actions token cannot write packages
-# (401 reqPackageAccess), so the push uses two repo secrets:
+# (401 reqPackageAccess), so the pushes use two repo secrets:
 #   REGISTRY_USER  — the account that owns the token (needs write on qwc-open)
 #   REGISTRY_TOKEN — an access token of that account with write:package only
 name: Release
@@ -27,7 +37,14 @@ env:
 
 jobs:
   image:
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: homelab
+    runs-on: ${{ matrix.runner }}
     container:
       # osscontainertools/kaniko v1.29.2, debug variant (has /busybox/sh).
       image: martizih/kaniko:v1.29.2-debug@sha256:b3cadc638a5b0a7e8ae7b3b76704821b2b5f191163222da401283541c8fa2d41
@@ -35,8 +52,9 @@ jobs:
       run:
         shell: sh
     steps:
-      - name: build & push
+      - name: build & push (${{ matrix.arch }})
         env:
+          ARCH: ${{ matrix.arch }}
           REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
           REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
           GIT_REF: ${{ github.ref }}
@@ -49,14 +67,19 @@ jobs:
           if [ -z "$REGISTRY_USER" ] || [ -z "$REGISTRY_TOKEN" ]; then
             echo "repo secrets REGISTRY_USER / REGISTRY_TOKEN are not set" >&2; exit 1
           fi
-          case "$GIT_REF" in
-            refs/tags/*) tags="${GIT_REF_NAME#v} latest" ;;
-            *)           tags="latest main-$(echo "$GIT_SHA" | cut -c1-12)" ;;
+          # The runner must really be the arch we tag: a mislabeled runner would
+          # publish an amd64 binary under -arm64.
+          case "$(uname -m)" in
+            x86_64) host=amd64 ;; aarch64) host=arm64 ;; *) host=$(uname -m) ;;
           esac
-          dests=""
-          for t in $tags; do dests="$dests --destination=$IMAGE:$t"; done
+          if [ "$host" != "$ARCH" ]; then
+            echo "runner is $host, job builds $ARCH" >&2; exit 1
+          fi
+          case "$GIT_REF" in
+            refs/tags/*) base="${GIT_REF_NAME#v}" ;;
+            *)           base="main-$(echo "$GIT_SHA" | cut -c1-12)" ;;
+          esac
 
-          # Registry credentials for kaniko (docker config format).
           auth=$(printf '%s:%s' "$REGISTRY_USER" "$REGISTRY_TOKEN" | base64 | tr -d '\n')
           mkdir -p /kaniko/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json
@@ -66,4 +89,38 @@ jobs:
           /kaniko/executor \
             --context="git://$repo#$GIT_REF#$GIT_SHA" \
             --dockerfile=Dockerfile \
-            $dests
+            --build-arg="TARGETARCH=$ARCH" \
+            --destination="$IMAGE:$base-$ARCH"
+
+  manifest:
+    needs: image
+    runs-on: ubuntu-latest
+    container:
+      # regclient/regctl v0.11.7, alpine variant (has /bin/sh).
+      image: ghcr.io/regclient/regctl:v0.11.7-alpine@sha256:e9e208e2420fbf9fd47ae24ad4dd4ac40089bd4ead05c1ecd763c43e24fd55b5
+    defaults:
+      run:
+        shell: sh
+    steps:
+      - name: publish multi-arch tags
+        env:
+          HOME: /tmp # the image runs as a non-root user; regctl keeps its login under $HOME
+          REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+          REGISTRY_TOKEN: ${{ secrets.REGISTRY_TOKEN }}
+          GIT_REF: ${{ github.ref }}
+          GIT_REF_NAME: ${{ github.ref_name }}
+          GIT_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          case "$GIT_REF" in
+            refs/tags/*) base="${GIT_REF_NAME#v}"; tags="$base latest" ;;
+            *)           base="main-$(echo "$GIT_SHA" | cut -c1-12)"; tags="$base latest" ;;
+          esac
+          printf '%s' "$REGISTRY_TOKEN" | regctl registry login "${IMAGE%%/*}" -u "$REGISTRY_USER" --pass-stdin
+          for t in $tags; do
+            regctl index create "$IMAGE:$t" \
+              --ref "$IMAGE:$base-amd64" \
+              --ref "$IMAGE:$base-arm64"
+            echo "published $IMAGE:$t"
+          done
+          regctl manifest get "$IMAGE:$base"

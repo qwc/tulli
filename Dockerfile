@@ -11,10 +11,14 @@ COPY certs/ /usr/local/share/ca-certificates/tulli/
 RUN update-ca-certificates
 COPY . .
 # vendor/ is present, so the build is fully offline and reproducible.
+# TARGETARCH (set by BuildKit/kaniko) picks the Go target; empty = the build
+# host's arch, which is what the native per-arch release jobs use anyway.
+ARG TARGETARCH
 # tullictl is the bearer-token admin/inspection client (e.g. `tullictl repos`);
 # ship it alongside the server so `docker compose exec tulli tullictl …` works.
-RUN CGO_ENABLED=0 go build -mod=vendor -o /out/tulli ./cmd/tulli \
- && CGO_ENABLED=0 go build -mod=vendor -o /out/tullictl ./cmd/tullictl
+RUN export CGO_ENABLED=0 GOARCH="${TARGETARCH:-$(go env GOARCH)}" \
+ && go build -mod=vendor -o /out/tulli ./cmd/tulli \
+ && go build -mod=vendor -o /out/tullictl ./cmd/tullictl
 
 # --- runtime: the git server needs the real git (for git-http-backend, clone,
 #     config, for-each-ref) plus gitleaks (fast lane, secrets) and trivy (deep
@@ -22,10 +26,11 @@ RUN CGO_ENABLED=0 go build -mod=vendor -o /out/tulli ./cmd/tulli \
 #     demo scans fast and offline (--skip-db-update at runtime). ---
 FROM debian:trixie-slim
 
+ARG TARGETARCH
 ARG GITLEAKS_VERSION=8.21.2
 # NOTE: Aqua purged the prebuilt release binaries from every trivy tag < 0.70.0
 # (only the source archive remains), so older pins 404. v0.70.0 is the earliest
-# still-downloadable Linux-64bit binary. Keep this at a version that actually
+# still-downloadable binary (Linux-64bit / Linux-ARM64). Keep this at a version that actually
 # ships a binary, or the build breaks at the curl below.
 ARG TRIVY_VERSION=0.72.0
 ENV TRIVY_CACHE_DIR=/opt/trivy-cache
@@ -58,10 +63,18 @@ RUN update-ca-certificates
 # page into tar (which surfaces as a baffling "not in gzip format"); we download
 # to a file first so a failed curl aborts the layer before tar ever runs (the
 # default /bin/sh here is dash, which has no `set -o pipefail`).
+# The asset names differ per project: gitleaks says x64/arm64, trivy 64bit/ARM64.
+# TARGETARCH comes from the builder; without it, use the image's own arch.
 RUN set -eux; \
-    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz; \
+    arch="${TARGETARCH:-$(dpkg --print-architecture)}"; \
+    case "$arch" in \
+      amd64) gl_arch=x64;   tv_arch=64bit ;; \
+      arm64) gl_arch=arm64; tv_arch=ARM64 ;; \
+      *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_${gl_arch}.tar.gz" -o /tmp/gitleaks.tar.gz; \
     tar -xzf /tmp/gitleaks.tar.gz -C /usr/local/bin gitleaks; \
-    curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz" -o /tmp/trivy.tar.gz; \
+    curl -fsSL "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-${tv_arch}.tar.gz" -o /tmp/trivy.tar.gz; \
     tar -xzf /tmp/trivy.tar.gz -C /usr/local/bin trivy; \
     rm -f /tmp/gitleaks.tar.gz /tmp/trivy.tar.gz; \
     gitleaks version; trivy --version; \

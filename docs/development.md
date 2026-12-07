@@ -53,9 +53,16 @@ Forgejo Actions workflows live in [`.forgejo/workflows/`](../.forgejo/workflows)
   and the full `go test -race ./...` with gitleaks installed and embedded-postgres
   running, so the secret-scan and real-PG tests run instead of being skipped. On
   PRs it also builds the image (no push) to check the Dockerfile.
-- **`release.yml`** (push to main + `v*` tags): builds the container image and
-  pushes it to the Forgejo registry (`git.mmo.to/qwc-open/tulli`) — `:latest` and
-  `:main-<sha>` on main, `:<version>` and `:latest` on a tag.
+- **`release.yml`** (push to main + `v*` tags) builds the container image for
+  **amd64 and arm64** and pushes it to the Forgejo registry
+  (`git.mmo.to/qwc-open/tulli`):
+  - Each arch builds natively, amd64 on `ubuntu-latest` and arm64 on the
+    `homelab` runner, and is pushed as `:<base>-amd64` / `:<base>-arm64`.
+  - A final job joins them with regctl into **multi-arch** tags: `:latest` and
+    `:main-<sha12>` on main, `:<version>` and `:latest` on a tag.
+  - `docker pull` picks the right arch. `:main-<sha12>` is the immutable
+    per-commit tag for rollback.
+  - If either arch fails, the multi-arch tags are not moved.
 
 Images are built with **kaniko** — the maintained
 [osscontainertools fork](https://github.com/osscontainertools/kaniko), pinned by
