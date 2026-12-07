@@ -14,20 +14,32 @@ on:
 
 env:
   IMAGE: git.mmo.to/qwc-open/tulli
-  # The job runs in an unprivileged container: no overlay mounts (→ vfs) and no
-  # new namespaces for RUN steps (→ chroot isolation).
+  # The job runs in an unprivileged container: no overlay mounts (→ vfs) and
+  # RUN steps without their own namespaces (→ chroot isolation).
   STORAGE_DRIVER: vfs
   BUILDAH_ISOLATION: chroot
 
 jobs:
   image:
     runs-on: ubuntu-latest
+    # buildah treats a process without CAP_SYS_ADMIN as rootless (even as uid 0)
+    # and re-execs into a user namespace; Docker's default seccomp/apparmor
+    # profiles forbid unshare(CLONE_NEWUSER). Relax them for THIS job only, so no
+    # privileged container and no Docker socket are needed.
+    container:
+      image: node:20-bookworm
+      options: --security-opt seccomp=unconfined --security-opt apparmor=unconfined
     steps:
       - uses: actions/checkout@v4
 
       - name: install buildah
         # The job container (node:20-bookworm) runs as root and has no sudo.
-        run: apt-get update && apt-get install -y --no-install-recommends buildah
+        # uidmap + a subuid/subgid range let the user namespace map the many
+        # uids that base-image packages own files as.
+        run: |
+          apt-get update && apt-get install -y --no-install-recommends buildah uidmap
+          echo "root:100000:65536" > /etc/subuid
+          echo "root:100000:65536" > /etc/subgid
 
       - name: compute tags
         id: tags
