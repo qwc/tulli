@@ -244,7 +244,7 @@ It is unrelated to upstream: upstreams are public FOSS fetched anonymously
   notification *precise* ("you pulled `evil@abc123`, now quarantined") instead
   of "someone from this IP touched this repo."
 
-**Login mechanism (RESOLVED, stage 6b-ui).** Sessions are the permanent
+**Login mechanism (stage 6b-ui; SUPERSEDED by §5.1 for humans).** Sessions are the permanent
 abstraction; *credentials* (a token now; LDAP/OIDC later; passwords maybe never)
 only **establish** a session. So the browser login page takes a **token** — the
 same per-user token that authenticates the API and tullictl — and mints a
@@ -259,6 +259,121 @@ user takes effect immediately (revocation, not stale-until-expiry). The bootstra
 admin token logs in the same way (synthetic admin session) so the first admin can
 sign in before any user row exists. OIDC/SSO remains deferred to 6e behind the
 `auth.Authenticator` seam.
+
+### 5.1 Accounts & credentials (decided 2026-12-08)
+
+The 6b-ui model let one token do three jobs: web login, API and git. That token
+sits in a credential store on every machine a person uses, so anyone who reads
+it there gets a web session with the person's full role. v2 separates the two
+kinds of credential:
+
+- **People sign in to the web UI** with email + password, and later with LDAP
+  or OIDC through the same login page.
+- **Machines use tokens and SSH keys** for git and the API. A token never opens
+  a web session.
+
+Local accounts stay underneath LDAP/OIDC permanently: the break-glass admin,
+robots and small installs need them.
+
+**Identity.**
+- `users.id` stays the key. Email is the sign-in name, not the key: addresses
+  change, and LDAP/OIDC identify people by a stable subject.
+- Humans have a required, case-insensitive unique `email` and an optional
+  display name. The UI and audit trail show the display name if set, else the
+  email. Existing user names become display names; existing humans have no email
+  and cannot sign in until an admin sets one (breaking change, accepted for the
+  prototype).
+- Robots have a name, no email and no password, and never sign in to the web UI
+  (#2).
+- Later, a `user_identities (provider, subject) → user_id` table maps LDAP/OIDC
+  accounts. LDAP must supply the `mail` attribute. An external login links to
+  an existing account by email only when the provider marks the email as
+  verified; otherwise anyone who can register that address with some provider
+  could take the account over.
+
+**Passwords.**
+- argon2id (`golang.org/x/crypto/argon2`), at least 12 characters, no
+  character-class rules.
+- Nobody types a password for someone else. The admin creates the user and gets a
+  **one-time set-password link** (valid 24h, stored hashed; issuing a new one
+  voids the old). The same link resets a forgotten password. With SMTP
+  configured it is mailed; without, the admin copies it from the UI.
+- Changing a password needs the current one. Using a link or changing the
+  password logs out the user's other sessions.
+- Login failures look identical whether the email exists or not, and cost the
+  same time. Failures are rate-limited per account and per IP in memory
+  (per process; good enough for one instance). After 5 failures for one
+  account in 15 minutes, that account's logins are refused until the window
+  passes; the bootstrap admin token is unaffected.
+
+**Sessions.** The cookie becomes a signed `{uid, epoch, exp}`. `users.session_epoch`
+is compared on every request (the user row is already re-read per request).
+Bumping it logs the user out everywhere: on password change, on a used reset
+link, and from a "sign out everywhere" button.
+
+**Bootstrap admin.** `TULLI_BOOTSTRAP_ADMIN_TOKEN` keeps working for the API and
+for web login (a separate field on the login page, shown only when the token is
+configured). It exists to create the first real admin and that admin's
+set-password link; the operator unsets it afterwards.
+
+**Scoped tokens** (second PR). A token has a name ("laptop", "ci-runner"),
+scopes, created/last-used times, an optional expiry, and can be revoked. Users
+manage their own on the Account page; a new token is shown once.
+- `git`: fetch only.
+- `api:read`: read-only API.
+- `api`: the API with the user's full role.
+Existing tokens migrate to `git` + `api`. `last_used_at` is written at most once
+a minute per token. The setup page (#20) then mints a `git` token on the spot,
+and login sends a user with no token or key to `/setup`.
+
+**Mail** (third PR). One SMTP sender (`TULLI_SMTP_URL`, `TULLI_MAIL_FROM`), shared
+with the notification sinks (#5). Links in mail need the web UI's address:
+`TULLI_PUBLIC_WEB_URL` (on its own setting, since git may live on another
+hostname). Without it, a copied link uses the host the admin's browser used.
+
+**Logging** (fourth PR).
+- Operational logs: JSON on stdout shaped after the Elastic Common Schema,
+  with `TULLI_LOG_LEVEL` and `TULLI_LOG_FORMAT` (json|text).
+- A separate **audit stream** with fixed event shapes: sign-in and failure,
+  link issued and used, password changed, token created and revoked, blocks,
+  waivers, triage decisions, promotions.
+- ELK and similar systems collect stdout through Filebeat, Fluent Bit or Vector;
+  tulli does not talk to Elasticsearch itself. A pushed audit sink (syslog or
+  webhook) may come later with #5.
+- Until then, the account PRs log audit events through `slog` with an
+  `event.action` attribute, so the logging PR only changes the format.
+
+**Later:** LDAP and OIDC (6e), then TOTP. The login flow is built as a sequence
+of steps from the start, so a second factor slots in after the password.
+
+**Schema sketch.**
+```sql
+ALTER TABLE users
+    ALTER COLUMN name DROP NOT NULL,              -- display name; robots: required (app)
+    ADD COLUMN email          TEXT,               -- humans: required (app); robots: NULL
+    ADD COLUMN password_hash  TEXT,               -- argon2id PHC string; NULL = no password
+    ADD COLUMN session_epoch  BIGINT NOT NULL DEFAULT 0;
+-- name uniqueness only matters for robots now
+CREATE UNIQUE INDEX users_email_key ON users (lower(email));
+
+CREATE TABLE account_links (                      -- one-time set-password links
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash  TEXT NOT NULL UNIQUE,
+    expires_at  TIMESTAMPTZ NOT NULL,
+    used_at     TIMESTAMPTZ,
+    created_by  BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- second PR
+ALTER TABLE tokens
+    ADD COLUMN name          TEXT NOT NULL DEFAULT '',
+    ADD COLUMN scopes        TEXT[] NOT NULL DEFAULT '{git,api}',
+    ADD COLUMN last_used_at  TIMESTAMPTZ,
+    ADD COLUMN expires_at    TIMESTAMPTZ,
+    ADD COLUMN revoked_at    TIMESTAMPTZ;
+```
 
 ---
 
@@ -811,7 +926,7 @@ Changes from v1: drop `repos.current_verdict`; add ref/commit scoping to
 `repo_refs` for the timer sweep; key overrides on fingerprint.
 
 ```sql
-CREATE TABLE users (
+CREATE TABLE users (                       -- accounts & token scopes: see §5.1
     id          BIGSERIAL PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
     created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
