@@ -106,14 +106,44 @@ func CheckPasswordPolicy(pw string) error {
 	return nil
 }
 
-// argon2id parameters (RFC 9106 second recommendation, 64 MiB).
+// KDFParams are the argon2id cost parameters for new hashes. Verification
+// always uses the parameters stored in the hash itself.
+type KDFParams struct {
+	Time      uint32
+	MemoryKiB uint32
+	Threads   uint8
+}
+
+// DefaultKDF is RFC 9106's second recommendation (64 MiB).
+var DefaultKDF = KDFParams{Time: 3, MemoryKiB: 64 * 1024, Threads: 2}
+
 const (
-	argonTime    = 3
-	argonMemory  = 64 * 1024
-	argonThreads = 2
 	argonKeyLen  = 32
 	argonSaltLen = 16
+	// maxConcurrentKDF bounds the memory password checks can take at once
+	// (4 × 64 MiB): a burst of sign-ins waits instead of exhausting memory.
+	maxConcurrentKDF = 4
 )
+
+var (
+	kdf      = DefaultKDF
+	kdfSlots = make(chan struct{}, maxConcurrentKDF)
+)
+
+// SetKDFForTesting lowers the cost of new hashes (tests would otherwise spend
+// 64 MiB per hash). It returns a function that restores the previous value.
+// Never call it outside tests.
+func SetKDFForTesting(p KDFParams) (restore func()) {
+	old := kdf
+	kdf = p
+	return func() { kdf = old }
+}
+
+func argonKey(pw, salt []byte, t, m uint32, p uint8, n uint32) []byte {
+	kdfSlots <- struct{}{}
+	defer func() { <-kdfSlots }()
+	return argon2.IDKey(pw, salt, t, m, p, n)
+}
 
 // HashPassword returns an argon2id hash in PHC string format:
 // $argon2id$v=19$m=65536,t=3,p=2$<salt>$<hash>.
@@ -122,45 +152,40 @@ func HashPassword(pw string) (string, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
 	}
-	key := argon2.IDKey([]byte(pw), salt, argonTime, argonMemory, argonThreads, argonKeyLen)
-	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, argonMemory, argonTime, argonThreads,
+	c := kdf
+	key := argonKey([]byte(pw), salt, c.Time, c.MemoryKiB, c.Threads, argonKeyLen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s", argon2.Version, c.MemoryKiB, c.Time, c.Threads,
 		base64.RawStdEncoding.EncodeToString(salt), base64.RawStdEncoding.EncodeToString(key)), nil
 }
 
-// dummyHash is verified against when an account does not exist, so a login
-// costs the same time whether or not the email is known.
-var dummyHash = func() string {
-	h, err := HashPassword("tulli-no-such-account")
-	if err != nil {
-		panic("auth: " + err.Error()) // crypto/rand failed at startup
-	}
-	return h
-}()
+// burnKDF spends one KDF run at the current cost and reports false: a login
+// for an unknown account, or against a malformed hash, costs the same time.
+func burnKDF(pw string) bool {
+	c := kdf
+	argonKey([]byte(pw), []byte("tulli-no-account"), c.Time, c.MemoryKiB, c.Threads, argonKeyLen)
+	return false
+}
 
 // VerifyPassword reports whether pw matches the PHC hash. An empty or
 // malformed hash never matches, but still costs one KDF run.
 func VerifyPassword(hash, pw string) bool {
-	if hash == "" {
-		hash = dummyHash
-		pw += "\x00" // never matches the dummy
-	}
 	var version, m, t, p int
 	parts := strings.Split(hash, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
-		return VerifyPassword("", pw)
+		return burnKDF(pw)
 	}
 	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
-		return VerifyPassword("", pw)
+		return burnKDF(pw)
 	}
 	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &m, &t, &p); err != nil ||
 		m <= 0 || m > 1<<20 || t <= 0 || t > 10 || p <= 0 || p > 16 {
-		return VerifyPassword("", pw)
+		return burnKDF(pw)
 	}
 	salt, err1 := base64.RawStdEncoding.DecodeString(parts[4])
 	want, err2 := base64.RawStdEncoding.DecodeString(parts[5])
-	if err1 != nil || err2 != nil || len(want) == 0 {
-		return VerifyPassword("", pw)
+	if err1 != nil || err2 != nil || len(want) == 0 || len(want) > 64 {
+		return burnKDF(pw)
 	}
-	got := argon2.IDKey([]byte(pw), salt, uint32(t), uint32(m), uint8(p), uint32(len(want)))
+	got := argonKey([]byte(pw), salt, uint32(t), uint32(m), uint8(p), uint32(len(want)))
 	return subtle.ConstantTimeCompare(got, want) == 1
 }

@@ -10,6 +10,7 @@ import (
 )
 
 func TestHashAndVerifyPassword(t *testing.T) {
+	defer auth.SetKDFForTesting(auth.DefaultKDF)() // the production cost
 	h, err := auth.HashPassword("correct horse battery")
 	if err != nil {
 		t.Fatal(err)
@@ -112,5 +113,19 @@ func TestRobotsNeverSignIn(t *testing.T) {
 	_ = st.SetPasswordHash(ctx, uid, h)
 	if _, out, _ := (auth.Local{Store: st}).CheckPassword(ctx, "ci@example.org", "a long enough password"); out == auth.Granted {
 		t.Error("a robot signed in with a password")
+	}
+}
+
+// A hash made at one cost verifies after the cost changes: parameters come
+// from the stored hash, so raising DefaultKDF later keeps old passwords valid.
+func TestVerifyUsesStoredParameters(t *testing.T) {
+	restore := auth.SetKDFForTesting(auth.KDFParams{Time: 1, MemoryKiB: 32, Threads: 1})
+	h, _ := auth.HashPassword("an old cheap hash")
+	restore()
+	if !strings.Contains(h, "m=32,t=1,p=1") {
+		t.Fatalf("hash %s does not carry its parameters", h)
+	}
+	if !auth.VerifyPassword(h, "an old cheap hash") {
+		t.Error("hash made at another cost no longer verifies")
 	}
 }
