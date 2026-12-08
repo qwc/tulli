@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -151,4 +152,43 @@ func (m *Mem) SetAuthSource(_ context.Context, userID int64, src auth.Source) er
 	a.Source = src
 	m.users[userID] = a
 	return nil
+}
+
+func (m *Mem) DisableUser(_ context.Context, userID int64, reason auth.DisabledReason, _ time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.users[userID]
+	if !ok {
+		return fmt.Errorf("user %d not found", userID)
+	}
+	a.Disabled = reason
+	a.SessionEpoch++
+	m.users[userID] = a
+	return nil
+}
+
+func (m *Mem) EnableUser(_ context.Context, userID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.users[userID]
+	if !ok {
+		return fmt.Errorf("user %d not found", userID)
+	}
+	a.Disabled = ""
+	m.users[userID] = a
+	return nil
+}
+
+func (m *Mem) ListExternalUsers(_ context.Context, provider string) ([]auth.ExternalUser, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []auth.ExternalUser
+	for k, uid := range m.extIDs {
+		p, subj, _ := strings.Cut(k, "\x00")
+		if p == provider {
+			out = append(out, auth.ExternalUser{UserID: uid, Subject: subj})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out, nil
 }

@@ -85,6 +85,7 @@ services:
       TULLI_LDAP_ALLOWED_GROUP: "${TULLI_LDAP_ALLOWED_GROUP:-}"
       TULLI_LDAP_ADMIN_GROUP: "${TULLI_LDAP_ADMIN_GROUP:-}"
       TULLI_LDAP_REVIEWER_GROUP: "${TULLI_LDAP_REVIEWER_GROUP:-}"
+      TULLI_LDAP_SYNC_INTERVAL: "${TULLI_LDAP_SYNC_INTERVAL:-15m}"
       TULLI_DATABASE_URL: "postgres://tulli:tulli@postgres:5432/tulli?sslmode=disable"
       # Snappy so manual/triage/override actions land quickly (default 30s).
       TULLI_RECONCILE_INTERVAL: "${TULLI_RECONCILE_INTERVAL:-10s}"

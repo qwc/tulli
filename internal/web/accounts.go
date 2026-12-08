@@ -265,7 +265,8 @@ func (s *Server) webBase(r *http.Request) string {
 
 type userRow struct {
 	auth.Account
-	State string // "password set", "no password yet", "directory", "robot"
+	State string // "password set", "no password yet", "directory", "robot", "disabled ..."
+	Self  bool   // the signed-in admin (cannot disable themselves)
 }
 
 type usersView struct {
@@ -295,8 +296,12 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 		if err != nil || !ok {
 			continue
 		}
-		row := userRow{Account: a}
+		row := userRow{Account: a, Self: a.UserID == me.UserID}
 		switch {
+		case a.Disabled == auth.DisabledByDirectory:
+			row.State = "disabled (gone from the directory or its allowed group)"
+		case a.Disabled == auth.DisabledByAdmin:
+			row.State = "disabled by an admin"
 		case a.Kind == auth.KindRobot:
 			row.State = "robot (tokens and keys only)"
 		case a.Source == auth.SourceLDAP:
@@ -418,4 +423,65 @@ func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"link": link, "expires": exp.UTC()})
+}
+
+// setDisabled disables (offboarding) or enables an account. An admin cannot
+// disable themselves (no lockout by accident).
+func (s *Server) setDisabled(r *http.Request, me auth.Identity, uid int64, disable bool) error {
+	ctx := r.Context()
+	a, ok, err := s.store.AccountByID(ctx, uid)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errNoAccount
+	}
+	if disable {
+		if uid == me.UserID {
+			return accountErr("you cannot disable your own account")
+		}
+		if err := s.store.DisableUser(ctx, uid, auth.DisabledByAdmin, time.Now()); err != nil {
+			return err
+		}
+		s.audit(r, "user-disable", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", a.Email)
+		return nil
+	}
+	if err := s.store.EnableUser(ctx, uid); err != nil {
+		return err
+	}
+	s.audit(r, "user-enable", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", a.Email)
+	return nil
+}
+
+func (s *Server) usersSetDisabled(disable bool) handlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+		uid, ok := pathIDVal(r)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		if err := s.setDisabled(r, me, uid, disable); err != nil {
+			s.renderUsers(w, r, me, usersView{Error: "Not changed: " + err.Error()})
+			return
+		}
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
+	}
+}
+
+func (s *Server) apiSetDisabled(disable bool) handlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+		uid, ok := pathID(w, r)
+		if !ok {
+			return
+		}
+		if err := s.setDisabled(r, me, uid, disable); err != nil {
+			if _, isAcct := err.(accountErr); isAcct {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeErr(w, http.StatusInternalServerError, "update failed")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"id": uid, "disabled": disable})
+	}
 }

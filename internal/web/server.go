@@ -140,6 +140,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.createToken))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
 	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
+	mux.HandleFunc("POST /api/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
+	mux.HandleFunc("POST /api/users/{id}/enable", s.guard(auth.RoleAdmin, s.apiSetDisabled(false)))
 
 	// Browser UI (6b-ui) — session-cookie auth, server-rendered html/template.
 	mux.HandleFunc("GET /login", s.getLogin)
@@ -170,6 +172,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/keys", s.guardHTML(auth.RoleAdmin, s.usersAddKey))
 	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.usersUpdateProfile))
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
+	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
+	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
 	return mux
 }
 
@@ -247,7 +251,7 @@ func (s *Server) identityFromSession(ctx context.Context, value string) (auth.Id
 	}
 	// A bumped epoch (password changed, "sign out everywhere") voids the
 	// cookie; robots never hold sessions.
-	if !ok || a.SessionEpoch != epoch || a.Kind != auth.KindHuman {
+	if !ok || a.SessionEpoch != epoch || a.Kind != auth.KindHuman || a.Disabled != "" {
 		return auth.Anonymous, false
 	}
 	return a.Identity, true

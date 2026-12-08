@@ -504,6 +504,9 @@ func (m *Mem) UserByFingerprint(_ context.Context, fingerprint string) (auth.Ide
 		return auth.Identity{}, false, nil
 	}
 	a, ok := m.users[uid]
+	if a.Disabled != "" {
+		return auth.Identity{}, false, nil
+	}
 	return a.Identity, ok, nil
 }
 
@@ -515,6 +518,9 @@ func (m *Mem) UserByTokenHash(_ context.Context, tokenHash string) (auth.Identit
 		return auth.Identity{}, false, nil
 	}
 	a, ok := m.users[uid]
+	if a.Disabled != "" {
+		return auth.Identity{}, false, nil
+	}
 	return a.Identity, ok, nil
 }
 

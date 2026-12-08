@@ -67,7 +67,7 @@ func (l Local) CheckPassword(ctx context.Context, login, password string) (Accou
 		VerifyPassword("", password)
 		return Account{}, NotMine, nil
 	}
-	if !VerifyPassword(a.PasswordHash, password) || a.Kind != KindHuman {
+	if !VerifyPassword(a.PasswordHash, password) || a.Kind != KindHuman || a.Disabled != "" {
 		return Account{}, Denied, nil
 	}
 	return a, Granted, nil

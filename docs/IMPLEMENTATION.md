@@ -566,8 +566,24 @@ personal tokens no longer open web sessions (bootstrap admin token still does).
   local break-glass account, untrusted certificate, failover, wrong service
   password, config validation, and the real login form. Mutation-checked:
   escaping, the empty-password guard and the collision rule.
-- Known gap: no periodic directory sync; offboarding needs an admin (see
-  running.md).
+- **Directory sync** (`ldapauth.Sync`, every `TULLI_LDAP_SYNC_INTERVAL`):
+  reads every linked account first (by escaped `objectGUID`, AND-ed with the
+  user filter where `{login}` becomes a presence test, so disabled AD accounts
+  drop out), then applies. Any read error aborts before a change. A guard
+  refuses runs that would newly disable more than half of more than 5
+  accounts. Gone/out of group → `DisableUser(directory)`; back → enable;
+  otherwise profile + role re-sync.
+- **Disabled accounts** (migration 00009, `disabled_at`, `disabled_reason`
+  directory|admin): token and SSH-key lookups skip them in SQL, sessions and
+  local sign-in refuse them, disabling bumps the epoch. An LDAP sign-in
+  re-enables a directory disable, never an admin one. Admins disable/enable on
+  the Users page or the API; not themselves.
+- Tests: offboarding and return, role demotion without sign-in, deletion and
+  AD-disable, admin disable sticks, sign-in re-enables, the guard (refuses
+  6 of 8, allows 2 of 8), broken service account and directory down change
+  nothing, binary GUID escaping; store contract for disable on Mem and PG; web
+  disable ends session, API token and sign-in, enable restores them.
+  Mutation-checked: guard, active filter, admin-disable rule.
 ---
 
 ## 6. Testing

@@ -13,19 +13,20 @@ import (
 )
 
 const accountByEmail = `-- name: AccountByEmail :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE lower(email) = lower($1)
 `
 
 type AccountByEmailRow struct {
-	ID           int64
-	Name         string
-	Email        *string
-	Role         string
-	Kind         string
-	PasswordHash *string
-	SessionEpoch int64
-	AuthSource   string
+	ID             int64
+	Name           string
+	Email          *string
+	Role           string
+	Kind           string
+	PasswordHash   *string
+	SessionEpoch   int64
+	AuthSource     string
+	DisabledReason *string
 }
 
 func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEmailRow, error) {
@@ -40,24 +41,26 @@ func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEm
 		&i.PasswordHash,
 		&i.SessionEpoch,
 		&i.AuthSource,
+		&i.DisabledReason,
 	)
 	return i, err
 }
 
 const accountByID = `-- name: AccountByID :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE id = $1
 `
 
 type AccountByIDRow struct {
-	ID           int64
-	Name         string
-	Email        *string
-	Role         string
-	Kind         string
-	PasswordHash *string
-	SessionEpoch int64
-	AuthSource   string
+	ID             int64
+	Name           string
+	Email          *string
+	Role           string
+	Kind           string
+	PasswordHash   *string
+	SessionEpoch   int64
+	AuthSource     string
+	DisabledReason *string
 }
 
 func (q *Queries) AccountByID(ctx context.Context, id int64) (AccountByIDRow, error) {
@@ -72,6 +75,7 @@ func (q *Queries) AccountByID(ctx context.Context, id int64) (AccountByIDRow, er
 		&i.PasswordHash,
 		&i.SessionEpoch,
 		&i.AuthSource,
+		&i.DisabledReason,
 	)
 	return i, err
 }
@@ -305,6 +309,31 @@ func (q *Queries) DeletedRepos(ctx context.Context) ([]DeletedReposRow, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const disableUser = `-- name: DisableUser :exec
+UPDATE users SET disabled_at = $2, disabled_reason = $3, session_epoch = session_epoch + 1 WHERE id = $1
+`
+
+type DisableUserParams struct {
+	ID             int64
+	DisabledAt     pgtype.Timestamptz
+	DisabledReason *string
+}
+
+// Disabling also ends every session.
+func (q *Queries) DisableUser(ctx context.Context, arg DisableUserParams) error {
+	_, err := q.db.Exec(ctx, disableUser, arg.ID, arg.DisabledAt, arg.DisabledReason)
+	return err
+}
+
+const enableUser = `-- name: EnableUser :exec
+UPDATE users SET disabled_at = NULL, disabled_reason = NULL WHERE id = $1
+`
+
+func (q *Queries) EnableUser(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, enableUser, id)
+	return err
 }
 
 const findingsForRef = `-- name: FindingsForRef :many
@@ -749,6 +778,35 @@ type LinkExternalIDParams struct {
 func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) error {
 	_, err := q.db.Exec(ctx, linkExternalID, arg.Provider, arg.Subject, arg.UserID)
 	return err
+}
+
+const listExternalUsers = `-- name: ListExternalUsers :many
+SELECT user_id, subject FROM user_identities WHERE provider = $1 ORDER BY user_id
+`
+
+type ListExternalUsersRow struct {
+	UserID  int64
+	Subject string
+}
+
+func (q *Queries) ListExternalUsers(ctx context.Context, provider string) ([]ListExternalUsersRow, error) {
+	rows, err := q.db.Query(ctx, listExternalUsers, provider)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExternalUsersRow
+	for rows.Next() {
+		var i ListExternalUsersRow
+		if err := rows.Scan(&i.UserID, &i.Subject); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listHeldRefUpdates = `-- name: ListHeldRefUpdates :many
@@ -1758,7 +1816,7 @@ func (q *Queries) UserByExternalID(ctx context.Context, arg UserByExternalIDPara
 const userByFingerprint = `-- name: UserByFingerprint :one
 SELECT u.id, u.name, u.email, u.role, u.kind
 FROM ssh_keys k JOIN users u ON u.id = k.user_id
-WHERE k.fingerprint = $1
+WHERE k.fingerprint = $1 AND u.disabled_at IS NULL
 `
 
 type UserByFingerprintRow struct {
@@ -1810,7 +1868,7 @@ func (q *Queries) UserByID(ctx context.Context, id int64) (UserByIDRow, error) {
 const userByTokenHash = `-- name: UserByTokenHash :one
 SELECT u.id, u.name, u.email, u.role, u.kind
 FROM tokens t JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1
+WHERE t.token_hash = $1 AND u.disabled_at IS NULL
 `
 
 type UserByTokenHashRow struct {

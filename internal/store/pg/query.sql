@@ -46,12 +46,12 @@ INSERT INTO tokens (user_id, token_hash) VALUES ($1, $2);
 -- name: UserByFingerprint :one
 SELECT u.id, u.name, u.email, u.role, u.kind
 FROM ssh_keys k JOIN users u ON u.id = k.user_id
-WHERE k.fingerprint = $1;
+WHERE k.fingerprint = $1 AND u.disabled_at IS NULL;
 
 -- name: UserByTokenHash :one
 SELECT u.id, u.name, u.email, u.role, u.kind
 FROM tokens t JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1;
+WHERE t.token_hash = $1 AND u.disabled_at IS NULL;
 
 -- name: UserByID :one
 SELECT id, name, email, role, kind FROM users WHERE id = $1;
@@ -66,11 +66,11 @@ INSERT INTO users (name, email, role, kind, auth_source)
 VALUES ($1, sqlc.narg('email'), $2, $3, $4) RETURNING id;
 
 -- name: AccountByEmail :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE lower(email) = lower($1);
 
 -- name: AccountByID :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE id = $1;
 
 -- name: SetPasswordHash :exec
@@ -384,3 +384,13 @@ INSERT INTO user_identities (provider, subject, user_id) VALUES ($1, $2, $3);
 
 -- name: SetAuthSource :exec
 UPDATE users SET auth_source = $2 WHERE id = $1;
+
+-- name: DisableUser :exec
+-- Disabling also ends every session.
+UPDATE users SET disabled_at = $2, disabled_reason = $3, session_epoch = session_epoch + 1 WHERE id = $1;
+
+-- name: EnableUser :exec
+UPDATE users SET disabled_at = NULL, disabled_reason = NULL WHERE id = $1;
+
+-- name: ListExternalUsers :many
+SELECT user_id, subject FROM user_identities WHERE provider = $1 ORDER BY user_id;

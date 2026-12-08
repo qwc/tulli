@@ -305,6 +305,13 @@ func run(log *slog.Logger, cfg runConfig) int {
 				log.Info("LDAP sign-in enabled", "servers", strings.Join(ldapCfg.URLs, ","), "base", ldapCfg.UserBase)
 			}
 			cancel()
+			// Offboarding: disable accounts whose person left the directory or
+			// its allowed group; re-sync name, email and role.
+			if every := envDuration("TULLI_LDAP_SYNC_INTERVAL", 15*time.Minute); every > 0 {
+				go lp.RunSync(sigCtx, every)
+			} else {
+				log.Warn("LDAP sync off (TULLI_LDAP_SYNC_INTERVAL=0): people who leave the directory keep their tulli access until an admin disables them")
+			}
 		}
 		if publicGit == "" {
 			log.Warn("TULLI_PUBLIC_GIT_URL unset: the /setup page shows a placeholder git URL")

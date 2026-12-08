@@ -25,13 +25,14 @@ func (s *Store) CreateUser(ctx context.Context, u auth.NewUser) (int64, error) {
 	})
 }
 
-func account(id int64, name string, email *string, role, kind string, pwHash *string, epoch int64, src string) auth.Account {
+func account(id int64, name string, email *string, role, kind string, pwHash *string, epoch int64, src string, disabled *string) auth.Account {
 	return auth.Account{
 		Identity: auth.Identity{
 			UserID: id, Login: auth.DisplayName(name, str(email)), Email: str(email),
 			Role: auth.Role(role), Kind: auth.Kind(kind),
 		},
 		Name: name, Email: str(email), PasswordHash: str(pwHash), SessionEpoch: epoch, Source: auth.Source(src),
+		Disabled: auth.DisabledReason(str(disabled)),
 	}
 }
 
@@ -46,7 +47,7 @@ func (s *Store) AccountByEmail(ctx context.Context, email string) (auth.Account,
 	if err != nil {
 		return auth.Account{}, false, err
 	}
-	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource), true, nil
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason), true, nil
 }
 
 func (s *Store) AccountByID(ctx context.Context, userID int64) (auth.Account, bool, error) {
@@ -57,7 +58,7 @@ func (s *Store) AccountByID(ctx context.Context, userID int64) (auth.Account, bo
 	if err != nil {
 		return auth.Account{}, false, err
 	}
-	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource), true, nil
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason), true, nil
 }
 
 func (s *Store) SetPasswordHash(ctx context.Context, userID int64, hash string) error {
@@ -126,4 +127,25 @@ func (s *Store) LinkExternalID(ctx context.Context, userID int64, provider, subj
 
 func (s *Store) SetAuthSource(ctx context.Context, userID int64, src auth.Source) error {
 	return s.q.SetAuthSource(ctx, sqlc.SetAuthSourceParams{ID: userID, AuthSource: string(src)})
+}
+
+func (s *Store) DisableUser(ctx context.Context, userID int64, reason auth.DisabledReason, at time.Time) error {
+	r := string(reason)
+	return s.q.DisableUser(ctx, sqlc.DisableUserParams{ID: userID, DisabledAt: pgTime(at), DisabledReason: &r})
+}
+
+func (s *Store) EnableUser(ctx context.Context, userID int64) error {
+	return s.q.EnableUser(ctx, userID)
+}
+
+func (s *Store) ListExternalUsers(ctx context.Context, provider string) ([]auth.ExternalUser, error) {
+	rows, err := s.q.ListExternalUsers(ctx, provider)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]auth.ExternalUser, len(rows))
+	for i, r := range rows {
+		out[i] = auth.ExternalUser{UserID: r.UserID, Subject: r.Subject}
+	}
+	return out, nil
 }

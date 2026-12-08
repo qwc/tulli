@@ -33,7 +33,19 @@ type Account struct {
 	PasswordHash string // argon2id PHC string; empty = no local password
 	SessionEpoch int64  // must match the session cookie's epoch
 	Source       Source
+	Disabled     DisabledReason // "" = active
 }
+
+// DisabledReason says why an account is disabled; "" means it is active.
+type DisabledReason string
+
+const (
+	// DisabledByDirectory: the LDAP sync found the person gone, disabled or
+	// outside the allowed group. Undone when they reappear.
+	DisabledByDirectory DisabledReason = "directory"
+	// DisabledByAdmin: by hand. Only an admin undoes it.
+	DisabledByAdmin DisabledReason = "admin"
+)
 
 // NewUser is what creating a user needs.
 type NewUser struct {
@@ -57,6 +69,10 @@ type AccountStore interface {
 	// UpdateUserProfile sets the display name, email and role (admin edits,
 	// directory re-sync).
 	UpdateUserProfile(ctx context.Context, userID int64, name, email string, role Role) error
+	// DisableUser disables an account (nothing of theirs authenticates any
+	// more) and ends its sessions. EnableUser undoes it.
+	DisableUser(ctx context.Context, userID int64, reason DisabledReason, at time.Time) error
+	EnableUser(ctx context.Context, userID int64) error
 	// InsertAccountLink stores a one-time set-password link (hashed) and
 	// deletes the user's other unused links. createdBy 0 = the bootstrap admin.
 	InsertAccountLink(ctx context.Context, userID int64, tokenHash string, expires time.Time, createdBy int64) error
@@ -73,6 +89,14 @@ type ExternalIdentityStore interface {
 	UserByExternalID(ctx context.Context, provider, subject string) (userID int64, ok bool, err error)
 	LinkExternalID(ctx context.Context, userID int64, provider, subject string) error
 	SetAuthSource(ctx context.Context, userID int64, src Source) error
+	// ListExternalUsers lists every account linked to provider (the sync).
+	ListExternalUsers(ctx context.Context, provider string) ([]ExternalUser, error)
+}
+
+// ExternalUser is one account linked to a directory identity.
+type ExternalUser struct {
+	UserID  int64
+	Subject string
 }
 
 // DisplayName is what the UI shows for a user: the display name if set,

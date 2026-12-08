@@ -251,19 +251,18 @@ func (p *Provider) authenticate(ctx context.Context, login, password string) (di
 	defer conn.Close()
 
 	filter := strings.ReplaceAll(p.cfg.UserFilter, "{login}", ldap.EscapeFilter(login))
-	res, err := conn.Search(ldap.NewSearchRequest(p.cfg.UserBase, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
-		2, int(p.cfg.Timeout/time.Second), false, filter, []string{p.cfg.IDAttr, p.cfg.EmailAttr, p.cfg.NameAttr}, nil))
-	if err != nil && !ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
+	entries, err := p.searchPeople(conn, filter, 2)
+	if err != nil {
 		return directoryUser{}, auth.Denied, fmt.Errorf("user search: %w", err)
 	}
 	switch {
-	case res == nil || len(res.Entries) == 0:
+	case len(entries) == 0:
 		return directoryUser{}, auth.NotMine, nil
-	case len(res.Entries) > 1:
+	case len(entries) > 1:
 		p.log.Warn("ldap login name matches more than one entry; refusing", "login", login)
 		return directoryUser{}, auth.Denied, nil
 	}
-	e := res.Entries[0]
+	e := entries[0]
 
 	if err := conn.Bind(e.DN, password); err != nil {
 		if ldap.IsErrorWithCode(err, ldap.LDAPResultInvalidCredentials) {
@@ -275,25 +274,44 @@ func (p *Provider) authenticate(ctx context.Context, login, password string) (di
 	if err := p.serviceBind(conn); err != nil {
 		return directoryUser{}, auth.Denied, fmt.Errorf("service account re-bind: %w", err)
 	}
-
-	du := directoryUser{DN: e.DN, Email: strings.TrimSpace(e.GetAttributeValue(p.cfg.EmailAttr)),
-		Name: strings.TrimSpace(e.GetAttributeValue(p.cfg.NameAttr)), Role: auth.RoleViewer}
-	if raw := e.GetRawAttributeValue(p.cfg.IDAttr); len(raw) > 0 {
-		if strings.EqualFold(p.cfg.IDAttr, "objectGUID") {
-			du.Subject = hex.EncodeToString(raw)
-		} else {
-			du.Subject = string(raw)
-		}
+	du, why, err := p.describe(conn, e)
+	if err != nil {
+		return directoryUser{}, auth.Denied, err
 	}
-	if du.Subject == "" {
-		p.log.Warn("ldap entry has no stable id; refusing", "dn", e.DN, "attr", p.cfg.IDAttr)
+	if why != "" {
+		p.log.Info("ldap sign-in refused", "login", login, "reason", why)
 		return directoryUser{}, auth.Denied, nil
+	}
+	return du, auth.Granted, nil
+}
+
+// searchPeople runs a subtree search under the user base. A size-limit
+// result still returns what arrived (callers decide what "too many" means).
+func (p *Provider) searchPeople(conn *ldap.Conn, filter string, limit int) ([]*ldap.Entry, error) {
+	res, err := conn.Search(ldap.NewSearchRequest(p.cfg.UserBase, ldap.ScopeWholeSubtree, ldap.NeverDerefAliases,
+		limit, int(p.cfg.Timeout/time.Second), false, filter, []string{p.cfg.IDAttr, p.cfg.EmailAttr, p.cfg.NameAttr}, nil))
+	if err != nil && !ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
+		return nil, err
+	}
+	if res == nil {
+		return nil, nil
+	}
+	return res.Entries, nil
+}
+
+// describe reads a person's entry: identity, email, name and role from the
+// groups. why is non-empty when they may not use tulli (no stable id, no
+// email, not in the allowed group). conn must be bound as the service account.
+func (p *Provider) describe(conn *ldap.Conn, e *ldap.Entry) (du directoryUser, why string, err error) {
+	du = directoryUser{DN: e.DN, Email: strings.TrimSpace(e.GetAttributeValue(p.cfg.EmailAttr)),
+		Name: strings.TrimSpace(e.GetAttributeValue(p.cfg.NameAttr)), Role: auth.RoleViewer}
+	du.Subject = p.subjectOf(e)
+	if du.Subject == "" {
+		return du, "no stable id (" + p.cfg.IDAttr + ")", nil
 	}
 	if _, err := auth.NormaliseEmail(du.Email); err != nil {
-		p.log.Warn("ldap entry has no usable email; refusing", "dn", e.DN, "attr", p.cfg.EmailAttr)
-		return directoryUser{}, auth.Denied, nil
+		return du, "no usable email (" + p.cfg.EmailAttr + ")", nil
 	}
-
 	member := func(group string) (bool, error) {
 		if group == "" {
 			return false, nil
@@ -309,23 +327,54 @@ func (p *Provider) authenticate(ctx context.Context, login, password string) (di
 	if p.cfg.AllowedGroup != "" {
 		ok, err := member(p.cfg.AllowedGroup)
 		if err != nil {
-			return directoryUser{}, auth.Denied, err
+			return du, "", err
 		}
 		if !ok {
-			p.log.Info("ldap sign-in refused: not in the allowed group", "login", login, "group", p.cfg.AllowedGroup)
-			return directoryUser{}, auth.Denied, nil
+			return du, "not in the allowed group", nil
 		}
 	}
 	if ok, err := member(p.cfg.AdminGroup); err != nil {
-		return directoryUser{}, auth.Denied, err
+		return du, "", err
 	} else if ok {
 		du.Role = auth.RoleAdmin
 	} else if ok, err := member(p.cfg.ReviewerGroup); err != nil {
-		return directoryUser{}, auth.Denied, err
+		return du, "", err
 	} else if ok {
 		du.Role = auth.RoleReviewer
 	}
-	return du, auth.Granted, nil
+	return du, "", nil
+}
+
+// subjectOf is the entry's stable id as stored in user_identities: hex for
+// AD's binary objectGUID, the plain value otherwise.
+func (p *Provider) subjectOf(e *ldap.Entry) string {
+	raw := e.GetRawAttributeValue(p.cfg.IDAttr)
+	if len(raw) == 0 {
+		return ""
+	}
+	if p.binaryID() {
+		return hex.EncodeToString(raw)
+	}
+	return string(raw)
+}
+
+func (p *Provider) binaryID() bool { return strings.EqualFold(p.cfg.IDAttr, "objectGUID") }
+
+// subjectFilter matches the entry with this stored subject: a binary
+// objectGUID is escaped byte by byte (\xx), as AD expects.
+func (p *Provider) subjectFilter(subject string) (string, error) {
+	if !p.binaryID() {
+		return "(" + p.cfg.IDAttr + "=" + ldap.EscapeFilter(subject) + ")", nil
+	}
+	raw, err := hex.DecodeString(subject)
+	if err != nil {
+		return "", fmt.Errorf("stored subject %q is not hex", subject)
+	}
+	var b strings.Builder
+	for _, c := range raw {
+		fmt.Fprintf(&b, "\\%02x", c)
+	}
+	return "(" + p.cfg.IDAttr + "=" + b.String() + ")", nil
 }
 
 // provision finds, links or creates the tulli account for a directory user
@@ -367,6 +416,16 @@ func (p *Provider) provision(ctx context.Context, du directoryUser) (auth.Accoun
 	}
 	if !ok || a.Kind != auth.KindHuman {
 		return auth.Account{}, errDenied("linked account is gone or not a person")
+	}
+	switch a.Disabled {
+	case auth.DisabledByAdmin:
+		return auth.Account{}, errDenied("account disabled by an admin")
+	case auth.DisabledByDirectory: // the directory vouches for them again
+		if err := p.store.EnableUser(ctx, uid); err != nil {
+			return auth.Account{}, err
+		}
+		p.log.Info("ldap: account re-enabled at sign-in", "user.id", uid)
+		a.Disabled = ""
 	}
 	if a.Name != du.Name || a.Email != du.Email || a.Role != du.Role {
 		if err := p.store.UpdateUserProfile(ctx, uid, du.Name, du.Email, du.Role); err != nil {

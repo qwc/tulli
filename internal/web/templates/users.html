@@ -42,6 +42,15 @@
         {{end}}
       </td>
       <td>
+        {{if .Disabled}}
+        <form method="post" action="/users/{{.UserID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit">Enable</button>
+        </form>
+        {{else if not .Self}}
+        <form method="post" action="/users/{{.UserID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="danger" type="submit" title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
+        </form>
+        {{end}}
         <form method="post" action="/users/{{.UserID}}/tokens"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="login" value="{{.Login}}">
           <button type="submit">Mint token</button>

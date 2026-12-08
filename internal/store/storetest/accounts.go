@@ -16,6 +16,10 @@ type AccountStore interface {
 	InsertUser(ctx context.Context, name string, role auth.Role, kind auth.Kind) (int64, error)
 	UserByID(ctx context.Context, userID int64) (auth.Identity, bool, error)
 	ListUsers(ctx context.Context) ([]auth.Identity, error)
+	InsertToken(ctx context.Context, userID int64, tokenHash string) error
+	InsertSSHKey(ctx context.Context, userID int64, fingerprint, pubkey string) error
+	UserByTokenHash(ctx context.Context, tokenHash string) (auth.Identity, bool, error)
+	UserByFingerprint(ctx context.Context, fingerprint string) (auth.Identity, bool, error)
 }
 
 // Accounts checks users, passwords, session epochs and set-password links.
@@ -130,6 +134,51 @@ func Accounts(t *testing.T, s AccountStore) {
 	}
 	if a, _, _ := s.AccountByID(ctx, alice); a.Source != auth.SourceLDAP {
 		t.Errorf("source = %s, want ldap", a.Source)
+	}
+
+	// Disabled: no credential of theirs resolves, sessions end; enabling
+	// restores the credentials (nothing was deleted).
+	if err := s.InsertToken(ctx, alice, "tok-hash-alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.InsertSSHKey(ctx, alice, "SHA256:alice", "ssh-ed25519 AAAA"); err != nil {
+		t.Fatal(err)
+	}
+	before, _, _ := s.AccountByID(ctx, alice)
+	if err := s.DisableUser(ctx, alice, auth.DisabledByDirectory, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	a, _, _ = s.AccountByID(ctx, alice)
+	if a.Disabled != auth.DisabledByDirectory || a.SessionEpoch != before.SessionEpoch+1 {
+		t.Errorf("after disable: reason %q epoch %d (was %d)", a.Disabled, a.SessionEpoch, before.SessionEpoch)
+	}
+	if _, ok, _ := s.UserByTokenHash(ctx, "tok-hash-alice"); ok {
+		t.Error("disabled user's token still resolves")
+	}
+	if _, ok, _ := s.UserByFingerprint(ctx, "SHA256:alice"); ok {
+		t.Error("disabled user's SSH key still resolves")
+	}
+	if _, ok, _ := s.UserByID(ctx, alice); !ok {
+		t.Error("disabled user vanished from UserByID (display needs it)")
+	}
+	if err := s.EnableUser(ctx, alice); err != nil {
+		t.Fatal(err)
+	}
+	if a, _, _ = s.AccountByID(ctx, alice); a.Disabled != "" {
+		t.Errorf("after enable: reason %q", a.Disabled)
+	}
+	if _, ok, _ := s.UserByTokenHash(ctx, "tok-hash-alice"); !ok {
+		t.Error("re-enabled user's token does not resolve")
+	}
+	if _, ok, _ := s.UserByFingerprint(ctx, "SHA256:alice"); !ok {
+		t.Error("re-enabled user's SSH key does not resolve")
+	}
+	ext, err := s.ListExternalUsers(ctx, "ldap")
+	if err != nil || len(ext) != 1 || ext[0].UserID != alice || ext[0].Subject != "guid-1" {
+		t.Errorf("ListExternalUsers = %+v %v", ext, err)
+	}
+	if ext, _ := s.ListExternalUsers(ctx, "oidc"); len(ext) != 0 {
+		t.Errorf("ListExternalUsers(oidc) = %+v", ext)
 	}
 
 	users, err := s.ListUsers(ctx)

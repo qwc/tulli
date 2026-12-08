@@ -170,15 +170,17 @@ type Triage struct {
 }
 
 type User struct {
-	ID           int64
-	Name         string
-	CreatedAt    pgtype.Timestamptz
-	Role         string
-	Kind         string
-	Email        *string
-	PasswordHash *string
-	SessionEpoch int64
-	AuthSource   string
+	ID             int64
+	Name           string
+	CreatedAt      pgtype.Timestamptz
+	Role           string
+	Kind           string
+	Email          *string
+	PasswordHash   *string
+	SessionEpoch   int64
+	AuthSource     string
+	DisabledAt     pgtype.Timestamptz
+	DisabledReason *string
 }
 
 type UserIdentity struct {

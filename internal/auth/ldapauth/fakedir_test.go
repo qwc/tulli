@@ -128,6 +128,12 @@ func (d *fakeDir) setAttr(dn, attr string, vals ...string) {
 	d.users[strings.ToLower(dn)].attrs[strings.ToLower(attr)] = vals
 }
 
+func (d *fakeDir) removeUser(dn string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	delete(d.users, strings.ToLower(dn))
+}
+
 // nest makes group a member of parent.
 func (d *fakeDir) nest(group, parent string) {
 	d.mu.Lock()

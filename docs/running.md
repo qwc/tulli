@@ -178,6 +178,7 @@ TULLI_LDAP_REVIEWER_GROUP="CN=tulli-reviewers,OU=Groups,DC=corp,DC=example"
 | `TULLI_LDAP_ATTR_ID` / `_EMAIL` / `_NAME` | `objectGUID` / `mail` / `displayName` | |
 | `TULLI_LDAP_ALLOWED_GROUP` / `_ADMIN_GROUP` / `_REVIEWER_GROUP` | *(none)* | group DNs |
 | `TULLI_LDAP_TIMEOUT` | `10s` | per connection and operation |
+| `TULLI_LDAP_SYNC_INTERVAL` | `15m` | how often the directory sync runs; `0` = off |
 
 OpenLDAP / 389-DS / FreeIPA (with the `memberOf` overlay):
 
@@ -187,11 +188,27 @@ TULLI_LDAP_GROUP_FILTER="(memberOf={group})"      # direct membership only
 TULLI_LDAP_ATTR_ID=entryUUID                       # FreeIPA: ipaUniqueID
 ```
 
-**Known gap:** tulli learns about directory changes only when the person signs
-in. Someone removed from the allowed group (or from AD) keeps an open web
-session until it expires (12 h) and keeps any tokens and SSH keys tulli issued
-them. Revoke those under **Users** when offboarding; a periodic directory sync
-is planned.
+**Directory sync (offboarding).** Every `TULLI_LDAP_SYNC_INTERVAL` (default
+15 minutes; `0` turns it off) tulli looks up every directory account by its
+`objectGUID`:
+
+- gone from AD, disabled in AD, or no longer in the allowed group → the tulli
+  account is **disabled**: its sessions end, its tokens and SSH keys stop
+  working (nothing is deleted, so the audit trail stays);
+- otherwise name, email and role are re-synced, so a removal from the admin
+  group takes effect within one interval, without a sign-in;
+- a person the sync disabled is enabled again when they reappear (next sync
+  or sign-in).
+
+If the directory can't be read, the run changes nothing. If one run would
+disable more than half of the directory accounts (with more than 5), it
+refuses and logs an error: that's a wrong base DN or filter, not an exodus.
+Each disable, enable and role change is an audit log line.
+
+**Disabling by hand.** The **Users** page (and `POST /api/users/{id}/disable`,
+`/enable`) disables any account, local or directory, with the same effect. A
+manual disable sticks: neither the sync nor a sign-in undoes it. Admins cannot
+disable themselves.
 
 Operational contract:
 

@@ -214,3 +214,41 @@ func TestUsersPage_CreatePersonShowsLink(t *testing.T) {
 		t.Errorf("person without email: %d", code)
 	}
 }
+
+func TestDisableUser_EndsEverything(t *testing.T) {
+	ts, _ := newAPI(t)
+	uid, tok := mkUser(t, ts, "gus", "reviewer", "human")
+	session := browserLogin(t, ts, tok)
+
+	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/disable", uid), adminTok, nil); code != http.StatusOK {
+		t.Fatalf("disable: %d %s", code, body)
+	}
+	if code, _ := getBody(t, session, ts.URL+"/account"); code != http.StatusSeeOther {
+		t.Errorf("session after disable = %d, want 303 to login", code)
+	}
+	if code, _ := req(t, ts, "GET", "/api/repos", tok, nil); code != http.StatusUnauthorized {
+		t.Errorf("API token after disable = %d, want 401", code)
+	}
+	if code, _ := postFormBody(t, newJar(), ts.URL+"/login", url.Values{"login": {"gus@test.example"}, "password": {"pw for gus 123456"}}); code == http.StatusSeeOther {
+		t.Error("disabled user signed in")
+	}
+
+	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/enable", uid), adminTok, nil); code != http.StatusOK {
+		t.Fatalf("enable failed")
+	}
+	if code, _ := req(t, ts, "GET", "/api/repos", tok, nil); code != http.StatusOK {
+		t.Errorf("API token after enable = %d, want 200", code)
+	}
+	browserLogin(t, ts, tok)
+}
+
+func TestDisableUser_NotYourself(t *testing.T) {
+	ts, _ := newAPI(t)
+	uid, tok := mkUser(t, ts, "hal", "admin", "human")
+	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/disable", uid), tok, nil); code != http.StatusBadRequest || !strings.Contains(string(body), "your own account") {
+		t.Errorf("self-disable = %d %s, want 400", code, body)
+	}
+	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/disable", uid), "", nil); code != http.StatusUnauthorized {
+		t.Errorf("anonymous disable = %d", code)
+	}
+}
