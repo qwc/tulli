@@ -538,6 +538,36 @@ personal tokens no longer open web sessions (bootstrap admin token still does).
 - Tests: every UI test now signs in through the real link + password flow;
   dedicated tests for token login refusal, generic failures, rate limit,
   robots, link reuse/replacement/expiry, epoch invalidation (mutation-checked).
+
+**LDAP (spec §5.1, AD first).** `internal/auth/ldapauth.Provider` is the second
+`PasswordProvider` in the chain (`Local`, then LDAP), configured from
+`TULLI_LDAP_*` (`cmd/tulli/ldapconfig.go`).
+- Flow per sign-in: dial the URLs in order (ldaps or StartTLS; plain only with
+  `AllowInsecure`, refused in production) → service bind → subtree search with
+  the escaped login (size limit 2: two matches = refused) → bind as the
+  person's DN → service re-bind → one base-scope search on the person's entry
+  per configured group (`memberOf:…1941:=` = nested).
+- Empty passwords are refused before any bind (an empty-password bind is an
+  "unauthenticated bind" that many servers accept); go-ldap refuses them too.
+- Not found → `NotMine` (the chain ends `Denied`); wrong password, not in the
+  allowed group, no email, no stable id → `Denied`; network/service-bind
+  errors → error (the login page says sign-in is unavailable).
+- Provisioning: `user_identities (provider, subject)` (migration 00008),
+  subject = hex `objectGUID`. Unknown subject → an account with that email:
+  robot or local-with-password → refused; otherwise linked; none → created
+  with `auth_source = ldap`. Name, email and role are re-synced every sign-in.
+- Tests run against an in-process fake AD built on gldap (`fakedir_test.go`)
+  over LDAPS with a test CA. It evaluates real filters (compiled by go-ldap):
+  and/or/not, equality, presence, AD's `objectCategory` shorthand, the
+  bitwise rule on `userAccountControl` and the in-chain rule on `memberOf`.
+  Covered: sign-in by email/UPN/sAMAccountName to one account, denials, filter
+  injection, no unauthenticated bind ever sent, nested groups and role
+  re-sync, email change keeps the account, collision rules, the chain with a
+  local break-glass account, untrusted certificate, failover, wrong service
+  password, config validation, and the real login form. Mutation-checked:
+  escaping, the empty-password guard and the collision rule.
+- Known gap: no periodic directory sync; offboarding needs an admin (see
+  running.md).
 ---
 
 ## 6. Testing

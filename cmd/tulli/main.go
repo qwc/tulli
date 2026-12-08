@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/auth/ldapauth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/httpsrv"
@@ -53,6 +54,7 @@ type backend interface {
 	Ping(ctx context.Context) error
 	auth.Store
 	web.Store
+	auth.ExternalIdentityStore
 }
 
 func envOr(key, def string) string {
@@ -284,6 +286,26 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithCooldown(cfg.cooldown).
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true")
+		ldapCfg, ldapOn, err := ldapConfigFromEnv(os.Getenv)
+		if err != nil {
+			log.Error("bad LDAP settings", "err", err)
+			return 1
+		}
+		if ldapOn {
+			lp, err := ldapauth.New(ldapCfg, st, log)
+			if err != nil {
+				log.Error("bad LDAP settings", "err", err)
+				return 1
+			}
+			websrv.WithPasswordProviders(auth.Chain{auth.Local{Store: st}, lp})
+			pingCtx, cancel := context.WithTimeout(context.Background(), ldapCfg.Timeout+5*time.Second)
+			if err := lp.Ping(pingCtx); err != nil {
+				log.Error("LDAP directory not reachable (people cannot sign in until it is)", "err", err)
+			} else {
+				log.Info("LDAP sign-in enabled", "servers", strings.Join(ldapCfg.URLs, ","), "base", ldapCfg.UserBase)
+			}
+			cancel()
+		}
 		if publicGit == "" {
 			log.Warn("TULLI_PUBLIC_GIT_URL unset: the /setup page shows a placeholder git URL")
 		}

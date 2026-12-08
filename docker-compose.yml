@@ -74,6 +74,17 @@ services:
       TULLI_PUBLIC_GIT_URL: "${TULLI_PUBLIC_GIT_URL:-http://localhost:8080}"
       TULLI_PUBLIC_SSH: "${TULLI_PUBLIC_SSH:-ssh://git@localhost:2222}"
       TULLI_PUBLIC_WEB_URL: "${TULLI_PUBLIC_WEB_URL:-http://localhost:8081}"
+      # LDAP / Active Directory sign-in (off while TULLI_LDAP_URL is empty);
+      # see docs/running.md.
+      TULLI_LDAP_URL: "${TULLI_LDAP_URL:-}"
+      TULLI_LDAP_STARTTLS: "${TULLI_LDAP_STARTTLS:-false}"
+      TULLI_LDAP_CA_FILE: "${TULLI_LDAP_CA_FILE:-}"
+      TULLI_LDAP_BIND_DN: "${TULLI_LDAP_BIND_DN:-}"
+      TULLI_LDAP_BIND_PASSWORD: "${TULLI_LDAP_BIND_PASSWORD:-}"
+      TULLI_LDAP_USER_BASE: "${TULLI_LDAP_USER_BASE:-}"
+      TULLI_LDAP_ALLOWED_GROUP: "${TULLI_LDAP_ALLOWED_GROUP:-}"
+      TULLI_LDAP_ADMIN_GROUP: "${TULLI_LDAP_ADMIN_GROUP:-}"
+      TULLI_LDAP_REVIEWER_GROUP: "${TULLI_LDAP_REVIEWER_GROUP:-}"
       TULLI_DATABASE_URL: "postgres://tulli:tulli@postgres:5432/tulli?sslmode=disable"
       # Snappy so manual/triage/override actions land quickly (default 30s).
       TULLI_RECONCILE_INTERVAL: "${TULLI_RECONCILE_INTERVAL:-10s}"

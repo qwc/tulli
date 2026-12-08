@@ -736,6 +736,21 @@ func (q *Queries) LatestTreeScanTips(ctx context.Context, scanner string) ([]Lat
 	return items, nil
 }
 
+const linkExternalID = `-- name: LinkExternalID :exec
+INSERT INTO user_identities (provider, subject, user_id) VALUES ($1, $2, $3)
+`
+
+type LinkExternalIDParams struct {
+	Provider string
+	Subject  string
+	UserID   int64
+}
+
+func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) error {
+	_, err := q.db.Exec(ctx, linkExternalID, arg.Provider, arg.Subject, arg.UserID)
+	return err
+}
+
 const listHeldRefUpdates = `-- name: ListHeldRefUpdates :many
 SELECT u.id, u.repo_id, u.ref, u.old_sha, u.new_sha, u.kind, u.first_seen_at, u.scan_state, u.state, u.promote_now, u.decided_by, u.decided_at, u.reason FROM ref_updates u JOIN repos r ON r.id = u.repo_id
 WHERE u.state = 'HELD' AND r.deleted_at IS NULL ORDER BY u.id
@@ -1453,6 +1468,20 @@ func (q *Queries) ResolveRefUpdate(ctx context.Context, arg ResolveRefUpdatePara
 	return result.RowsAffected(), nil
 }
 
+const setAuthSource = `-- name: SetAuthSource :exec
+UPDATE users SET auth_source = $2 WHERE id = $1
+`
+
+type SetAuthSourceParams struct {
+	ID         int64
+	AuthSource string
+}
+
+func (q *Queries) SetAuthSource(ctx context.Context, arg SetAuthSourceParams) error {
+	_, err := q.db.Exec(ctx, setAuthSource, arg.ID, arg.AuthSource)
+	return err
+}
+
 const setPasswordHash = `-- name: SetPasswordHash :exec
 UPDATE users SET password_hash = $2, session_epoch = session_epoch + 1 WHERE id = $1
 `
@@ -1706,6 +1735,24 @@ func (q *Queries) UpsertVulnerability(ctx context.Context, arg UpsertVulnerabili
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const userByExternalID = `-- name: UserByExternalID :one
+
+SELECT user_id FROM user_identities WHERE provider = $1 AND subject = $2
+`
+
+type UserByExternalIDParams struct {
+	Provider string
+	Subject  string
+}
+
+// External identities (§5.1).
+func (q *Queries) UserByExternalID(ctx context.Context, arg UserByExternalIDParams) (int64, error) {
+	row := q.db.QueryRow(ctx, userByExternalID, arg.Provider, arg.Subject)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
 }
 
 const userByFingerprint = `-- name: UserByFingerprint :one

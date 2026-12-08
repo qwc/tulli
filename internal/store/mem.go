@@ -34,6 +34,7 @@ type Mem struct {
 
 	users    map[int64]auth.Account // user_id -> account (identity, email, password)
 	links    map[string]memLink     // account link token_hash -> link
+	extIDs   map[string]int64       // provider+NUL+subject -> user_id
 	sshKeys  map[string]int64       // fingerprint -> user_id
 	tokens   map[string]int64       // token_hash -> user_id
 	nextUser int64
@@ -125,6 +126,7 @@ func NewMem() *Mem {
 		blocks:        make(map[int64][]memManualBlock),
 		users:         make(map[int64]auth.Account),
 		links:         make(map[string]memLink),
+		extIDs:        make(map[string]int64),
 		sshKeys:       make(map[string]int64),
 		tokens:        make(map[string]int64),
 		vulns:         make(map[string]int64),

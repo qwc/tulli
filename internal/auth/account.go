@@ -67,6 +67,14 @@ type AccountStore interface {
 	ConsumeAccountLink(ctx context.Context, tokenHash string, now time.Time) (userID int64, ok bool, err error)
 }
 
+// ExternalIdentityStore maps directory accounts (LDAP, later OIDC) to users
+// by the provider's stable subject.
+type ExternalIdentityStore interface {
+	UserByExternalID(ctx context.Context, provider, subject string) (userID int64, ok bool, err error)
+	LinkExternalID(ctx context.Context, userID int64, provider, subject string) error
+	SetAuthSource(ctx context.Context, userID int64, src Source) error
+}
+
 // DisplayName is what the UI shows for a user: the display name if set,
 // otherwise the email.
 func DisplayName(name, email string) string {

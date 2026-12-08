@@ -117,3 +117,38 @@ func (m *Mem) ConsumeAccountLink(_ context.Context, tokenHash string, now time.T
 	m.links[tokenHash] = l
 	return l.userID, true, nil
 }
+
+var _ auth.ExternalIdentityStore = (*Mem)(nil)
+
+func (m *Mem) UserByExternalID(_ context.Context, provider, subject string) (int64, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	uid, ok := m.extIDs[provider+"\x00"+subject]
+	return uid, ok, nil
+}
+
+func (m *Mem) LinkExternalID(_ context.Context, userID int64, provider, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := provider + "\x00" + subject
+	if _, dup := m.extIDs[k]; dup {
+		return fmt.Errorf("%s identity %q already linked", provider, subject)
+	}
+	if _, ok := m.users[userID]; !ok {
+		return fmt.Errorf("user %d not found", userID)
+	}
+	m.extIDs[k] = userID
+	return nil
+}
+
+func (m *Mem) SetAuthSource(_ context.Context, userID int64, src auth.Source) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.users[userID]
+	if !ok {
+		return fmt.Errorf("user %d not found", userID)
+	}
+	a.Source = src
+	m.users[userID] = a
+	return nil
+}

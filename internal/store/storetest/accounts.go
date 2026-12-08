@@ -12,6 +12,7 @@ import (
 // the contract checks alongside it.
 type AccountStore interface {
 	auth.AccountStore
+	auth.ExternalIdentityStore
 	InsertUser(ctx context.Context, name string, role auth.Role, kind auth.Kind) (int64, error)
 	UserByID(ctx context.Context, userID int64) (auth.Identity, bool, error)
 	ListUsers(ctx context.Context) ([]auth.Identity, error)
@@ -106,6 +107,29 @@ func Accounts(t *testing.T, s AccountStore) {
 	}
 	if _, ok, _ := s.AccountLinkUser(ctx, "h2", now); ok {
 		t.Error("used link still valid")
+	}
+
+	// External identities: one subject maps to one user.
+	if _, ok, _ := s.UserByExternalID(ctx, "ldap", "guid-1"); ok {
+		t.Error("unknown subject resolved")
+	}
+	if err := s.LinkExternalID(ctx, alice, "ldap", "guid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if uid, ok, err := s.UserByExternalID(ctx, "ldap", "guid-1"); err != nil || !ok || uid != alice {
+		t.Errorf("UserByExternalID = %d %v %v", uid, ok, err)
+	}
+	if _, ok, _ := s.UserByExternalID(ctx, "oidc", "guid-1"); ok {
+		t.Error("subject matched under another provider")
+	}
+	if err := s.LinkExternalID(ctx, alice, "ldap", "guid-1"); err == nil {
+		t.Error("same subject linked twice")
+	}
+	if err := s.SetAuthSource(ctx, alice, auth.SourceLDAP); err != nil {
+		t.Fatal(err)
+	}
+	if a, _, _ := s.AccountByID(ctx, alice); a.Source != auth.SourceLDAP {
+		t.Errorf("source = %s, want ldap", a.Source)
 	}
 
 	users, err := s.ListUsers(ctx)

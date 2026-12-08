@@ -373,3 +373,14 @@ FROM repos r WHERE r.id = $1 AND r.deleted_at IS NULL;
 -- Held updates (moved tags, §8.9 rule 3) across all live repos, for triage.
 SELECT u.* FROM ref_updates u JOIN repos r ON r.id = u.repo_id
 WHERE u.state = 'HELD' AND r.deleted_at IS NULL ORDER BY u.id;
+
+-- External identities (§5.1).
+
+-- name: UserByExternalID :one
+SELECT user_id FROM user_identities WHERE provider = $1 AND subject = $2;
+
+-- name: LinkExternalID :exec
+INSERT INTO user_identities (provider, subject, user_id) VALUES ($1, $2, $3);
+
+-- name: SetAuthSource :exec
+UPDATE users SET auth_source = $2 WHERE id = $1;

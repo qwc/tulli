@@ -181,6 +181,13 @@ type User struct {
 	AuthSource   string
 }
 
+type UserIdentity struct {
+	Provider  string
+	Subject   string
+	UserID    int64
+	CreatedAt pgtype.Timestamptz
+}
+
 type Verdict struct {
 	ID        int64
 	RepoID    int64

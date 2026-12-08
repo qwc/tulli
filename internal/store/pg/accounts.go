@@ -109,3 +109,21 @@ func (s *Store) ConsumeAccountLink(ctx context.Context, tokenHash string, now ti
 	}
 	return uid, err == nil, err
 }
+
+var _ auth.ExternalIdentityStore = (*Store)(nil)
+
+func (s *Store) UserByExternalID(ctx context.Context, provider, subject string) (int64, bool, error) {
+	uid, err := s.q.UserByExternalID(ctx, sqlc.UserByExternalIDParams{Provider: provider, Subject: subject})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return uid, err == nil, err
+}
+
+func (s *Store) LinkExternalID(ctx context.Context, userID int64, provider, subject string) error {
+	return s.q.LinkExternalID(ctx, sqlc.LinkExternalIDParams{Provider: provider, Subject: subject, UserID: userID})
+}
+
+func (s *Store) SetAuthSource(ctx context.Context, userID int64, src auth.Source) error {
+	return s.q.SetAuthSource(ctx, sqlc.SetAuthSourceParams{ID: userID, AuthSource: string(src)})
+}

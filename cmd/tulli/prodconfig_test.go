@@ -39,6 +39,7 @@ func TestCheckProductionConfig(t *testing.T) {
 		{"case-insensitive switch", "TULLI_ENV", "Production", ""},
 		{"no upstream host list", "TULLI_UPSTREAM_HOSTS", "", "TULLI_UPSTREAM_HOSTS"},
 		{"explicitly any host", "TULLI_UPSTREAM_HOSTS", "*", ""},
+		{"plain-text LDAP", "TULLI_LDAP_INSECURE", "true", "TULLI_LDAP_INSECURE"},
 	}
 	for _, tc := range cases {
 		getenv := func(k string) string { return good[k] }

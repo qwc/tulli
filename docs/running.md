@@ -125,6 +125,74 @@ users never sign in to the web UI.
 Upgrading from a version with token sign-in: existing people have no email
 yet. Give them one under **Users**, then send a set-password link.
 
+### LDAP / Active Directory
+
+With `TULLI_LDAP_URL` set, people sign in with their directory account: email,
+`userPrincipalName` or `sAMAccountName`, and their directory password. tulli
+keeps no copy of that password. The account is created on the first sign-in,
+keyed by the directory's stable id (`objectGUID`), and its display name, email
+and role are re-synced from the directory on every sign-in. Local accounts keep
+working next to it (a break-glass admin, for example).
+
+Minimal Active Directory setup:
+
+```sh
+TULLI_LDAP_URL="ldaps://dc1.corp.example ldaps://dc2.corp.example"   # tried in order
+TULLI_LDAP_CA_FILE=/certs/corp-root-ca.pem        # if the DCs use an internal CA
+TULLI_LDAP_BIND_DN="CN=svc-tulli,OU=Service Accounts,DC=corp,DC=example"
+TULLI_LDAP_BIND_PASSWORD_FILE=/run/secrets/ldap   # or TULLI_LDAP_BIND_PASSWORD
+TULLI_LDAP_USER_BASE="OU=People,DC=corp,DC=example"
+TULLI_LDAP_ALLOWED_GROUP="CN=tulli-users,OU=Groups,DC=corp,DC=example"
+TULLI_LDAP_ADMIN_GROUP="CN=tulli-admins,OU=Groups,DC=corp,DC=example"
+TULLI_LDAP_REVIEWER_GROUP="CN=tulli-reviewers,OU=Groups,DC=corp,DC=example"
+```
+
+- **Groups decide access and role.** Without `TULLI_LDAP_ALLOWED_GROUP`, every
+  enabled person under the base can sign in. Members of the admin group are
+  admins, members of the reviewer group reviewers, everyone else a viewer.
+  Nested groups count (AD's `LDAP_MATCHING_RULE_IN_CHAIN`). An admin may change a
+  directory user's role in tulli, but the next sign-in resets it from the groups.
+- **The service account** only needs to read users and their `memberOf`. It
+  searches; the person's own password is checked by binding as them. Disabled
+  AD accounts are excluded by the default filter.
+- **Encryption is required.** Use `ldaps://` (port 636), or `ldap://` with
+  `TULLI_LDAP_STARTTLS=true`. `TULLI_LDAP_INSECURE=true` allows plain text for
+  a lab; production mode refuses it.
+- **Same email as a local account:** if that local account has a tulli
+  password, the directory sign-in is refused (an admin decides; local accounts
+  can't be taken over through the directory). A local account *without* a
+  password, e.g. created by an admin beforehand, is linked and becomes a
+  directory account.
+- On startup tulli binds once as the service account and logs
+  `LDAP sign-in enabled` or the error.
+
+| Env | Default | Meaning |
+|---|---|---|
+| `TULLI_LDAP_URL` | *(off)* | `ldaps://host[:port]`, several separated by spaces or commas |
+| `TULLI_LDAP_STARTTLS` | `false` | upgrade `ldap://` with StartTLS |
+| `TULLI_LDAP_CA_FILE` | system roots | PEM bundle to trust for the directory's certificate |
+| `TULLI_LDAP_BIND_DN` / `_PASSWORD` / `_PASSWORD_FILE` | anonymous | service account for searches |
+| `TULLI_LDAP_USER_BASE` | *(required)* | where people are searched (subtree) |
+| `TULLI_LDAP_USER_FILTER` | AD: person, enabled, `mail`/`userPrincipalName`/`sAMAccountName` = `{login}` | `{login}` is replaced by the escaped login name |
+| `TULLI_LDAP_GROUP_FILTER` | `(memberOf:1.2.840.113556.1.4.1941:={group})` | run on the person's own entry; `{group}` = escaped group DN |
+| `TULLI_LDAP_ATTR_ID` / `_EMAIL` / `_NAME` | `objectGUID` / `mail` / `displayName` | |
+| `TULLI_LDAP_ALLOWED_GROUP` / `_ADMIN_GROUP` / `_REVIEWER_GROUP` | *(none)* | group DNs |
+| `TULLI_LDAP_TIMEOUT` | `10s` | per connection and operation |
+
+OpenLDAP / 389-DS / FreeIPA (with the `memberOf` overlay):
+
+```sh
+TULLI_LDAP_USER_FILTER="(&(objectClass=inetOrgPerson)(|(mail={login})(uid={login})))"
+TULLI_LDAP_GROUP_FILTER="(memberOf={group})"      # direct membership only
+TULLI_LDAP_ATTR_ID=entryUUID                       # FreeIPA: ipaUniqueID
+```
+
+**Known gap:** tulli learns about directory changes only when the person signs
+in. Someone removed from the allowed group (or from AD) keeps an open web
+session until it expires (12 h) and keeps any tokens and SSH keys tulli issued
+them. Revoke those under **Users** when offboarding; a periodic directory sync
+is planned.
+
 Operational contract:
 
 | | |

@@ -16,6 +16,7 @@ import (
 //   - With the web UI enabled (TULLI_WEB_ADDR): TULLI_SESSION_SECRET of at
 //     least 32 bytes (else sessions die on every restart and are guessable if
 //     short), and TULLI_WEB_SECURE_COOKIES=true (TLS terminates in front).
+//   - TULLI_LDAP_INSECURE (plain ldap:// without StartTLS) is refused.
 //   - TULLI_BOOTSTRAP_ADMIN_TOKEN, if set, is at least 24 characters and not
 //     the compose demo value.
 //   - TULLI_UPSTREAM_HOSTS is set: an instance that mirrors from any host lets
@@ -45,6 +46,9 @@ func checkProductionConfig(getenv func(string) string) error {
 	}
 	if strings.TrimSpace(getenv("TULLI_UPSTREAM_HOSTS")) == "" {
 		errs = append(errs, errors.New("TULLI_UPSTREAM_HOSTS is required in production (e.g. github.com,gitlab.com,codeberg.org; * allows any host)"))
+	}
+	if getenv("TULLI_LDAP_INSECURE") == "true" {
+		errs = append(errs, errors.New("TULLI_LDAP_INSECURE is not allowed in production (use ldaps:// or TULLI_LDAP_STARTTLS=true): directory passwords would cross the network in clear text"))
 	}
 	if tok := getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"); tok != "" {
 		if tok == demoAdminToken || len(tok) < minBootstrapToken {
