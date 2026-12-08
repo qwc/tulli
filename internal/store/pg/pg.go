@@ -394,7 +394,7 @@ func (s *Store) RecipientsForRepo(ctx context.Context, repoID int64) ([]core.Rec
 		if r.UserID != nil {
 			uid = *r.UserID
 		}
-		out = append(out, core.Recipient{UserID: uid, Login: auth.DisplayName(r.Name, str(r.Email))})
+		out = append(out, core.Recipient{UserID: uid, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email)})
 	}
 	return out, nil
 }

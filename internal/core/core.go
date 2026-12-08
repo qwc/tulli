@@ -94,6 +94,7 @@ type TriageItem struct {
 type Recipient struct {
 	UserID int64
 	Login  string
+	Email  string // empty for robots: no mail
 }
 
 // Mirror is the seam onto lazy mirroring (implemented by internal/git.Mirror).

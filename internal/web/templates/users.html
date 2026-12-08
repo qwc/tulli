@@ -2,12 +2,14 @@
 <h1>Users</h1>
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
-{{if .Data.Link}}
+{{with .Data.Link}}{{if .URL}}
 <div class="banner ok">
-  Set-password link for <strong>{{.Data.LinkFor}}</strong>, valid until {{when .Data.LinkExpires}}. Shown once; send it to them:
-  <br><code>{{.Data.Link}}</code>
+  {{if .Mailed}}Mailed a set-password link to <strong>{{.For}}</strong> (valid until {{when .Expires}}). In case it does not arrive, here it is; it is shown once:
+  {{else}}Set-password link for <strong>{{.For}}</strong>, valid until {{when .Expires}}. Shown once; send it to them:{{end}}
+  <br><code>{{.URL}}</code>
+  {{if .MailErr}}<br><span class="bad">Mailing it failed: {{.MailErr}}</span>{{end}}
 </div>
-{{end}}
+{{end}}{{end}}
 
 <table>
   <thead><tr><th>#</th><th>User</th><th>Role</th><th>Sign-in</th><th>Credentials</th></tr></thead>

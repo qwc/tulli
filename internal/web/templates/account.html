@@ -44,6 +44,16 @@
   </form>
 </fieldset>
 
+{{if canAdmin .Me.Role}}
+<fieldset>
+  <legend>Mail</legend>
+  <form method="post" action="/account/test-mail"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <p class="muted">Checks the SMTP settings by sending a mail to {{.Me.Email}}.</p>
+    <button type="submit">Send me a test mail</button>
+  </form>
+</fieldset>
+{{end}}
+
 <fieldset>
   <legend>Sessions</legend>
   <form method="post" action="/account/signout-all"><input type="hidden" name="csrf" value="{{$.CSRF}}">

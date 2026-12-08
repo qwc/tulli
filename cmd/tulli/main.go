@@ -30,6 +30,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/httpsrv"
+	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/notify"
 	"codeberg.org/qwc/tulli/internal/scan"
@@ -220,7 +221,25 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// Reconciler (mirror-owning process): applies DB verdicts to on-disk hideRefs;
 	// its periodic sweep also recomputes verdicts written out of process (the
 	// future web API). Scan worker: fail-open-once gitleaks off the request path.
-	reconciler := mirror.NewReconciler(st, log).WithNotifier(notify.NewLogNotifier(log)).WithRemover(m)
+	// Mail (§5.1, #5): one sender for account mails and quarantine notices.
+	var mailer mail.Sender
+	mailCfg, mailOn, err := mailConfigFromEnv(os.Getenv)
+	if err != nil {
+		log.Error("bad mail settings", "err", err)
+		return 1
+	}
+	var notifier notify.Notifier = notify.NewLogNotifier(log)
+	if mailOn {
+		ms, err := mail.New(mailCfg)
+		if err != nil {
+			log.Error("bad mail settings", "err", err)
+			return 1
+		}
+		mailer = ms
+		notifier = notify.Multi{notifier, notify.NewMailNotifier(ms, opSettings.WebURL)}
+		log.Info("mail enabled", "from", ms.From())
+	}
+	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m)
 	worker := scan.NewWorker(scan.NewGitleaks(), st, git.RefsContaining, reconciler, log)
 	go worker.Run(ctx)
 	go reconciler.Run(ctx, cfg.reconcile)
@@ -286,6 +305,9 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithCooldown(cfg.cooldown).
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true")
+		if mailer != nil {
+			websrv.WithMailer(mailer)
+		}
 		ldapCfg, ldapOn, err := ldapConfigFromEnv(os.Getenv)
 		if err != nil {
 			log.Error("bad LDAP settings", "err", err)

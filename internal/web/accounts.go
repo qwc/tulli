@@ -2,6 +2,8 @@ package web
 
 import (
 	"context"
+
+	"codeberg.org/qwc/tulli/internal/mail"
 	"net"
 	"net/http"
 	"net/url"
@@ -222,28 +224,58 @@ func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
 
 // issueLink creates a set-password link for a local human account and
 // returns its URL. by is the admin issuing it (0 = bootstrap admin).
-func (s *Server) issueLink(r *http.Request, uid int64, by auth.Identity) (string, time.Time, error) {
+func (s *Server) issueLink(r *http.Request, uid int64, by auth.Identity) (linkResult, error) {
 	ctx := r.Context()
 	a, ok, err := s.store.AccountByID(ctx, uid)
 	if err != nil {
-		return "", time.Time{}, err
+		return linkResult{}, err
 	}
 	if !ok {
-		return "", time.Time{}, errNoAccount
+		return linkResult{}, errNoAccount
 	}
 	if a.Kind != auth.KindHuman || a.Source != auth.SourceLocal || a.Email == "" {
-		return "", time.Time{}, accountErr("set-password links are for local human accounts with an email")
+		return linkResult{}, accountErr("set-password links are for local human accounts with an email")
 	}
 	raw, err := newToken()
 	if err != nil {
-		return "", time.Time{}, err
+		return linkResult{}, err
 	}
 	exp := time.Now().Add(linkTTL)
 	if err := s.store.InsertAccountLink(ctx, uid, auth.HashToken(raw), exp, by.UserID); err != nil {
-		return "", time.Time{}, err
+		return linkResult{}, err
 	}
 	s.audit(r, "password-link-issued", "success", by.Login, by.UserID, "target.user.id", uid, "target.user.email", a.Email)
-	return s.webBase(r) + "/set-password?t=" + url.QueryEscape(raw), exp, nil
+	res := linkResult{URL: s.webBase(r) + "/set-password?t=" + url.QueryEscape(raw), Expires: exp, For: a.Email}
+	if s.mailer != nil {
+		if err := s.mailer.Send(ctx, linkMail(a, res.URL, exp)); err != nil {
+			s.log.Error("mailing the set-password link failed", "user.id", uid, "err", err)
+			res.MailErr = err.Error()
+		} else {
+			res.Mailed = true
+		}
+	}
+	return res, nil
+}
+
+// linkResult is an issued set-password link and whether it was mailed.
+type linkResult struct {
+	URL     string
+	Expires time.Time
+	For     string // the account's email
+	Mailed  bool
+	MailErr string // mail configured but sending failed
+}
+
+// linkMail is the set-password mail.
+func linkMail(a auth.Account, link string, exp time.Time) mail.Message {
+	greet := "Hello,"
+	if a.Name != "" {
+		greet = "Hello " + a.Name + ","
+	}
+	return mail.Message{To: []string{a.Email}, Subject: "Set your tulli password",
+		Text: greet + "\n\nan admin created a tulli account for you, or asked for a new password.\n" +
+			"Set your password here (the link works once, until " + exp.UTC().Format("2006-01-02 15:04 UTC") + "):\n\n" +
+			link + "\n\nIf you did not expect this mail, ignore it; nothing changes.\n"}
 }
 
 // webBase is the web UI's public URL: TULLI_PUBLIC_WEB_URL, or the address
@@ -270,11 +302,9 @@ type userRow struct {
 }
 
 type usersView struct {
-	Users       []userRow
-	Error       string
-	Link        string // set-password link, shown once
-	LinkFor     string
-	LinkExpires time.Time
+	Users []userRow
+	Error string
+	Link  linkResult // set-password link, shown once
 }
 
 func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -358,12 +388,12 @@ func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Ide
 		return
 	}
 	// A new person needs a password: hand out the link right away.
-	link, exp, err := s.issueLink(r, uid, me)
+	res, err := s.issueLink(r, uid, me)
 	if err != nil {
 		s.renderUsers(w, r, me, usersView{Error: "User created, but the set-password link failed: " + err.Error()})
 		return
 	}
-	s.renderUsers(w, r, me, usersView{Link: link, LinkFor: u.Email, LinkExpires: exp})
+	s.renderUsers(w, r, me, usersView{Link: res})
 }
 
 func (s *Server) usersPasswordLink(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -372,13 +402,12 @@ func (s *Server) usersPasswordLink(w http.ResponseWriter, r *http.Request, me au
 		http.NotFound(w, r)
 		return
 	}
-	link, exp, err := s.issueLink(r, uid, me)
+	res, err := s.issueLink(r, uid, me)
 	if err != nil {
 		s.renderUsers(w, r, me, usersView{Error: "No link: " + err.Error()})
 		return
 	}
-	a, _, _ := s.store.AccountByID(r.Context(), uid)
-	s.renderUsers(w, r, me, usersView{Link: link, LinkFor: a.Email, LinkExpires: exp})
+	s.renderUsers(w, r, me, usersView{Link: res})
 }
 
 func (s *Server) usersUpdateProfile(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -411,7 +440,7 @@ func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth
 	if !ok {
 		return
 	}
-	link, exp, err := s.issueLink(r, uid, me)
+	res, err := s.issueLink(r, uid, me)
 	if err != nil {
 		if _, isAcct := err.(accountErr); isAcct {
 			writeErr(w, http.StatusBadRequest, err.Error())
@@ -420,7 +449,11 @@ func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth
 		writeErr(w, http.StatusInternalServerError, "issuing the link failed")
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"link": link, "expires": exp.UTC()})
+	out := map[string]any{"link": res.URL, "expires": res.Expires.UTC(), "mailed": res.Mailed}
+	if res.MailErr != "" {
+		out["mail_error"] = res.MailErr
+	}
+	writeJSON(w, http.StatusCreated, out)
 }
 
 // setDisabled disables (offboarding) or enables an account. An admin cannot
@@ -482,4 +515,25 @@ func (s *Server) apiSetDisabled(disable bool) handlerFunc {
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"id": uid, "disabled": disable})
 	}
+}
+
+// accountTestMail sends the signed-in admin a test mail: the quickest check of
+// the SMTP settings on a new instance.
+func (s *Server) accountTestMail(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	switch {
+	case s.mailer == nil:
+		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: "Mail is not configured (TULLI_SMTP_URL, TULLI_MAIL_FROM)."})
+		return
+	case me.Email == "":
+		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: "Your account has no email address to send to."})
+		return
+	}
+	err := s.mailer.Send(r.Context(), mail.Message{To: []string{me.Email}, Subject: "tulli test mail",
+		Text: "This is a test mail from tulli at " + s.webBase(r) + ".\nIf you can read it, mail works.\n"})
+	if err != nil {
+		s.log.Error("test mail failed", "err", err)
+		s.renderAccount(w, r, me, http.StatusBadGateway, accountView{Error: "Sending failed: " + err.Error()})
+		return
+	}
+	s.renderAccount(w, r, me, http.StatusOK, accountView{Message: "Test mail sent to " + me.Email + "."})
 }

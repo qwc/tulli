@@ -30,6 +30,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
@@ -86,7 +87,8 @@ type Server struct {
 	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
 	passwords     auth.Chain        // password sign-in providers, in order (local first)
 	limiter       *loginLimiter
-	trustProxy    bool // take the client IP from X-Forwarded-For (behind a reverse proxy)
+	trustProxy    bool        // take the client IP from X-Forwarded-For (behind a reverse proxy)
+	mailer        mail.Sender // nil = no mail; links are copied by hand
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -111,6 +113,12 @@ func New(store Store, authr auth.Authenticator, adminToken string, sessionSecret
 // local provider). Returns the server for chaining.
 func (s *Server) WithPasswordProviders(c auth.Chain) *Server {
 	s.passwords = c
+	return s
+}
+
+// WithMailer enables mail (set-password links, the admin test mail).
+func (s *Server) WithMailer(m mail.Sender) *Server {
+	s.mailer = m
 	return s
 }
 
@@ -169,6 +177,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/password", s.guardHTML(auth.RoleViewer, s.accountChangePassword))
 	mux.HandleFunc("POST /account/signout-all", s.guardHTML(auth.RoleViewer, s.accountSignOutAll))
+	mux.HandleFunc("POST /account/test-mail", s.guardHTML(auth.RoleAdmin, s.accountTestMail))
 	mux.HandleFunc("GET /set-password", s.getSetPassword)
 	mux.HandleFunc("POST /set-password", s.postSetPassword)
 	mux.HandleFunc("POST /account/keys", s.guardHTML(auth.RoleViewer, s.accountAddKey))

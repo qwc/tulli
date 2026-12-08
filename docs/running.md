@@ -144,6 +144,33 @@ users never sign in to the web UI.
 Upgrading from a version with token sign-in: existing people have no email
 yet. Give them one under **Users**, then send a set-password link.
 
+### Mail
+
+With `TULLI_SMTP_URL` and `TULLI_MAIL_FROM` set, tulli sends mail:
+
+- **set-password links** to new people and for resets (the admin still sees
+  the link, and whether mailing it worked);
+- **quarantine notices** to everyone who fetched a repository that has since
+  been quarantined, with a link to its page (`TULLI_PUBLIC_WEB_URL`). Robots
+  have no email; their notice stays in the log.
+
+Admins can check the settings with **Account → Send me a test mail**.
+
+```sh
+TULLI_SMTP_URL=smtp://tulli@mail.corp.example:587    # STARTTLS, required
+# TULLI_SMTP_URL=smtps://tulli@mail.corp.example     # TLS from the start (465)
+# TULLI_SMTP_URL=smtp://relay.corp.example:25 TULLI_SMTP_INSECURE=true
+#                                                    # internal relay without TLS:
+#                                                    # only without credentials
+TULLI_SMTP_PASSWORD_FILE=/run/secrets/smtp          # or TULLI_SMTP_PASSWORD
+TULLI_MAIL_FROM="tulli <tulli@corp.example>"
+TULLI_SMTP_CA_FILE=/certs/corp-root-ca.pem          # if the server uses an internal CA
+```
+
+A plain-text relay is accepted only without a username, so no password ever
+crosses the network in clear. A notice is recorded once per verdict before
+it is sent; a failed delivery is logged and not retried.
+
 ### LDAP / Active Directory
 
 With `TULLI_LDAP_URL` set, people sign in with their directory account: email,

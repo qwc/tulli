@@ -728,7 +728,7 @@ func (m *Mem) RecipientsForRepo(_ context.Context, repoID int64) ([]core.Recipie
 			continue
 		}
 		seen[e.UserID] = true
-		out = append(out, core.Recipient{UserID: e.UserID, Login: m.users[e.UserID].Login})
+		out = append(out, core.Recipient{UserID: e.UserID, Login: m.users[e.UserID].Login, Email: m.users[e.UserID].Email})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
 	return out, nil

@@ -610,6 +610,25 @@ bootstrap token) and `api` implies `api:read`.
   last use, own-only revoke (HTML + API), validation, admin robot tokens,
   setup minting and the sign-in redirect; httpsrv refuses an API-only token.
   Mutation-checked: API scope check, git scope check, owner-scoped revoke.
+
+**Mail (spec §5.1, #5 SMTP half).** `internal/mail.SMTP` on `net/smtp`:
+`smtps://` (implicit TLS) or `smtp://` with STARTTLS required; plain text only
+with `Insecure` and without credentials (checked in `New`). Messages are
+text/plain UTF-8 quoted-printable with a Q-encoded subject, `Message-ID`,
+`Auto-Submitted`; CR/LF in subject or addresses is refused.
+- Uses: `issueLink` mails the set-password link and reports `linkResult`
+  (shown with the link; API `mailed`/`mail_error`); `notify.MailNotifier`
+  mails each recipient with an email (robots skipped) and links the repo via
+  `TULLI_PUBLIC_WEB_URL`; `notify.Multi{Log, Mail}` keeps the log notice;
+  admin "test mail" on the Account page.
+- Delivery is not retried (the notification row is written first, as before).
+- Tests: an in-process SMTP server (STARTTLS, AUTH PLAIN, implicit TLS)
+  checks the envelope, TLS, auth, the decoded subject/body, refusal of plain
+  text, the plain-text relay opt-in, untrusted certificates and header
+  injection; the notifier's per-recipient behaviour; web: mailed link equals
+  the shown one and works, a failing relay still shows the link, admin-only
+  test mail.
+- Still open in #5: the webhook sink, payload files, digest cadence.
 ---
 
 ## 6. Testing
