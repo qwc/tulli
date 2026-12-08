@@ -38,6 +38,15 @@ git config --global \
 git clone https://github.com/octocat/Hello-World     # now fetched through tulli
 ```
 
+The web UI's **Setup** page (`/setup`) generates the complete version for
+each user: rewrite rules for every allowed host and every URL form (`https://`,
+`git@host:`, `ssh://`), identity `pushInsteadOf` rules so pushes still go
+straight upstream (tulli is read-only), optional bypass prefixes for the repos
+you develop yourself, and the `git credential approve` step for the token
+(with `http.proactiveAuth = basic`: tulli never answers 401, so git would
+otherwise never send it). Set `TULLI_PUBLIC_GIT_URL` / `TULLI_PUBLIC_SSH` so
+it shows the right address.
+
 For Yocto, use `PREMIRRORS` pointing at the same prefix. See
 [design spec §4](prototype-spec-v2.md).
 
@@ -53,6 +62,8 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
 | `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
 | `TULLI_UPSTREAM_HOSTS` | `-upstream-hosts` | *(any)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. Empty or `*` allows any host |
+| `TULLI_PUBLIC_GIT_URL` | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |
+| `TULLI_PUBLIC_SSH` | — | *(unset)* | the git-over-SSH address for `/setup` (`ssh://git@git.tulli.example:2222`) |
 | `TULLI_RECONCILE_INTERVAL` | `-reconcile-interval` | `30s` | period of the reconcile safety sweep (DB verdicts → on-disk enforcement) |
 | `TULLI_REFRESH_INTERVAL` | `-refresh-interval` | `24h` | how often each mirror is fetched from upstream into hidden staging refs (plus up to 10% per-repo jitter); `0` disables refresh |
 | `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |

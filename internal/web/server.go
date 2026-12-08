@@ -30,6 +30,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -77,7 +78,8 @@ type Server struct {
 	secureCookies bool
 	tmpl          map[string]*template.Template
 	log           *slog.Logger
-	cooldown      time.Duration // global refresh cooldown, for display (0 = DefaultCooldown)
+	cooldown      time.Duration     // global refresh cooldown, for display (0 = DefaultCooldown)
+	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -129,6 +131,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
 	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
+	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
+	mux.HandleFunc("GET /setup/tulli.gitconfig", s.guardHTML(auth.RoleViewer, s.setupDownload))
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/keys", s.guardHTML(auth.RoleViewer, s.accountAddKey))
 	mux.HandleFunc("GET /triage", s.guardHTML(auth.RoleReviewer, s.triagePage))

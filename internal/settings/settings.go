@@ -6,6 +6,7 @@ package settings
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -14,14 +15,61 @@ type Provider interface {
 	// UpstreamHosts lists the upstream hosts tulli mirrors from (lowercase,
 	// host or host:port). Nil means any host.
 	UpstreamHosts() []string
+	// PublicGitURL is the base URL clients use for git over HTTP(S), such as
+	// "https://git.tulli.example" (no trailing slash; repos live under
+	// /repos/). Empty means not configured.
+	PublicGitURL() string
+	// PublicSSH is the base URL clients use for git over SSH, such as
+	// "ssh://git@git.tulli.example:2222" (no trailing slash). Empty means
+	// not configured.
+	PublicSSH() string
 }
 
 // Static is a Provider with fixed values (from the environment).
 type Static struct {
-	Hosts []string
+	Hosts  []string
+	GitURL string
+	SSHURL string
 }
 
 func (s Static) UpstreamHosts() []string { return s.Hosts }
+func (s Static) PublicGitURL() string    { return s.GitURL }
+func (s Static) PublicSSH() string       { return s.SSHURL }
+
+// ParsePublicGitURL validates TULLI_PUBLIC_GIT_URL: an http(s) URL with a host
+// and nothing after an optional path prefix (a reverse proxy may mount tulli
+// under one). The result has no trailing slash. Empty stays empty.
+func ParsePublicGitURL(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("public git URL %q: want http(s)://host[:port][/prefix]", s)
+	}
+	return strings.TrimRight(s, "/"), nil
+}
+
+// ParsePublicSSH validates TULLI_PUBLIC_SSH: an ssh:// URL with a user and a
+// host, optionally a port, and no path. The result has no trailing slash.
+// Empty stays empty.
+func ParsePublicSSH(s string) (string, error) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return "", nil
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "ssh" || u.Host == "" || u.User == nil || u.User.Username() == "" ||
+		strings.Trim(u.Path, "/") != "" || u.RawQuery != "" || u.Fragment != "" {
+		return "", fmt.Errorf("public SSH URL %q: want ssh://user@host[:port]", s)
+	}
+	if _, hasPass := u.User.Password(); hasPass {
+		return "", fmt.Errorf("public SSH URL %q: no password, please", s)
+	}
+	return strings.TrimRight(s, "/"), nil
+}
 
 // AllowsHost reports whether host may be mirrored under p. A nil provider or
 // an empty list allows any host.

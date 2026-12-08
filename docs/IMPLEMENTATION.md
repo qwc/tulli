@@ -480,6 +480,39 @@ its `insteadOf` lines from it.
     supersedes, repo block stops promotion.
   - Real gitleaks over the staged range, run in CI.
 
+**Setup page (#20).** `/setup` (any signed-in user) generates a `.gitconfig`
+fragment for the user to `include.path`, plus a download of the same text.
+GET only, nothing stored. The fragment is built in `internal/web/gitconfig.go`:
+- Per allowed host, `url.<tulli>.insteadOf` for `https://h/`, `git@h:` and
+  `ssh://git@h/` (only `https://` for a `host:port`), and an identity
+  `pushInsteadOf` per form: pushes go straight upstream, since tulli is
+  read-only. With "any host" the common hosts stand in.
+- **Bypass** prefixes the user enters (`github.com/myorg`): identity
+  `insteadOf` for `<path>/` and `<path>.git`; git uses the longest match, so
+  the user's own repos skip the refresh delay. Never a bare `<path>`: as a
+  string prefix it would also match `<path>-other` and send that repo
+  upstream unscanned.
+- **HTTPS:** `http.<tulli>.proactiveAuth = basic` (git 2.46+). tulli allows
+  anonymous fetches and never answers 401, so git would otherwise never ask
+  its credential helper. The token goes in with `git credential approve`,
+  never into the config.
+- **Addresses:** `TULLI_PUBLIC_GIT_URL` and `TULLI_PUBLIC_SSH` (git may live
+  on a different hostname than the web UI). They are read through
+  `settings.Provider`; unset shows a placeholder and tells admins which
+  variable to set.
+- **Not done:** login does not redirect to `/setup`. Today every user signs
+  in with the token git uses, so "no token yet" cannot happen; this becomes
+  useful with scoped `git` tokens, which will also fill in the token here.
+- **Tests:** the fragment is checked with real git (`remote get-url`,
+  fetch and push, every form, bypass lookalikes, `--get-urlmatch`), and one e2e
+  follows the page literally: download, `credential approve`, clone of the
+  plain upstream URL, authenticated as the user. Without `proactiveAuth` the
+  same e2e records only anonymous fetches.
+- **Also fixed here:** HTTP requests now drop a trailing `.git` as SSH already
+  did. Before, `…/repo` and `…/repo.git` were two mirrors with two scan
+  histories. Existing `repo.git` rows and mirrors are left orphaned (remove
+  them via #24).
+
 ---
 
 ## 6. Testing

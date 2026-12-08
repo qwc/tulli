@@ -1,0 +1,91 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Set up git to fetch through tulli</h1>
+<p>Your existing clones keep their remotes. Git rewrites the URL when it fetches: fetches go
+   through tulli, where they are scanned, and pushes go straight to the upstream host as before.</p>
+
+{{if .BaseMissing}}
+<div class="banner err">
+  {{if .SSH}}The public SSH address of this tulli instance is not configured, so the config below uses a placeholder.
+  {{else}}The public git URL of this tulli instance is not configured, so the config below uses a placeholder.{{end}}
+  {{if .IsAdmin}}Set <code>{{if .SSH}}TULLI_PUBLIC_SSH{{else}}TULLI_PUBLIC_GIT_URL{{end}}</code> and restart tulli.
+  {{else}}Ask an admin to set it, or replace the placeholder yourself.{{end}}
+</div>
+{{end}}
+{{if .AnyHost}}
+<p class="muted">This instance mirrors from any host. The config covers common hosts ({{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}});
+   copy a block and change the host name to add others.</p>
+{{end}}
+
+<form method="get" action="/setup">
+<fieldset>
+  <legend>1. Choose how to connect</legend>
+  <label><input type="radio" name="transport" value="https" {{if not .SSH}}checked{{end}}> HTTPS with a token</label>
+  <label><input type="radio" name="transport" value="ssh" {{if .SSH}}checked{{end}}> SSH with a key
+    (<a href="/account">register your public key</a> first)</label>
+
+  <label for="bypass">Repos you develop yourself (optional, one per line)</label>
+  <textarea id="bypass" name="bypass" placeholder="github.com/my-org&#10;git@github.com:me/my-project.git">{{.BypassText}}</textarea>
+  <p class="muted">These go straight upstream, unscanned. Use it for your own code: through tulli it arrives
+     only after scanning and the cooldown, so your own pushes and colleagues' commits would show up late.
+     A single repo matches only its URL ending in <code>.git</code> or <code>/</code>; give the org to cover every spelling.</p>
+  <button type="submit">Update config</button>
+</fieldset>
+</form>
+{{range .Problems}}<div class="banner err">Ignored {{.}}</div>{{end}}
+
+<fieldset>
+  <legend>2. Save the git config</legend>
+  <p>Save this as <code>~/.config/git/tulli.gitconfig</code>
+     (<a href="/setup/tulli.gitconfig{{if .DownloadQuery}}?{{.DownloadQuery}}{{end}}">download</a>), then include it:</p>
+  <pre class="snippet" id="incl">git config --global include.path ~/.config/git/tulli.gitconfig</pre>
+  <button type="button" data-copy="incl">Copy</button>
+  <pre class="snippet" id="cfg">{{.Config}}</pre>
+  <button type="button" data-copy="cfg">Copy</button>
+</fieldset>
+
+{{if not .SSH}}
+<fieldset>
+  <legend>3. Store your token</legend>
+  <p>Git sends the token from its credential helper. Replace <code>YOUR-TOKEN</code> with the token you sign in with;
+     it is never part of the config above.</p>
+  <pre class="snippet" id="cred">git credential approve &lt;&lt;'EOF'
+protocol={{.CredProtocol}}
+host={{.CredHost}}
+username={{.CredUser}}
+password=YOUR-TOKEN
+EOF</pre>
+  <button type="button" data-copy="cred">Copy</button>
+  <p class="muted">This needs a credential helper (<code>git config --global credential.helper</code> prints one;
+     otherwise set <code>osxkeychain</code>, <code>manager</code>, <code>libsecret</code> or <code>store</code>).
+     Git older than 2.46 does not send the token unasked and fetches anonymously.</p>
+</fieldset>
+{{end}}
+
+<fieldset>
+  <legend>{{if .SSH}}3{{else}}4{{end}}. Check it</legend>
+  <p>In any clone from a host listed above, <code>git remote -v</code> shows tulli for <em>fetch</em>
+     and the upstream host for <em>push</em>.</p>
+  <pre class="snippet" id="check">git remote -v</pre>
+  <button type="button" data-copy="check">Copy</button>
+</fieldset>
+{{end}}
+
+<style>
+  pre.snippet { background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: .6rem .8rem;
+                overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85em; margin: .5rem 0 .3rem; }
+  fieldset label input[type=radio] { margin-right: .3rem; }
+  fieldset label { color: var(--fg); }
+</style>
+<script>
+  document.querySelectorAll("button[data-copy]").forEach(function (b) {
+    b.addEventListener("click", function () {
+      var text = document.getElementById(b.dataset.copy).textContent;
+      navigator.clipboard.writeText(text).then(function () {
+        b.textContent = "Copied";
+        setTimeout(function () { b.textContent = "Copy"; }, 1500);
+      }, function () { b.textContent = "Copy failed: select the text"; });
+    });
+  });
+</script>
+{{end}}

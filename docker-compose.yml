@@ -70,6 +70,9 @@ services:
       TULLI_UPSTREAM_BASE: "${TULLI_UPSTREAM_BASE:-https://}"
       # Upstream hosts to mirror from; empty = any host (fine for local testing).
       TULLI_UPSTREAM_HOSTS: "${TULLI_UPSTREAM_HOSTS:-}"
+      # What the /setup page tells users to fetch from (as seen by the client).
+      TULLI_PUBLIC_GIT_URL: "${TULLI_PUBLIC_GIT_URL:-http://localhost:8080}"
+      TULLI_PUBLIC_SSH: "${TULLI_PUBLIC_SSH:-ssh://git@localhost:2222}"
       TULLI_DATABASE_URL: "postgres://tulli:tulli@postgres:5432/tulli?sslmode=disable"
       # Snappy so manual/triage/override actions land quickly (default 30s).
       TULLI_RECONCILE_INTERVAL: "${TULLI_RECONCILE_INTERVAL:-10s}"

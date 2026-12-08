@@ -53,3 +53,43 @@ func TestAllowsHost(t *testing.T) {
 		t.Error("an empty list must allow any host")
 	}
 }
+
+func TestParsePublicGitURL(t *testing.T) {
+	ok := map[string]string{
+		"":                               "",
+		"https://git.tulli.example":      "https://git.tulli.example",
+		"https://git.tulli.example/":     "https://git.tulli.example",
+		"http://localhost:8080":          "http://localhost:8080",
+		" https://proxy.example/tulli/ ": "https://proxy.example/tulli",
+	}
+	for in, want := range ok {
+		got, err := ParsePublicGitURL(in)
+		if err != nil || got != want {
+			t.Errorf("ParsePublicGitURL(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"git.tulli.example", "ssh://git@x", "https://", "https://u:p@x", "https://x/?a=b", "https://x/#f"} {
+		if _, err := ParsePublicGitURL(in); err == nil {
+			t.Errorf("ParsePublicGitURL(%q) accepted", in)
+		}
+	}
+}
+
+func TestParsePublicSSH(t *testing.T) {
+	ok := map[string]string{
+		"":                            "",
+		"ssh://git@git.tulli.example": "ssh://git@git.tulli.example",
+		"ssh://git@localhost:2222/":   "ssh://git@localhost:2222",
+	}
+	for in, want := range ok {
+		got, err := ParsePublicSSH(in)
+		if err != nil || got != want {
+			t.Errorf("ParsePublicSSH(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"git@host:2222", "ssh://host:2222", "ssh://git@host/path", "https://git@host", "ssh://git:pw@host"} {
+		if _, err := ParsePublicSSH(in); err == nil {
+			t.Errorf("ParsePublicSSH(%q) accepted", in)
+		}
+	}
+}
