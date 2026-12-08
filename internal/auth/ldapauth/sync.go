@@ -9,6 +9,7 @@ import (
 	"github.com/go-ldap/ldap/v3"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/logging"
 )
 
 // The periodic directory sync (offboarding). Sign-in alone only learns about a
@@ -125,7 +126,7 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 					return res, err
 				}
 				res.Disabled++
-				p.log.Info("audit", "event.kind", "audit", "event.action", "user-disable", "event.outcome", "success",
+				logging.Audit(ctx, p.log, "user-disable", logging.Success,
 					"user.name", syncActor, "target.user.id", a.UserID, "target.user.email", a.Email, "reason", pl.why)
 			}
 			continue
@@ -135,7 +136,7 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 				return res, err
 			}
 			res.Enabled++
-			p.log.Info("audit", "event.kind", "audit", "event.action", "user-enable", "event.outcome", "success",
+			logging.Audit(ctx, p.log, "user-enable", logging.Success,
 				"user.name", syncActor, "target.user.id", a.UserID, "target.user.email", pl.du.Email)
 		}
 		if a.Name != pl.du.Name || a.Email != pl.du.Email || a.Role != pl.du.Role {
@@ -145,7 +146,7 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 			}
 			res.Updated++
 			if a.Role != pl.du.Role {
-				p.log.Info("audit", "event.kind", "audit", "event.action", "user-role-sync", "event.outcome", "success",
+				logging.Audit(ctx, p.log, "user-role-sync", logging.Success,
 					"user.name", syncActor, "target.user.id", a.UserID, "from", string(a.Role), "to", string(pl.du.Role))
 			}
 		}

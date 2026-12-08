@@ -629,6 +629,22 @@ text/plain UTF-8 quoted-printable with a Q-encoded subject, `Message-ID`,
   the shown one and works, a failing relay still shows the link, admin-only
   test mail.
 - Still open in #5: the webhook sink, payload files, digest cadence.
+
+**Logging (spec §5.1).** `internal/logging`: `New(w, Config)` builds a text or
+ECS-JSON slog handler (ReplaceAttr renames time/level/msg/err to
+`@timestamp`/`log.level`/`message`/`error.message`; base attrs `ecs.version`,
+`service.name`). `Audit(ctx, log, action, outcome, attrs...)` is the only way
+audit records are written: `event.dataset=tulli.audit`, `event.kind=event`,
+`event.category` from the action prefix, `source.ip` from the context (the web
+handler stores the client address there for every request). An optional
+`teeAudit` handler copies audit records to `TULLI_AUDIT_LOG_FILE`.
+- Audit now also covers reviewer/admin actions in the shared apply functions
+  (block/unblock, waive, delete, refresh, cooldown, update decisions) and
+  triage decisions, which before were plain log lines or nothing.
+- Tests: ECS shape and renames, level filter, audit shape/category/IP, the
+  audit file gets only audit records (also via `With`), config defaults; web:
+  a failed sign-in through a trusted proxy and an API block produce the
+  expected records, and the typed password never reaches the log.
 ---
 
 ## 6. Testing

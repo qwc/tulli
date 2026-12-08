@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 
+	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/mail"
 	"net"
 	"net/http"
@@ -37,14 +38,10 @@ func (s *Server) clientIP(r *http.Request) string {
 	return host
 }
 
-// audit logs one security-relevant event with a fixed shape (§5.1: the
-// logging PR only changes the output format, not these attributes).
+// audit logs one security-relevant event (internal/logging: ECS shape,
+// event.dataset=tulli.audit, source.ip from the request context).
 func (s *Server) audit(r *http.Request, action, outcome, user string, userID int64, kv ...any) {
-	attrs := append([]any{
-		"event.kind", "audit", "event.action", action, "event.outcome", outcome,
-		"user.name", user, "user.id", userID, "source.ip", s.clientIP(r),
-	}, kv...)
-	s.log.Info("audit", attrs...)
+	logging.Audit(r.Context(), s.log, action, outcome, append([]any{"user.name", user, "user.id", userID}, kv...)...)
 }
 
 // --- account page ---

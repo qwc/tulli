@@ -74,6 +74,9 @@ services:
       TULLI_PUBLIC_GIT_URL: "${TULLI_PUBLIC_GIT_URL:-http://localhost:8080}"
       TULLI_PUBLIC_SSH: "${TULLI_PUBLIC_SSH:-ssh://git@localhost:2222}"
       TULLI_PUBLIC_WEB_URL: "${TULLI_PUBLIC_WEB_URL:-http://localhost:8081}"
+      # json = ECS lines for a log pipeline (default in production mode).
+      TULLI_LOG_FORMAT: "${TULLI_LOG_FORMAT:-text}"
+      TULLI_LOG_LEVEL: "${TULLI_LOG_LEVEL:-info}"
       # Mail (set-password links, quarantine notices); off while unset.
       TULLI_SMTP_URL: "${TULLI_SMTP_URL:-}"
       TULLI_SMTP_PASSWORD: "${TULLI_SMTP_PASSWORD:-}"

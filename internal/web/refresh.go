@@ -9,6 +9,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/logging"
 )
 
 // Staged refresh surface (spec §8.9; #22): "update now", the staged-update queue
@@ -151,7 +152,7 @@ func (s *Server) applyRefresh(ctx context.Context, repoID int64, actor string) *
 	if !ok {
 		return &intentError{http.StatusNotFound, "no such repo"}
 	}
-	s.log.Info("refresh requested", "repo_id", repoID, "actor", actor)
+	logging.Audit(ctx, s.log, "repo-refresh", logging.Success, "user.name", actor, "tulli.repo.id", repoID)
 	return nil
 }
 
@@ -204,8 +205,8 @@ func (s *Server) applyUpdateDecision(ctx context.Context, repoID, updateID int64
 	}
 	// decided_by is a user id; the bootstrap admin has none, so the audit line
 	// is the record of who acted.
-	s.log.Info("staged update decision", "repo_id", repoID, "update_id", updateID, "ref", u.Ref,
-		"action", action, "actor", me.Login, "reason", reason)
+	logging.Audit(ctx, s.log, "update-"+action, logging.Success, "user.name", me.Login, "user.id", me.UserID,
+		"tulli.repo.id", repoID, "tulli.update.id", updateID, "tulli.ref", u.Ref, "event.reason", reason)
 	return nil
 }
 
@@ -226,7 +227,7 @@ func (s *Server) applyCooldown(ctx context.Context, repoID int64, value, actor s
 	if !ok {
 		return &intentError{http.StatusNotFound, "no such repo"}
 	}
-	s.log.Info("cooldown set", "repo_id", repoID, "cooldown", value, "actor", actor)
+	logging.Audit(ctx, s.log, "repo-cooldown", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.cooldown", value)
 	return nil
 }
 

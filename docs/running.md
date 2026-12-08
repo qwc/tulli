@@ -144,6 +144,33 @@ users never sign in to the web UI.
 Upgrading from a version with token sign-in: existing people have no email
 yet. Give them one under **Users**, then send a set-password link.
 
+### Logs and audit (ELK)
+
+tulli logs to stderr. `TULLI_LOG_FORMAT=json` (the default with
+`TULLI_ENV=production`) writes one JSON object per line in the
+[Elastic Common Schema](https://www.elastic.co/guide/en/ecs/current/index.html):
+`@timestamp`, `log.level`, `message`, `error.message`, `ecs.version`,
+`service.name`, plus the event's own fields. Ship it with Filebeat, Fluent
+Bit or Vector from the container's output; tulli does not talk to
+Elasticsearch itself. `TULLI_LOG_LEVEL` is `debug`, `info` (default), `warn`
+or `error`.
+
+**Audit events** are log lines with `event.dataset: tulli.audit`, so one
+filter finds them all:
+
+| `event.category` | `event.action` |
+|---|---|
+| `authentication` | `login` (success/failure, with the provider), `signout-all` |
+| `iam` | `user-create`, `user-update`, `user-disable`, `user-enable`, `user-role-sync` (LDAP), `password-link-issued`, `password-set`, `password-change`, `token-create`, `token-revoke` |
+| `configuration` | `repo-block`, `repo-unblock`, `finding-waive`, `repo-delete`, `repo-refresh`, `repo-cooldown`, `update-approve` / `-reject` / `-promote-now`, `triage-accept` / `-dismiss` / `-quarantine` |
+
+Each carries `event.outcome`, `user.name` / `user.id` (who acted),
+`source.ip` (with `TULLI_WEB_TRUST_PROXY`, the address nginx forwarded) and
+what was acted on (`target.user.*`, `tulli.repo.id`, `tulli.ref`,
+`event.reason`, ...). Passwords and token secrets never appear.
+`TULLI_AUDIT_LOG_FILE=/data/audit.log` additionally appends only the audit
+events, as JSON, to that file (mode 0600), e.g. for longer retention.
+
 ### Mail
 
 With `TULLI_SMTP_URL` and `TULLI_MAIL_FROM` set, tulli sends mail:

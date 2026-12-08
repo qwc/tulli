@@ -30,6 +30,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/httpsrv"
+	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/notify"
@@ -124,7 +125,14 @@ func main() {
 		"on SIGTERM, how long in-flight fetches may finish before tulli exits")
 	flag.Parse()
 
-	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	// TULLI_LOG_FORMAT / TULLI_LOG_LEVEL / TULLI_AUDIT_LOG_FILE (internal/logging).
+	// The audit file is opened for appending and written unbuffered, so it
+	// needs no explicit close on exit.
+	log, _, err := logging.New(os.Stderr, logging.FromEnv(os.Getenv))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "tulli:", err)
+		os.Exit(1)
+	}
 	os.Exit(run(log, runConfig{
 		addr: *addr, sshAddr: *sshAddr, webAddr: *webAddr, data: *data, upstreamBase: *upstreamBase,
 		upstreamHosts: *upstreamHosts,

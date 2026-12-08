@@ -30,6 +30,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
@@ -196,7 +197,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
-	return mux
+	// Every request carries its client address for the audit log.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mux.ServeHTTP(w, r.WithContext(logging.WithSourceIP(r.Context(), s.clientIP(r))))
+	})
 }
 
 // --- auth & rbac ---
@@ -548,6 +552,11 @@ func (s *Server) applyBlock(ctx context.Context, repoID int64, ref string, activ
 	if err := s.store.InsertManualBlock(ctx, repoID, ref, active, reason, actor); err != nil {
 		return &intentError{http.StatusInternalServerError, "write manual block failed"}
 	}
+	action := "repo-block"
+	if !active {
+		action = "repo-unblock"
+	}
+	logging.Audit(ctx, s.log, action, logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.ref", ref, "event.reason", reason)
 	return nil
 }
 
@@ -559,6 +568,8 @@ func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerpri
 	if err := s.store.InsertOverride(ctx, repoID, ref, fingerprint, reason, actor); err != nil {
 		return &intentError{http.StatusInternalServerError, "write override failed"}
 	}
+	logging.Audit(ctx, s.log, "finding-waive", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.ref", ref,
+		"tulli.finding.fingerprint", fingerprint, "event.reason", reason)
 	return nil
 }
 
@@ -578,7 +589,7 @@ func (s *Server) applyDelete(ctx context.Context, repoID int64, actor string) *i
 	}
 	// access_events.repo_id is ON DELETE SET NULL, so the row cannot anchor this
 	// after the reconciler finalizes the delete; record the removal explicitly.
-	s.log.Info("repo removal requested", "repo_id", repoID, "upstream", rp.UpstreamURL, "actor", actor)
+	logging.Audit(ctx, s.log, "repo-delete", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "url.original", rp.UpstreamURL)
 	return nil
 }
 

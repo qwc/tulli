@@ -440,6 +440,7 @@ func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, me auth.Id
 		http.Error(w, "record decision failed", http.StatusInternalServerError)
 		return
 	}
+	s.audit(r, "triage-"+strings.ToLower(decision), "success", me.Login, me.UserID, "tulli.triage.id", id, "event.reason", note)
 
 	// Escalate to a real block via the existing verdict-provenance path.
 	if status == "QUARANTINED" {
