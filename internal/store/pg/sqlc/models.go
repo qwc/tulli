@@ -22,6 +22,16 @@ type AccessEvent struct {
 	Bytes      *int64
 }
 
+type AccountLink struct {
+	ID        int64
+	UserID    int64
+	TokenHash string
+	ExpiresAt pgtype.Timestamptz
+	UsedAt    pgtype.Timestamptz
+	CreatedBy *int64
+	CreatedAt pgtype.Timestamptz
+}
+
 type Component struct {
 	ID     int64
 	RepoID int64
@@ -160,11 +170,15 @@ type Triage struct {
 }
 
 type User struct {
-	ID        int64
-	Name      string
-	CreatedAt pgtype.Timestamptz
-	Role      string
-	Kind      string
+	ID           int64
+	Name         string
+	CreatedAt    pgtype.Timestamptz
+	Role         string
+	Kind         string
+	Email        *string
+	PasswordHash *string
+	SessionEpoch int64
+	AuthSource   string
 }
 
 type Verdict struct {

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/auth"
@@ -59,10 +61,17 @@ func req(t *testing.T, ts *httptest.Server, method, path, token string, body any
 }
 
 // mkUser exercises the admin identity endpoints to create a user and mint a token
-// for it — the bootstrap chain — and returns the user id and its raw token.
+// for it — the bootstrap chain — and returns the user id and its raw token. A
+// person (kind human) also gets a password through the real set-password link
+// flow, so browserLogin can sign in as them by email + password.
 func mkUser(t *testing.T, ts *httptest.Server, name, role, kind string) (int64, string) {
 	t.Helper()
-	code, body := req(t, ts, "POST", "/api/users", adminTok, map[string]any{"name": name, "role": role, "kind": kind})
+	body0 := map[string]any{"name": name, "role": role, "kind": kind}
+	email := name + "@test.example"
+	if kind == "human" {
+		body0["email"] = email
+	}
+	code, body := req(t, ts, "POST", "/api/users", adminTok, body0)
 	if code != http.StatusCreated {
 		t.Fatalf("create user %s: %d %s", name, code, body)
 	}
@@ -82,7 +91,42 @@ func mkUser(t *testing.T, ts *httptest.Server, name, role, kind string) (int64, 
 	if tk.Token == "" {
 		t.Fatal("empty token returned")
 	}
+	if kind == "human" {
+		pw := "pw for " + name + " 123456"
+		setPasswordViaLink(t, ts, u.ID, pw)
+		testCreds.Store(tk.Token, [2]string{email, pw})
+	}
 	return u.ID, tk.Token
+}
+
+// testCreds maps a test user's token to their email + password, so
+// browserLogin(token) can sign in through the password form.
+var testCreds sync.Map
+
+// setPasswordViaLink issues a set-password link (admin API) and uses it.
+func setPasswordViaLink(t *testing.T, ts *httptest.Server, uid int64, pw string) {
+	t.Helper()
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/password-link", uid), adminTok, nil)
+	if code != http.StatusCreated {
+		t.Fatalf("password link: %d %s", code, body)
+	}
+	var l struct {
+		Link string `json:"link"`
+	}
+	mustJSON(t, body, &l)
+	u, err := url.Parse(l.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := c.PostForm(ts.URL+"/set-password", url.Values{"t": {u.Query().Get("t")}, "new": {pw}, "confirm": {pw}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("set password: %d", resp.StatusCode)
+	}
 }
 
 func mustJSON(t *testing.T, raw []byte, v any) {

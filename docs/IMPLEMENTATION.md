@@ -513,6 +513,31 @@ GET only, nothing stored. The fragment is built in `internal/web/gitconfig.go`:
   histories. Existing `repo.git` rows and mirrors are left orphaned (remove
   them via #24).
 
+
+**Accounts (spec §5.1, first PR).** People sign in with email + password;
+personal tokens no longer open web sessions (bootstrap admin token still does).
+- `auth`: `Account`, `AccountStore`, argon2id PHC hashes (RFC 9106 64 MiB
+  profile), `Chain` of `PasswordProvider`s with `NotMine`/`Denied`/`Granted`.
+  `Local` claims only local accounts that have a password, and runs the KDF
+  either way so unknown emails cost the same. LDAP joins the chain after it.
+- Migration 00007: `users.email` (unique on `lower(email)`), `password_hash`,
+  `session_epoch`, `auth_source`; `name` unique only among robots;
+  `account_links`. The store contract (`storetest.Accounts`) runs on Mem and
+  real PG.
+- Session cookie `uid:epoch:exp:nonce`; the epoch is compared with the user's
+  on every request. A password change or "sign out everywhere" bumps it; the
+  browser that changed the password gets a fresh cookie.
+- Set-password links: 24h, hashed, one per user (a new one deletes the old),
+  consumed before the password is stored. `no-referrer` + `no-store` on the
+  page. The URL uses `TULLI_PUBLIC_WEB_URL` or the request's host.
+- Login rate limit in memory: 5 failures/account and 20/IP per 15 min. A
+  success clears the account's count, not the IP's. `TULLI_WEB_TRUST_PROXY`
+  takes the IP from the last `X-Forwarded-For` entry.
+- Audit events are `slog` lines `msg=audit` with ECS-style keys
+  (`event.action`, `event.outcome`, `user.*`, `source.ip`, `target.user.*`).
+- Tests: every UI test now signs in through the real link + password flow;
+  dedicated tests for token login refusal, generic failures, rate limit,
+  robots, link reuse/replacement/expiry, epoch invalidation (mutation-checked).
 ---
 
 ## 6. Testing

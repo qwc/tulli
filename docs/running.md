@@ -64,6 +64,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_UPSTREAM_HOSTS` | `-upstream-hosts` | *(any)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. Empty or `*` allows any host |
 | `TULLI_PUBLIC_GIT_URL` | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |
 | `TULLI_PUBLIC_SSH` | — | *(unset)* | the git-over-SSH address for `/setup` (`ssh://git@git.tulli.example:2222`) |
+| `TULLI_PUBLIC_WEB_URL` | — | *(request host)* | the web UI's public URL (`https://tulli.example`), used in set-password links |
 | `TULLI_RECONCILE_INTERVAL` | `-reconcile-interval` | `30s` | period of the reconcile safety sweep (DB verdicts → on-disk enforcement) |
 | `TULLI_REFRESH_INTERVAL` | `-refresh-interval` | `24h` | how often each mirror is fetched from upstream into hidden staging refs (plus up to 10% per-repo jitter); `0` disables refresh |
 | `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
@@ -77,6 +78,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_BOOTSTRAP_ADMIN_TOKEN` | — | *(none)* | token for the very first admin login |
 | `TULLI_SESSION_SECRET` | — | *(random, ephemeral)* | signs session cookies — set it in any real deployment |
 | `TULLI_WEB_SECURE_COOKIES` | — | `false` | set `true` when the web port is behind TLS |
+| `TULLI_WEB_TRUST_PROXY` | — | `false` | `true` behind a reverse proxy: the login rate limit and audit log use the client address the proxy appends to `X-Forwarded-For`. Only when every request comes through that proxy |
 
 `tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`. Scripts should
 call the API with a bearer token like it does. A write authenticated only by
@@ -99,6 +101,29 @@ lists every problem at once, unless:
   `*` allows any host on purpose;
 - `TULLI_BOOTSTRAP_ADMIN_TOKEN`, if set, has at least 24 characters and is not
   `demo-admin`. Unset it once real admin users exist.
+
+### Users and sign-in
+
+People sign in to the web UI with their **email and password**; tokens and SSH
+keys are for git and the API only (a personal token no longer opens a web
+session). See [spec §5.1](prototype-spec-v2.md).
+
+1. Sign in once with the bootstrap admin token (the "Bootstrap admin" section
+   of the login page).
+2. Under **Users**, create a person (email, role). tulli shows a one-time
+   **set-password link**, valid 24 hours; send it to them. The same button
+   issues a new link if they forget their password. With `tullictl`:
+   `user-create admin human alice@example.org Alice`, then `password-link <id>`.
+3. Once a real admin exists, unset `TULLI_BOOTSTRAP_ADMIN_TOKEN`.
+
+Passwords need at least 12 characters and are stored as argon2id hashes. After
+5 failed sign-ins for an account within 15 minutes, that account is refused
+until the window passes (20 per source address). Changing the password, or
+"Sign out everywhere" on the Account page, ends every other session. Robot
+users never sign in to the web UI.
+
+Upgrading from a version with token sign-in: existing people have no email
+yet. Give them one under **Users**, then send a set-password link.
 
 Operational contract:
 

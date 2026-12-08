@@ -44,20 +44,60 @@ INSERT INTO ssh_keys (user_id, fingerprint, pubkey) VALUES ($1, $2, $3);
 INSERT INTO tokens (user_id, token_hash) VALUES ($1, $2);
 
 -- name: UserByFingerprint :one
-SELECT u.id, u.name, u.role, u.kind
+SELECT u.id, u.name, u.email, u.role, u.kind
 FROM ssh_keys k JOIN users u ON u.id = k.user_id
 WHERE k.fingerprint = $1;
 
 -- name: UserByTokenHash :one
-SELECT u.id, u.name, u.role, u.kind
+SELECT u.id, u.name, u.email, u.role, u.kind
 FROM tokens t JOIN users u ON u.id = t.user_id
 WHERE t.token_hash = $1;
 
 -- name: UserByID :one
-SELECT id, name, role, kind FROM users WHERE id = $1;
+SELECT id, name, email, role, kind FROM users WHERE id = $1;
 
 -- name: ListUsers :many
-SELECT id, name, role, kind FROM users ORDER BY id;
+SELECT id, name, email, role, kind FROM users ORDER BY id;
+
+-- Accounts (§5.1).
+
+-- name: InsertAccount :one
+INSERT INTO users (name, email, role, kind, auth_source)
+VALUES ($1, sqlc.narg('email'), $2, $3, $4) RETURNING id;
+
+-- name: AccountByEmail :one
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+FROM users WHERE lower(email) = lower($1);
+
+-- name: AccountByID :one
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+FROM users WHERE id = $1;
+
+-- name: SetPasswordHash :exec
+-- A new password signs the user out everywhere else.
+UPDATE users SET password_hash = $2, session_epoch = session_epoch + 1 WHERE id = $1;
+
+-- name: BumpSessionEpoch :exec
+UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1;
+
+-- name: UpdateUserProfile :exec
+UPDATE users SET name = $2, email = sqlc.narg('email'), role = $3 WHERE id = $1;
+
+-- name: DeleteUnusedAccountLinks :exec
+DELETE FROM account_links WHERE user_id = $1 AND used_at IS NULL;
+
+-- name: InsertAccountLink :exec
+INSERT INTO account_links (user_id, token_hash, expires_at, created_by)
+VALUES ($1, $2, $3, sqlc.narg('created_by'));
+
+-- name: AccountLinkUser :one
+SELECT user_id FROM account_links
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2;
+
+-- name: ConsumeAccountLink :one
+UPDATE account_links SET used_at = $2
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
+RETURNING user_id;
 
 -- name: InsertScan :one
 INSERT INTO scans (repo_id, scanner, scope_kind, scope_expr, status, finished_at)
@@ -160,7 +200,7 @@ WHERE id = $1;
 -- name: RecipientsForRepo :many
 -- Who to notify: the distinct authenticated users who pulled this repo (spec §6d,
 -- repo-precise — ref-level pull attribution needs upload-pack want-parsing).
-SELECT DISTINCT a.user_id, u.name
+SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
 WHERE a.repo_id = $1 AND a.user_id IS NOT NULL;
 

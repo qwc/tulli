@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,9 +32,10 @@ type Mem struct {
 	overrides map[int64][]memOverride    // repo_id -> overrides
 	blocks    map[int64][]memManualBlock // repo_id -> manual blocks, newest last
 
-	users    map[int64]auth.Identity // user_id -> identity (role/kind/login)
-	sshKeys  map[string]int64        // fingerprint -> user_id
-	tokens   map[string]int64        // token_hash -> user_id
+	users    map[int64]auth.Account // user_id -> account (identity, email, password)
+	links    map[string]memLink     // account link token_hash -> link
+	sshKeys  map[string]int64       // fingerprint -> user_id
+	tokens   map[string]int64       // token_hash -> user_id
 	nextUser int64
 
 	// Deep lane (SBOM / CVE) — spec §8.5, triage/notify §6d.
@@ -121,7 +123,8 @@ func NewMem() *Mem {
 		findings:      make(map[int64][]memFinding),
 		overrides:     make(map[int64][]memOverride),
 		blocks:        make(map[int64][]memManualBlock),
-		users:         make(map[int64]auth.Identity),
+		users:         make(map[int64]auth.Account),
+		links:         make(map[string]memLink),
 		sshKeys:       make(map[string]int64),
 		tokens:        make(map[string]int64),
 		vulns:         make(map[string]int64),
@@ -446,11 +449,32 @@ func (m *Mem) ManualBlockRefs(_ context.Context, repoID int64) ([]string, error)
 // --- Stage 6a: identity & access (auth.Store) ---
 
 // InsertUser creates a user and returns its id (seed/web writer).
-func (m *Mem) InsertUser(_ context.Context, name string, role auth.Role, kind auth.Kind) (int64, error) {
+func (m *Mem) InsertUser(ctx context.Context, name string, role auth.Role, kind auth.Kind) (int64, error) {
+	return m.CreateUser(ctx, auth.NewUser{Name: name, Role: role, Kind: kind})
+}
+
+// CreateUser creates a user, enforcing the same uniqueness as the schema:
+// email case-insensitively, name among robots.
+func (m *Mem) CreateUser(_ context.Context, u auth.NewUser) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, a := range m.users {
+		if u.Email != "" && strings.EqualFold(a.Email, u.Email) {
+			return 0, fmt.Errorf("email %q already in use", u.Email)
+		}
+		if u.Kind == auth.KindRobot && a.Kind == auth.KindRobot && a.Login == u.Name {
+			return 0, fmt.Errorf("robot name %q already in use", u.Name)
+		}
+	}
+	src := u.Source
+	if src == "" {
+		src = auth.SourceLocal
+	}
 	m.nextUser++
-	m.users[m.nextUser] = auth.Identity{UserID: m.nextUser, Login: name, Role: role, Kind: kind}
+	m.users[m.nextUser] = auth.Account{
+		Identity: auth.Identity{UserID: m.nextUser, Login: auth.DisplayName(u.Name, u.Email), Email: u.Email, Role: u.Role, Kind: u.Kind},
+		Name:     u.Name, Email: u.Email, Source: src,
+	}
 	return m.nextUser, nil
 }
 
@@ -477,8 +501,8 @@ func (m *Mem) UserByFingerprint(_ context.Context, fingerprint string) (auth.Ide
 	if !ok {
 		return auth.Identity{}, false, nil
 	}
-	id, ok := m.users[uid]
-	return id, ok, nil
+	a, ok := m.users[uid]
+	return a.Identity, ok, nil
 }
 
 func (m *Mem) UserByTokenHash(_ context.Context, tokenHash string) (auth.Identity, bool, error) {
@@ -488,16 +512,16 @@ func (m *Mem) UserByTokenHash(_ context.Context, tokenHash string) (auth.Identit
 	if !ok {
 		return auth.Identity{}, false, nil
 	}
-	id, ok := m.users[uid]
-	return id, ok, nil
+	a, ok := m.users[uid]
+	return a.Identity, ok, nil
 }
 
 // UserByID resolves a user id to its current identity (session re-resolve).
 func (m *Mem) UserByID(_ context.Context, userID int64) (auth.Identity, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	id, ok := m.users[userID]
-	return id, ok, nil
+	a, ok := m.users[userID]
+	return a.Identity, ok, nil
 }
 
 // ListUsers returns all users, id-ordered (admin views).
@@ -505,8 +529,8 @@ func (m *Mem) ListUsers(_ context.Context) ([]auth.Identity, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := make([]auth.Identity, 0, len(m.users))
-	for _, id := range m.users {
-		out = append(out, id)
+	for _, a := range m.users {
+		out = append(out, a.Identity)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
 	return out, nil

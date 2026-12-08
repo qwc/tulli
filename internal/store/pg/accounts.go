@@ -1,0 +1,111 @@
+package pg
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/store/pg/sqlc"
+)
+
+// Accounts (spec §5.1).
+
+var _ auth.AccountStore = (*Store)(nil)
+
+func (s *Store) CreateUser(ctx context.Context, u auth.NewUser) (int64, error) {
+	src := u.Source
+	if src == "" {
+		src = auth.SourceLocal
+	}
+	return s.q.InsertAccount(ctx, sqlc.InsertAccountParams{
+		Name: u.Name, Email: ptr(u.Email), Role: string(u.Role), Kind: string(u.Kind), AuthSource: string(src),
+	})
+}
+
+func account(id int64, name string, email *string, role, kind string, pwHash *string, epoch int64, src string) auth.Account {
+	return auth.Account{
+		Identity: auth.Identity{
+			UserID: id, Login: auth.DisplayName(name, str(email)), Email: str(email),
+			Role: auth.Role(role), Kind: auth.Kind(kind),
+		},
+		Name: name, Email: str(email), PasswordHash: str(pwHash), SessionEpoch: epoch, Source: auth.Source(src),
+	}
+}
+
+func (s *Store) AccountByEmail(ctx context.Context, email string) (auth.Account, bool, error) {
+	if email == "" {
+		return auth.Account{}, false, nil
+	}
+	r, err := s.q.AccountByEmail(ctx, email)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.Account{}, false, nil
+	}
+	if err != nil {
+		return auth.Account{}, false, err
+	}
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource), true, nil
+}
+
+func (s *Store) AccountByID(ctx context.Context, userID int64) (auth.Account, bool, error) {
+	r, err := s.q.AccountByID(ctx, userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return auth.Account{}, false, nil
+	}
+	if err != nil {
+		return auth.Account{}, false, err
+	}
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource), true, nil
+}
+
+func (s *Store) SetPasswordHash(ctx context.Context, userID int64, hash string) error {
+	return s.q.SetPasswordHash(ctx, sqlc.SetPasswordHashParams{ID: userID, PasswordHash: ptr(hash)})
+}
+
+func (s *Store) BumpSessionEpoch(ctx context.Context, userID int64) error {
+	return s.q.BumpSessionEpoch(ctx, userID)
+}
+
+func (s *Store) UpdateUserProfile(ctx context.Context, userID int64, name, email string, role auth.Role) error {
+	return s.q.UpdateUserProfile(ctx, sqlc.UpdateUserProfileParams{ID: userID, Name: name, Email: ptr(email), Role: string(role)})
+}
+
+func (s *Store) InsertAccountLink(ctx context.Context, userID int64, tokenHash string, expires time.Time, createdBy int64) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after Commit
+	q := s.q.WithTx(tx)
+	if err := q.DeleteUnusedAccountLinks(ctx, userID); err != nil {
+		return err
+	}
+	var by *int64
+	if createdBy > 0 {
+		by = &createdBy
+	}
+	if err := q.InsertAccountLink(ctx, sqlc.InsertAccountLinkParams{
+		UserID: userID, TokenHash: tokenHash, ExpiresAt: pgTime(expires), CreatedBy: by,
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Store) AccountLinkUser(ctx context.Context, tokenHash string, now time.Time) (int64, bool, error) {
+	uid, err := s.q.AccountLinkUser(ctx, sqlc.AccountLinkUserParams{TokenHash: tokenHash, ExpiresAt: pgTime(now)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return uid, err == nil, err
+}
+
+func (s *Store) ConsumeAccountLink(ctx context.Context, tokenHash string, now time.Time) (int64, bool, error) {
+	uid, err := s.q.ConsumeAccountLink(ctx, sqlc.ConsumeAccountLinkParams{TokenHash: tokenHash, UsedAt: pgTime(now)})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false, nil
+	}
+	return uid, err == nil, err
+}

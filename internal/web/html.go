@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"crypto/subtle"
 	"embed"
 	"html/template"
 	"net/http"
@@ -52,7 +53,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "users", "triage", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "users", "triage", "forbidden"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, "templates/base.html", "templates/"+p+".html"))
@@ -93,8 +94,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 
 // --- session cookie helpers ---
 
-func (s *Server) setSession(w http.ResponseWriter, uid int64) {
-	value, expiry := s.sessions.issue(uid)
+func (s *Server) setSession(w http.ResponseWriter, uid, epoch int64) {
+	value, expiry := s.sessions.issue(uid, epoch)
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    value,
@@ -145,14 +146,22 @@ func (s *Server) guardHTML(min auth.Role, h handlerFunc) http.HandlerFunc {
 
 // --- login / logout ---
 
-type loginView struct{ Error string }
+type loginView struct {
+	Error     string
+	Login     string // echoed back after a failure
+	Bootstrap bool   // show the bootstrap admin token field
+}
+
+func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int, login, msg string) {
+	s.render(w, r, status, "login", auth.Anonymous, "Sign in", loginView{Error: msg, Login: login, Bootstrap: s.adminToken != ""})
+}
 
 func (s *Server) getLogin(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticate(r); ok {
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, "login", auth.Anonymous, "Sign in", loginView{})
+	s.renderLogin(w, r, http.StatusOK, "", "")
 }
 
 func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
@@ -162,31 +171,51 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site login refused", http.StatusForbidden)
 		return
 	}
-	tok := strings.TrimSpace(r.FormValue("token"))
-	uid, ok := s.loginUID(r, tok)
-	if !ok {
-		s.render(w, r, http.StatusUnauthorized, "login", auth.Anonymous, "Sign in",
-			loginView{Error: "Invalid or unknown token."})
+	ip := s.clientIP(r)
+
+	// The bootstrap admin token (from the environment) signs in on its own
+	// field. Per-user tokens are for git and the API only (§5.1).
+	if tok := strings.TrimSpace(r.FormValue("token")); tok != "" {
+		if s.adminToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) == 1 {
+			s.audit(r, "login", "success", "bootstrap-admin", 0, "method", "bootstrap-token")
+			s.setSession(w, bootstrapAdminUID, 0)
+			http.Redirect(w, r, "/", http.StatusSeeOther)
+			return
+		}
+		s.audit(r, "login", "failure", "bootstrap-admin", 0, "method", "bootstrap-token")
+		s.renderLogin(w, r, http.StatusUnauthorized, "", "That is not the bootstrap admin token. Personal tokens are for git and the API; sign in with your email and password.")
 		return
 	}
-	s.setSession(w, uid)
-	http.Redirect(w, r, "/", http.StatusSeeOther)
-}
 
-// loginUID resolves a login token to the uid to store in the session: the
-// bootstrap sentinel for the config admin token, or the user's id via the
-// provider. Mirrors identityFromToken's two branches.
-func (s *Server) loginUID(r *http.Request, tok string) (int64, bool) {
-	if tok == "" {
-		return 0, false
+	login := strings.TrimSpace(r.FormValue("login"))
+	pw := r.FormValue("password")
+	const generic = "Wrong email/username or password."
+	if login == "" || pw == "" {
+		s.renderLogin(w, r, http.StatusUnauthorized, login, generic)
+		return
 	}
-	if id, ok := s.identityFromToken(r.Context(), tok); ok {
-		if id.UserID == 0 { // synthetic bootstrap admin
-			return bootstrapAdminUID, true
-		}
-		return id.UserID, true
+	if !s.limiter.allowed(login, ip) {
+		s.audit(r, "login", "failure", login, 0, "reason", "rate-limited")
+		s.renderLogin(w, r, http.StatusTooManyRequests, login, "Too many failed attempts. Wait 15 minutes and try again.")
+		return
 	}
-	return 0, false
+	a, out, provider, err := s.passwords.CheckPassword(r.Context(), login, pw)
+	if err != nil {
+		s.log.Error("sign-in provider failed", "provider", provider, "err", err)
+		s.audit(r, "login", "failure", login, 0, "provider", provider, "reason", "provider-error")
+		s.renderLogin(w, r, http.StatusServiceUnavailable, login, "Signing in is not possible right now. Try again later or ask an admin.")
+		return
+	}
+	if out != auth.Granted {
+		s.limiter.fail(login, ip)
+		s.audit(r, "login", "failure", login, 0, "provider", provider)
+		s.renderLogin(w, r, http.StatusUnauthorized, login, generic)
+		return
+	}
+	s.limiter.succeed(login)
+	s.audit(r, "login", "success", a.Login, a.UserID, "provider", provider)
+	s.setSession(w, a.UserID, a.SessionEpoch)
+	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
 func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
@@ -328,15 +357,6 @@ func (s *Server) htmlDelete(w http.ResponseWriter, r *http.Request, me auth.Iden
 
 // --- account (self-service key upload) ---
 
-type accountView struct {
-	Error   string
-	Message string
-}
-
-func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	s.render(w, r, http.StatusOK, "account", me, "Account", accountView{})
-}
-
 func (s *Server) accountAddKey(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	if me.UserID == 0 {
 		s.render(w, r, http.StatusForbidden, "account", me, "Account",
@@ -431,48 +451,6 @@ func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, me auth.Id
 }
 
 // --- admin: users ---
-
-type usersView struct {
-	Users       []auth.Identity
-	Error       string
-	MintedToken string // shown once, right after minting
-	MintedFor   string
-}
-
-func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	s.renderUsers(w, r, me, usersView{})
-}
-
-func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Identity, v usersView) {
-	ctx := r.Context()
-	users, err := s.store.ListUsers(ctx)
-	if err != nil {
-		s.log.Error("list users failed", "err", err)
-		http.Error(w, "list users failed", http.StatusInternalServerError)
-		return
-	}
-	v.Users = users
-	status := http.StatusOK
-	if v.Error != "" {
-		status = http.StatusBadRequest
-	}
-	s.render(w, r, status, "users", me, "Users", v)
-}
-
-func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	name := strings.TrimSpace(r.FormValue("name"))
-	role := auth.Role(r.FormValue("role"))
-	kind := auth.Kind(r.FormValue("kind"))
-	if name == "" || roleRank(role) == 0 || !validKind(kind) {
-		s.renderUsers(w, r, me, usersView{Error: "A name, a valid role and a valid kind are required."})
-		return
-	}
-	if _, err := s.store.InsertUser(r.Context(), name, role, kind); err != nil {
-		s.renderUsers(w, r, me, usersView{Error: "Creating the user failed."})
-		return
-	}
-	http.Redirect(w, r, "/users", http.StatusSeeOther)
-}
 
 func (s *Server) usersMintToken(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	uid, ok := pathIDVal(r)

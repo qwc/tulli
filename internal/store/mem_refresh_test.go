@@ -14,3 +14,7 @@ func TestMem_RefreshSchedulingContract(t *testing.T) { storetest.RefreshScheduli
 var _ storetest.ScanCoverageStore = (*Mem)(nil)
 
 func TestMem_ScanCoverageContract(t *testing.T) { storetest.ScanCoverage(t, NewMem()) }
+
+var _ storetest.AccountStore = (*Mem)(nil)
+
+func TestMem_AccountsContract(t *testing.T) { storetest.Accounts(t, NewMem()) }

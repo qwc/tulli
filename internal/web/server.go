@@ -68,6 +68,8 @@ type Store interface {
 	SetTriageStatus(ctx context.Context, triageID int64, status, reviewer, note string) error
 	// Staged refresh (§8.9, #22), see refresh.go.
 	RefreshStore
+	// Accounts (§5.1), see accounts.go.
+	auth.AccountStore
 }
 
 type Server struct {
@@ -80,6 +82,9 @@ type Server struct {
 	log           *slog.Logger
 	cooldown      time.Duration     // global refresh cooldown, for display (0 = DefaultCooldown)
 	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
+	passwords     auth.Chain        // password sign-in providers, in order (local first)
+	limiter       *loginLimiter
+	trustProxy    bool // take the client IP from X-Forwarded-For (behind a reverse proxy)
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -95,7 +100,24 @@ func New(store Store, authr auth.Authenticator, adminToken string, sessionSecret
 		secureCookies: secureCookies,
 		tmpl:          parseTemplates(),
 		log:           log,
+		passwords:     auth.Chain{auth.Local{Store: store}},
+		limiter:       newLoginLimiter(),
 	}
+}
+
+// WithPasswordProviders replaces the sign-in chain (main adds LDAP after the
+// local provider). Returns the server for chaining.
+func (s *Server) WithPasswordProviders(c auth.Chain) *Server {
+	s.passwords = c
+	return s
+}
+
+// WithTrustProxy makes the login rate limit and the audit log use the client
+// address a reverse proxy appended to X-Forwarded-For. Only enable it when
+// every request comes through that proxy.
+func (s *Server) WithTrustProxy(on bool) *Server {
+	s.trustProxy = on
+	return s
 }
 
 func (s *Server) Handler() http.Handler {
@@ -117,6 +139,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.createToken))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
+	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 
 	// Browser UI (6b-ui) — session-cookie auth, server-rendered html/template.
 	mux.HandleFunc("GET /login", s.getLogin)
@@ -134,6 +157,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
 	mux.HandleFunc("GET /setup/tulli.gitconfig", s.guardHTML(auth.RoleViewer, s.setupDownload))
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
+	mux.HandleFunc("POST /account/password", s.guardHTML(auth.RoleViewer, s.accountChangePassword))
+	mux.HandleFunc("POST /account/signout-all", s.guardHTML(auth.RoleViewer, s.accountSignOutAll))
+	mux.HandleFunc("GET /set-password", s.getSetPassword)
+	mux.HandleFunc("POST /set-password", s.postSetPassword)
 	mux.HandleFunc("POST /account/keys", s.guardHTML(auth.RoleViewer, s.accountAddKey))
 	mux.HandleFunc("GET /triage", s.guardHTML(auth.RoleReviewer, s.triagePage))
 	mux.HandleFunc("POST /triage/{id}", s.guardHTML(auth.RoleReviewer, s.triageDecide))
@@ -141,6 +168,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users", s.guardHTML(auth.RoleAdmin, s.usersCreate))
 	mux.HandleFunc("POST /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.usersMintToken))
 	mux.HandleFunc("POST /users/{id}/keys", s.guardHTML(auth.RoleAdmin, s.usersAddKey))
+	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.usersUpdateProfile))
+	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	return mux
 }
 
@@ -201,7 +230,7 @@ func (s *Server) identityFromToken(ctx context.Context, tok string) (auth.Identi
 // bootstrap token is still configured; a real user's role/kind is re-read from
 // the store every request, so demotion/deletion revokes access immediately.
 func (s *Server) identityFromSession(ctx context.Context, value string) (auth.Identity, bool) {
-	uid, ok := s.sessions.verify(value)
+	uid, epoch, ok := s.sessions.verify(value)
 	if !ok {
 		return auth.Anonymous, false
 	}
@@ -211,12 +240,17 @@ func (s *Server) identityFromSession(ctx context.Context, value string) (auth.Id
 		}
 		return bootstrapAdminIdentity(), true
 	}
-	id, ok, err := s.store.UserByID(ctx, uid)
+	a, ok, err := s.store.AccountByID(ctx, uid)
 	if err != nil {
 		s.log.Error("web session user lookup failed", "err", err)
 		return auth.Anonymous, false
 	}
-	return id, ok
+	// A bumped epoch (password changed, "sign out everywhere") voids the
+	// cookie; robots never hold sessions.
+	if !ok || a.SessionEpoch != epoch || a.Kind != auth.KindHuman {
+		return auth.Anonymous, false
+	}
+	return a.Identity, true
 }
 
 // bootstrapAdminIdentity is the synthetic principal for the config bootstrap
@@ -512,25 +546,28 @@ func (s *Server) applyDelete(ctx context.Context, repoID int64, actor string) *i
 // --- identity handlers (admin) ---
 
 type createUserReq struct {
-	Name string    `json:"name"`
-	Role auth.Role `json:"role"`
-	Kind auth.Kind `json:"kind"`
+	Name  string    `json:"name"`  // display name; required for robots
+	Email string    `json:"email"` // required for people
+	Role  auth.Role `json:"role"`
+	Kind  auth.Kind `json:"kind"`
 }
 
-func (s *Server) createUser(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
+func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req createUserReq
 	if !decode(w, r, &req) {
 		return
 	}
-	if req.Name == "" || roleRank(req.Role) == 0 || !validKind(req.Kind) {
-		writeErr(w, http.StatusBadRequest, "name, a valid role (viewer|reviewer|admin) and kind (human|robot) are required")
+	u, msg := newUserFromForm(req.Name, req.Email, req.Role, req.Kind)
+	if msg != "" {
+		writeErr(w, http.StatusBadRequest, msg)
 		return
 	}
-	uid, err := s.store.InsertUser(r.Context(), req.Name, req.Role, req.Kind)
+	uid, err := s.store.CreateUser(r.Context(), u)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "create user failed")
+		writeErr(w, http.StatusConflict, "create user failed (email or robot name in use?)")
 		return
 	}
+	s.audit(r, "user-create", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
 	writeJSON(w, http.StatusCreated, map[string]any{"id": uid})
 }
 

@@ -2,9 +2,22 @@
 <h1>Sign in</h1>
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 <form method="post" action="/login">
-  <label for="token">Access token</label>
-  <input type="password" id="token" name="token" autofocus autocomplete="off">
-  <p class="muted">Paste the token issued to your account. (LDAP / OIDC sign-in will appear here later.)</p>
-  <button class="primary" type="submit">Sign in</button>
+  <label for="login">Email or username</label>
+  <input type="text" id="login" name="login" value="{{.Data.Login}}" autocomplete="username" autofocus required>
+  <label for="password">Password</label>
+  <input type="password" id="password" name="password" autocomplete="current-password" required>
+  <p><button class="primary" type="submit">Sign in</button></p>
+  <p class="muted">No password yet? Ask an admin for a set-password link.</p>
 </form>
+{{if .Data.Bootstrap}}
+<details>
+  <summary class="muted">Bootstrap admin</summary>
+  <form method="post" action="/login">
+    <label for="token">Bootstrap admin token (TULLI_BOOTSTRAP_ADMIN_TOKEN)</label>
+    <input type="password" id="token" name="token" autocomplete="off">
+    <p class="muted">For the first sign-in, to create real admins. Personal tokens are for git and the API.</p>
+    <button type="submit">Sign in as bootstrap admin</button>
+  </form>
+</details>
+{{end}}
 {{end}}

@@ -175,7 +175,12 @@ func run(log *slog.Logger, cfg runConfig) int {
 		log.Error("bad TULLI_PUBLIC_SSH", "err", err)
 		return 1
 	}
-	opSettings := settings.Static{Hosts: hosts, GitURL: publicGit, SSHURL: publicSSH}
+	publicWeb, err := settings.ParsePublicGitURL(os.Getenv("TULLI_PUBLIC_WEB_URL")) // same shape: http(s)://host[/prefix]
+	if err != nil {
+		log.Error("bad TULLI_PUBLIC_WEB_URL", "err", err)
+		return 1
+	}
+	opSettings := settings.Static{Hosts: hosts, GitURL: publicGit, SSHURL: publicSSH, WebURL: publicWeb}
 	if len(hosts) == 0 {
 		log.Warn("upstream hosts: ANY host is mirrored; set TULLI_UPSTREAM_HOSTS to restrict")
 	} else {
@@ -277,7 +282,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 		secureCookies := envOr("TULLI_WEB_SECURE_COOKIES", "") == "true"
 		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log).
 			WithCooldown(cfg.cooldown).
-			WithSettings(opSettings)
+			WithSettings(opSettings).
+			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true")
 		if publicGit == "" {
 			log.Warn("TULLI_PUBLIC_GIT_URL unset: the /setup page shows a placeholder git URL")
 		}

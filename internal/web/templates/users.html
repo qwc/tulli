@@ -4,27 +4,48 @@
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 {{if .Data.MintedToken}}
 <div class="banner ok">
-  New token{{if .Data.MintedFor}} for <strong>{{.Data.MintedFor}}</strong>{{end}} — shown once, copy it now:
+  New token{{if .Data.MintedFor}} for <strong>{{.Data.MintedFor}}</strong>{{end}}, for git and the API. Shown once, copy it now:
   <br><code>{{.Data.MintedToken}}</code>
+</div>
+{{end}}
+{{if .Data.Link}}
+<div class="banner ok">
+  Set-password link for <strong>{{.Data.LinkFor}}</strong>, valid until {{when .Data.LinkExpires}}. Shown once; send it to them:
+  <br><code>{{.Data.Link}}</code>
 </div>
 {{end}}
 
 <table>
-  <thead><tr><th>#</th><th>Login</th><th>Role</th><th>Kind</th><th>Token</th><th>Key</th></tr></thead>
+  <thead><tr><th>#</th><th>User</th><th>Role</th><th>Sign-in</th><th>Credentials</th></tr></thead>
   <tbody>
   {{range .Data.Users}}
     <tr>
       <td>{{.UserID}}</td>
-      <td>{{.Login}}</td>
+      <td>
+        <form method="post" action="/users/{{.UserID}}/profile"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="text" name="name" value="{{.Name}}" placeholder="display name" aria-label="display name">
+          {{if eq (printf "%s" .Kind) "human"}}<input type="text" name="email" value="{{.Email}}" placeholder="email" aria-label="email">{{end}}
+          <select name="role" aria-label="role">
+            <option value="viewer" {{if eq (printf "%s" .Role) "viewer"}}selected{{end}}>viewer</option>
+            <option value="reviewer" {{if eq (printf "%s" .Role) "reviewer"}}selected{{end}}>reviewer</option>
+            <option value="admin" {{if eq (printf "%s" .Role) "admin"}}selected{{end}}>admin</option>
+          </select>
+          <button type="submit">Save</button>
+        </form>
+      </td>
       <td><span class="badge role">{{.Role}}</span></td>
-      <td>{{.Kind}}</td>
+      <td>{{.State}}
+        {{if and (eq (printf "%s" .Kind) "human") (eq (printf "%s" .Source) "local") .Email}}
+        <form method="post" action="/users/{{.UserID}}/password-link"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit">Set-password link</button>
+        </form>
+        {{end}}
+      </td>
       <td>
         <form method="post" action="/users/{{.UserID}}/tokens"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="hidden" name="login" value="{{.Login}}">
           <button type="submit">Mint token</button>
         </form>
-      </td>
-      <td>
         <form method="post" action="/users/{{.UserID}}/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="text" name="public_key" placeholder="ssh-ed25519 AAAA..." required>
           <button type="submit">Add key</button>
@@ -40,9 +61,15 @@
   <form method="post" action="/users"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="grid2">
       <div>
-        <label>Login / name</label>
-        <input type="text" name="name" required>
+        <label>Email (people)</label>
+        <input type="text" name="email" placeholder="alice@example.org">
       </div>
+      <div>
+        <label>Display name (optional for people, required for robots)</label>
+        <input type="text" name="name">
+      </div>
+    </div>
+    <div class="grid2">
       <div>
         <label>Role</label>
         <select name="role">
@@ -51,12 +78,15 @@
           <option value="admin">admin</option>
         </select>
       </div>
+      <div>
+        <label>Kind</label>
+        <select name="kind">
+          <option value="human">person</option>
+          <option value="robot">robot (CI; tokens and keys only)</option>
+        </select>
+      </div>
     </div>
-    <label>Kind</label>
-    <select name="kind">
-      <option value="human">human</option>
-      <option value="robot">robot</option>
-    </select>
+    <p class="muted">A new person gets a set-password link (24 hours) to send them. People in the company directory (LDAP) need no account here: it is created when they first sign in.</p>
     <p><button class="primary" type="submit">Create user</button></p>
   </form>
 </fieldset>

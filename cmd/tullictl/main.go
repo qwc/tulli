@@ -13,7 +13,8 @@
 //	tullictl block   <repoID> <ref|-> <reason...>     (- = repo-wide)
 //	tullictl unblock <repoID> <ref|-> <reason...>
 //	tullictl override <repoID> <ref|-> <fingerprint> <reason...>
-//	tullictl user-create  <name> <role> <kind>
+//	tullictl user-create  <role> <kind> <email|robot-name> [display name]
+//	tullictl password-link <userID>
 //	tullictl token-create <userID>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
@@ -59,8 +60,19 @@ func main() {
 	case "override":
 		err = overrideCmd(c, args)
 	case "user-create":
-		err = needN(args, 3, "user-create <name> <role> <kind>", func() error {
-			return c.post("/api/users", map[string]any{"name": args[0], "role": args[1], "kind": args[2]})
+		err = needN(args, 3, "user-create <role> <kind> <email|robot-name> [display name...]", func() error {
+			body := map[string]any{"role": args[0], "kind": args[1]}
+			if args[1] == "robot" {
+				body["name"] = args[2]
+			} else {
+				body["email"] = args[2]
+				body["name"] = strings.Join(args[3:], " ")
+			}
+			return c.post("/api/users", body)
+		})
+	case "password-link":
+		err = needN(args, 1, "password-link <userID>", func() error {
+			return c.post("/api/users/"+args[0]+"/password-link", nil)
 		})
 	case "token-create":
 		err = needN(args, 1, "token-create <userID>", func() error {
@@ -193,7 +205,8 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   block         <repoID> <ref|-> <reason...>     (- = repo-wide)
   unblock       <repoID> <ref|-> <reason...>
   override      <repoID> <ref|-> <fingerprint> <reason...>
-  user-create   <name> <role> <kind>
+  user-create   <role> <kind> <email|robot-name> [display name]
+  password-link <userID>                         (admin; one-time set-password link, 24h)
   token-create  <userID>
   refresh       <repoID>                         (update now; changes are staged, not served)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)

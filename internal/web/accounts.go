@@ -1,0 +1,421 @@
+package web
+
+import (
+	"context"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"codeberg.org/qwc/tulli/internal/auth"
+)
+
+// Accounts (spec §5.1): passwords for people, one-time set-password links,
+// "sign out everywhere", and the admin's user management.
+
+// linkTTL is how long a set-password link stays valid.
+const linkTTL = 24 * time.Hour
+
+// clientIP is the request's source address; behind a trusted reverse proxy,
+// the last X-Forwarded-For entry (the one the proxy appended).
+func (s *Server) clientIP(r *http.Request) string {
+	if s.trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			parts := strings.Split(xff, ",")
+			if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+				return ip
+			}
+		}
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+// audit logs one security-relevant event with a fixed shape (§5.1: the
+// logging PR only changes the output format, not these attributes).
+func (s *Server) audit(r *http.Request, action, outcome, user string, userID int64, kv ...any) {
+	attrs := append([]any{
+		"event.kind", "audit", "event.action", action, "event.outcome", outcome,
+		"user.name", user, "user.id", userID, "source.ip", s.clientIP(r),
+	}, kv...)
+	s.log.Info("audit", attrs...)
+}
+
+// --- account page ---
+
+type accountView struct {
+	Error, Message string
+	Account        auth.Account
+	CanPassword    bool // local account (change password here)
+	Bootstrap      bool
+}
+
+func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v accountView) {
+	if me.UserID == 0 {
+		v.Bootstrap = true
+	} else if a, ok, err := s.store.AccountByID(r.Context(), me.UserID); err == nil && ok {
+		v.Account = a
+		v.CanPassword = a.Source == auth.SourceLocal && a.PasswordHash != ""
+	}
+	s.render(w, r, status, "account", me, "Account", v)
+}
+
+func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	v := accountView{}
+	if r.URL.Query().Get("done") == "password" {
+		v.Message = "Password changed. Your other sessions are signed out."
+	}
+	s.renderAccount(w, r, me, http.StatusOK, v)
+}
+
+func (s *Server) accountChangePassword(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	ctx := r.Context()
+	a, ok, err := s.store.AccountByID(ctx, me.UserID)
+	if err != nil || !ok || a.Source != auth.SourceLocal || a.PasswordHash == "" {
+		s.renderAccount(w, r, me, http.StatusForbidden, accountView{Error: "This account's password is not managed by tulli."})
+		return
+	}
+	if !auth.VerifyPassword(a.PasswordHash, r.FormValue("current")) {
+		s.audit(r, "password-change", "failure", me.Login, me.UserID, "reason", "wrong-current")
+		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: "The current password is wrong."})
+		return
+	}
+	newPw := r.FormValue("new")
+	if msg := newPasswordProblem(newPw, r.FormValue("confirm")); msg != "" {
+		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: msg})
+		return
+	}
+	if err := s.storePassword(ctx, a.UserID, newPw); err != nil {
+		s.log.Error("set password failed", "err", err)
+		s.renderAccount(w, r, me, http.StatusInternalServerError, accountView{Error: "Saving the password failed."})
+		return
+	}
+	s.audit(r, "password-change", "success", me.Login, me.UserID)
+	// The new epoch ended every session; keep this one.
+	if err := s.renewSession(ctx, w, a.UserID); err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	// Redirect: this page's forms must carry the new session's CSRF token.
+	http.Redirect(w, r, "/account?done=password", http.StatusSeeOther)
+}
+
+func (s *Server) accountSignOutAll(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	if me.UserID == 0 {
+		s.renderAccount(w, r, me, http.StatusForbidden, accountView{Error: "The bootstrap admin has no stored account."})
+		return
+	}
+	if err := s.store.BumpSessionEpoch(r.Context(), me.UserID); err != nil {
+		s.renderAccount(w, r, me, http.StatusInternalServerError, accountView{Error: "Signing out failed."})
+		return
+	}
+	s.audit(r, "signout-all", "success", me.Login, me.UserID)
+	s.clearSession(w)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func newPasswordProblem(pw, confirm string) string {
+	if err := auth.CheckPasswordPolicy(pw); err != nil {
+		return "Password too weak: " + err.Error() + "."
+	}
+	if pw != confirm {
+		return "The two passwords differ."
+	}
+	return ""
+}
+
+func (s *Server) storePassword(ctx context.Context, uid int64, pw string) error {
+	h, err := auth.HashPassword(pw)
+	if err != nil {
+		return err
+	}
+	return s.store.SetPasswordHash(ctx, uid, h)
+}
+
+// renewSession issues this browser a cookie at the user's current epoch.
+func (s *Server) renewSession(ctx context.Context, w http.ResponseWriter, uid int64) error {
+	a, ok, err := s.store.AccountByID(ctx, uid)
+	if err != nil || !ok {
+		return errNoAccount
+	}
+	s.setSession(w, uid, a.SessionEpoch)
+	return nil
+}
+
+type accountErr string
+
+func (e accountErr) Error() string { return string(e) }
+
+const errNoAccount = accountErr("account not found")
+
+// --- set-password links ---
+
+type setPasswordView struct {
+	Token, Email, Error string
+	Valid               bool
+}
+
+// linkHeaders keep the link's token out of caches and Referer headers.
+func linkHeaders(w http.ResponseWriter) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
+func (s *Server) getSetPassword(w http.ResponseWriter, r *http.Request) {
+	linkHeaders(w)
+	tok := r.URL.Query().Get("t")
+	v := setPasswordView{Token: tok}
+	if uid, ok, err := s.store.AccountLinkUser(r.Context(), auth.HashToken(tok), time.Now()); err == nil && ok && tok != "" {
+		if a, ok, _ := s.store.AccountByID(r.Context(), uid); ok {
+			v.Valid, v.Email = true, a.Email
+		}
+	}
+	status := http.StatusOK
+	if !v.Valid {
+		status = http.StatusNotFound
+	}
+	s.render(w, r, status, "setpassword", auth.Anonymous, "Set your password", v)
+}
+
+func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
+	linkHeaders(w)
+	if crossSite(r) {
+		http.Error(w, "cross-site request refused", http.StatusForbidden)
+		return
+	}
+	ctx := r.Context()
+	tok := r.FormValue("t")
+	hash := auth.HashToken(tok)
+	uid, ok, err := s.store.AccountLinkUser(ctx, hash, time.Now())
+	if err != nil || !ok || tok == "" {
+		s.render(w, r, http.StatusNotFound, "setpassword", auth.Anonymous, "Set your password", setPasswordView{})
+		return
+	}
+	a, _, _ := s.store.AccountByID(ctx, uid)
+	pw := r.FormValue("new")
+	if msg := newPasswordProblem(pw, r.FormValue("confirm")); msg != "" {
+		s.render(w, r, http.StatusBadRequest, "setpassword", auth.Anonymous, "Set your password",
+			setPasswordView{Token: tok, Email: a.Email, Valid: true, Error: msg})
+		return
+	}
+	// Consume first: a link sets one password, even under concurrent posts.
+	if uid2, ok, err := s.store.ConsumeAccountLink(ctx, hash, time.Now()); err != nil || !ok || uid2 != uid {
+		s.render(w, r, http.StatusNotFound, "setpassword", auth.Anonymous, "Set your password", setPasswordView{})
+		return
+	}
+	if err := s.storePassword(ctx, uid, pw); err != nil {
+		s.log.Error("set password failed", "err", err)
+		http.Error(w, "saving the password failed; ask an admin for a new link", http.StatusInternalServerError)
+		return
+	}
+	s.audit(r, "password-set", "success", a.Login, uid, "via", "link")
+	if err := s.renewSession(ctx, w, uid); err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	http.Redirect(w, r, "/setup", http.StatusSeeOther)
+}
+
+// issueLink creates a set-password link for a local human account and
+// returns its URL. by is the admin issuing it (0 = bootstrap admin).
+func (s *Server) issueLink(r *http.Request, uid int64, by auth.Identity) (string, time.Time, error) {
+	ctx := r.Context()
+	a, ok, err := s.store.AccountByID(ctx, uid)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	if !ok {
+		return "", time.Time{}, errNoAccount
+	}
+	if a.Kind != auth.KindHuman || a.Source != auth.SourceLocal || a.Email == "" {
+		return "", time.Time{}, accountErr("set-password links are for local human accounts with an email")
+	}
+	raw, err := newToken()
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	exp := time.Now().Add(linkTTL)
+	if err := s.store.InsertAccountLink(ctx, uid, auth.HashToken(raw), exp, by.UserID); err != nil {
+		return "", time.Time{}, err
+	}
+	s.audit(r, "password-link-issued", "success", by.Login, by.UserID, "target.user.id", uid, "target.user.email", a.Email)
+	return s.webBase(r) + "/set-password?t=" + url.QueryEscape(raw), exp, nil
+}
+
+// webBase is the web UI's public URL: TULLI_PUBLIC_WEB_URL, or the address
+// the admin's browser used.
+func (s *Server) webBase(r *http.Request) string {
+	if s.settings != nil {
+		if u := s.settings.PublicWebURL(); u != "" {
+			return u
+		}
+	}
+	scheme := "http"
+	if r.TLS != nil || (s.trustProxy && r.Header.Get("X-Forwarded-Proto") == "https") {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
+}
+
+// --- admin: users ---
+
+type userRow struct {
+	auth.Account
+	State string // "password set", "no password yet", "directory", "robot"
+}
+
+type usersView struct {
+	Users       []userRow
+	Error       string
+	MintedToken string // shown once, right after minting
+	MintedFor   string
+	Link        string // set-password link, shown once
+	LinkFor     string
+	LinkExpires time.Time
+}
+
+func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	s.renderUsers(w, r, me, usersView{})
+}
+
+func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Identity, v usersView) {
+	ctx := r.Context()
+	ids, err := s.store.ListUsers(ctx)
+	if err != nil {
+		s.log.Error("list users failed", "err", err)
+		http.Error(w, "list users failed", http.StatusInternalServerError)
+		return
+	}
+	for _, id := range ids {
+		a, ok, err := s.store.AccountByID(ctx, id.UserID)
+		if err != nil || !ok {
+			continue
+		}
+		row := userRow{Account: a}
+		switch {
+		case a.Kind == auth.KindRobot:
+			row.State = "robot (tokens and keys only)"
+		case a.Source == auth.SourceLDAP:
+			row.State = "directory (LDAP)"
+		case a.Email == "":
+			row.State = "needs an email"
+		case a.PasswordHash == "":
+			row.State = "no password yet"
+		default:
+			row.State = "password set"
+		}
+		v.Users = append(v.Users, row)
+	}
+	status := http.StatusOK
+	if v.Error != "" {
+		status = http.StatusBadRequest
+	}
+	s.render(w, r, status, "users", me, "Users", v)
+}
+
+// newUserFromForm validates a create-user request (HTML form or JSON).
+func newUserFromForm(name, email string, role auth.Role, kind auth.Kind) (auth.NewUser, string) {
+	name = strings.TrimSpace(name)
+	if roleRank(role) == 0 || !validKind(kind) {
+		return auth.NewUser{}, "A valid role (viewer|reviewer|admin) and kind (human|robot) are required."
+	}
+	u := auth.NewUser{Name: name, Role: role, Kind: kind}
+	if kind == auth.KindRobot {
+		if name == "" {
+			return auth.NewUser{}, "A robot needs a name."
+		}
+		return u, ""
+	}
+	e, err := auth.NormaliseEmail(email)
+	if err != nil {
+		return auth.NewUser{}, "A person needs a valid email address."
+	}
+	u.Email = e
+	return u, ""
+}
+
+func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	u, msg := newUserFromForm(r.FormValue("name"), r.FormValue("email"), auth.Role(r.FormValue("role")), auth.Kind(r.FormValue("kind")))
+	if msg != "" {
+		s.renderUsers(w, r, me, usersView{Error: msg})
+		return
+	}
+	uid, err := s.store.CreateUser(r.Context(), u)
+	if err != nil {
+		s.renderUsers(w, r, me, usersView{Error: "Creating the user failed (is the email or robot name already in use?)."})
+		return
+	}
+	s.audit(r, "user-create", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
+	if u.Kind != auth.KindHuman {
+		http.Redirect(w, r, "/users", http.StatusSeeOther)
+		return
+	}
+	// A new person needs a password: hand out the link right away.
+	link, exp, err := s.issueLink(r, uid, me)
+	if err != nil {
+		s.renderUsers(w, r, me, usersView{Error: "User created, but the set-password link failed: " + err.Error()})
+		return
+	}
+	s.renderUsers(w, r, me, usersView{Link: link, LinkFor: u.Email, LinkExpires: exp})
+}
+
+func (s *Server) usersPasswordLink(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	uid, ok := pathIDVal(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	link, exp, err := s.issueLink(r, uid, me)
+	if err != nil {
+		s.renderUsers(w, r, me, usersView{Error: "No link: " + err.Error()})
+		return
+	}
+	a, _, _ := s.store.AccountByID(r.Context(), uid)
+	s.renderUsers(w, r, me, usersView{Link: link, LinkFor: a.Email, LinkExpires: exp})
+}
+
+func (s *Server) usersUpdateProfile(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	uid, ok := pathIDVal(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	ctx := r.Context()
+	a, ok, err := s.store.AccountByID(ctx, uid)
+	if err != nil || !ok {
+		http.NotFound(w, r)
+		return
+	}
+	u, msg := newUserFromForm(r.FormValue("name"), r.FormValue("email"), auth.Role(r.FormValue("role")), a.Kind)
+	if msg != "" {
+		s.renderUsers(w, r, me, usersView{Error: msg})
+		return
+	}
+	if err := s.store.UpdateUserProfile(ctx, uid, u.Name, u.Email, u.Role); err != nil {
+		s.renderUsers(w, r, me, usersView{Error: "Saving failed (is the email already in use?)."})
+		return
+	}
+	s.audit(r, "user-update", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
+}
+
+func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	uid, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	link, exp, err := s.issueLink(r, uid, me)
+	if err != nil {
+		if _, isAcct := err.(accountErr); isAcct {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "issuing the link failed")
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"link": link, "expires": exp.UTC()})
+}

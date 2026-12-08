@@ -33,44 +33,47 @@ func newSessions(secret []byte, ttl time.Duration) *sessions {
 	return &sessions{secret: secret, ttl: ttl}
 }
 
-// issue returns a signed cookie value asserting uid, valid for the TTL, plus its
+// issue returns a signed cookie value asserting uid at the user's current
+// session epoch (§5.1: bumping users.session_epoch voids every older cookie),
+// valid for the TTL, plus its
 // expiry time (for the cookie's Expires/Max-Age). A random nonce makes every
 // login a distinct session, so values derived from it (the CSRF token) differ
 // too, even for two logins of the same user within one second.
-func (s *sessions) issue(uid int64) (value string, expiry time.Time) {
+func (s *sessions) issue(uid, epoch int64) (value string, expiry time.Time) {
 	expiry = time.Now().Add(s.ttl)
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
 		panic("session nonce: " + err.Error()) // crypto/rand never fails on supported platforms
 	}
-	payload := strconv.FormatInt(uid, 10) + ":" + strconv.FormatInt(expiry.Unix(), 10) + ":" +
+	payload := strconv.FormatInt(uid, 10) + ":" + strconv.FormatInt(epoch, 10) + ":" + strconv.FormatInt(expiry.Unix(), 10) + ":" +
 		base64.RawURLEncoding.EncodeToString(nonce)
 	return payload + "." + s.sign(payload), expiry
 }
 
-// verify checks the signature and expiry, returning the asserted uid.
-func (s *sessions) verify(value string) (uid int64, ok bool) {
+// verify checks the signature and expiry, returning the asserted uid and
+// epoch. The caller compares the epoch with the user's current one.
+func (s *sessions) verify(value string) (uid, epoch int64, ok bool) {
 	payload, sig, found := strings.Cut(value, ".")
 	if !found {
-		return 0, false
+		return 0, 0, false
 	}
 	if !hmac.Equal([]byte(sig), []byte(s.sign(payload))) {
-		return 0, false
+		return 0, 0, false
 	}
-	parts := strings.Split(payload, ":") // uid:exp:nonce
-	if len(parts) != 3 || parts[2] == "" {
-		return 0, false
+	parts := strings.Split(payload, ":") // uid:epoch:exp:nonce
+	if len(parts) != 4 || parts[3] == "" {
+		return 0, 0, false
 	}
-	uidStr, expStr := parts[0], parts[1]
-	exp, err := strconv.ParseInt(expStr, 10, 64)
+	exp, err := strconv.ParseInt(parts[2], 10, 64)
 	if err != nil || time.Now().Unix() >= exp {
-		return 0, false
+		return 0, 0, false
 	}
-	uid, err = strconv.ParseInt(uidStr, 10, 64)
-	if err != nil {
-		return 0, false
+	uid, err1 := strconv.ParseInt(parts[0], 10, 64)
+	epoch, err2 := strconv.ParseInt(parts[1], 10, 64)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
 	}
-	return uid, true
+	return uid, epoch, true
 }
 
 func (s *sessions) sign(payload string) string {

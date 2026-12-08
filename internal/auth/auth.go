@@ -41,7 +41,8 @@ const (
 // anonymous — permitted for HTTP fetches of public repos, never for SSH.
 type Identity struct {
 	UserID int64
-	Login  string
+	Login  string // display name: the user's name if set, else their email (DisplayName)
+	Email  string // empty for robots and the bootstrap admin
 	Role   Role
 	Kind   Kind
 }

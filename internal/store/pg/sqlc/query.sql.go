@@ -12,6 +12,87 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const accountByEmail = `-- name: AccountByEmail :one
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+FROM users WHERE lower(email) = lower($1)
+`
+
+type AccountByEmailRow struct {
+	ID           int64
+	Name         string
+	Email        *string
+	Role         string
+	Kind         string
+	PasswordHash *string
+	SessionEpoch int64
+	AuthSource   string
+}
+
+func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEmailRow, error) {
+	row := q.db.QueryRow(ctx, accountByEmail, lower)
+	var i AccountByEmailRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Email,
+		&i.Role,
+		&i.Kind,
+		&i.PasswordHash,
+		&i.SessionEpoch,
+		&i.AuthSource,
+	)
+	return i, err
+}
+
+const accountByID = `-- name: AccountByID :one
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source
+FROM users WHERE id = $1
+`
+
+type AccountByIDRow struct {
+	ID           int64
+	Name         string
+	Email        *string
+	Role         string
+	Kind         string
+	PasswordHash *string
+	SessionEpoch int64
+	AuthSource   string
+}
+
+func (q *Queries) AccountByID(ctx context.Context, id int64) (AccountByIDRow, error) {
+	row := q.db.QueryRow(ctx, accountByID, id)
+	var i AccountByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Email,
+		&i.Role,
+		&i.Kind,
+		&i.PasswordHash,
+		&i.SessionEpoch,
+		&i.AuthSource,
+	)
+	return i, err
+}
+
+const accountLinkUser = `-- name: AccountLinkUser :one
+SELECT user_id FROM account_links
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
+`
+
+type AccountLinkUserParams struct {
+	TokenHash string
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) AccountLinkUser(ctx context.Context, arg AccountLinkUserParams) (int64, error) {
+	row := q.db.QueryRow(ctx, accountLinkUser, arg.TokenHash, arg.ExpiresAt)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const activeManualBlock = `-- name: ActiveManualBlock :one
 SELECT active, reason FROM manual_blocks
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -89,6 +170,33 @@ func (q *Queries) ApproveRefUpdate(ctx context.Context, arg ApproveRefUpdatePara
 	return result.RowsAffected(), nil
 }
 
+const bumpSessionEpoch = `-- name: BumpSessionEpoch :exec
+UPDATE users SET session_epoch = session_epoch + 1 WHERE id = $1
+`
+
+func (q *Queries) BumpSessionEpoch(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, bumpSessionEpoch, id)
+	return err
+}
+
+const consumeAccountLink = `-- name: ConsumeAccountLink :one
+UPDATE account_links SET used_at = $2
+WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
+RETURNING user_id
+`
+
+type ConsumeAccountLinkParams struct {
+	TokenHash string
+	UsedAt    pgtype.Timestamptz
+}
+
+func (q *Queries) ConsumeAccountLink(ctx context.Context, arg ConsumeAccountLinkParams) (int64, error) {
+	row := q.db.QueryRow(ctx, consumeAccountLink, arg.TokenHash, arg.UsedAt)
+	var user_id int64
+	err := row.Scan(&user_id)
+	return user_id, err
+}
+
 const currentDecision = `-- name: CurrentDecision :one
 SELECT decision FROM verdicts
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -156,6 +264,15 @@ DELETE FROM repos WHERE id = $1
 // Finalize removal (#24): hard-delete the row; FK cascade drops all children.
 func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteRepo, id)
+	return err
+}
+
+const deleteUnusedAccountLinks = `-- name: DeleteUnusedAccountLinks :exec
+DELETE FROM account_links WHERE user_id = $1 AND used_at IS NULL
+`
+
+func (q *Queries) DeleteUnusedAccountLinks(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUnusedAccountLinks, userID)
 	return err
 }
 
@@ -260,6 +377,56 @@ func (q *Queries) InsertAccessEvent(ctx context.Context, arg InsertAccessEventPa
 		arg.Bytes,
 		arg.UserID,
 		arg.SourceIp,
+	)
+	return err
+}
+
+const insertAccount = `-- name: InsertAccount :one
+
+INSERT INTO users (name, email, role, kind, auth_source)
+VALUES ($1, $5, $2, $3, $4) RETURNING id
+`
+
+type InsertAccountParams struct {
+	Name       string
+	Role       string
+	Kind       string
+	AuthSource string
+	Email      *string
+}
+
+// Accounts (§5.1).
+func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (int64, error) {
+	row := q.db.QueryRow(ctx, insertAccount,
+		arg.Name,
+		arg.Role,
+		arg.Kind,
+		arg.AuthSource,
+		arg.Email,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const insertAccountLink = `-- name: InsertAccountLink :exec
+INSERT INTO account_links (user_id, token_hash, expires_at, created_by)
+VALUES ($1, $2, $3, $4)
+`
+
+type InsertAccountLinkParams struct {
+	UserID    int64
+	TokenHash string
+	ExpiresAt pgtype.Timestamptz
+	CreatedBy *int64
+}
+
+func (q *Queries) InsertAccountLink(ctx context.Context, arg InsertAccountLinkParams) error {
+	_, err := q.db.Exec(ctx, insertAccountLink,
+		arg.UserID,
+		arg.TokenHash,
+		arg.ExpiresAt,
+		arg.CreatedBy,
 	)
 	return err
 }
@@ -735,14 +902,15 @@ func (q *Queries) ListRepos(ctx context.Context) ([]ListReposRow, error) {
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, name, role, kind FROM users ORDER BY id
+SELECT id, name, email, role, kind FROM users ORDER BY id
 `
 
 type ListUsersRow struct {
-	ID   int64
-	Name string
-	Role string
-	Kind string
+	ID    int64
+	Name  string
+	Email *string
+	Role  string
+	Kind  string
 }
 
 func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
@@ -757,6 +925,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 		if err := rows.Scan(
 			&i.ID,
 			&i.Name,
+			&i.Email,
 			&i.Role,
 			&i.Kind,
 		); err != nil {
@@ -1001,7 +1170,7 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 }
 
 const recipientsForRepo = `-- name: RecipientsForRepo :many
-SELECT DISTINCT a.user_id, u.name
+SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
 WHERE a.repo_id = $1 AND a.user_id IS NOT NULL
 `
@@ -1009,6 +1178,7 @@ WHERE a.repo_id = $1 AND a.user_id IS NOT NULL
 type RecipientsForRepoRow struct {
 	UserID *int64
 	Name   string
+	Email  *string
 }
 
 // Who to notify: the distinct authenticated users who pulled this repo (spec §6d,
@@ -1022,7 +1192,7 @@ func (q *Queries) RecipientsForRepo(ctx context.Context, repoID *int64) ([]Recip
 	var items []RecipientsForRepoRow
 	for rows.Next() {
 		var i RecipientsForRepoRow
-		if err := rows.Scan(&i.UserID, &i.Name); err != nil {
+		if err := rows.Scan(&i.UserID, &i.Name, &i.Email); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1283,6 +1453,21 @@ func (q *Queries) ResolveRefUpdate(ctx context.Context, arg ResolveRefUpdatePara
 	return result.RowsAffected(), nil
 }
 
+const setPasswordHash = `-- name: SetPasswordHash :exec
+UPDATE users SET password_hash = $2, session_epoch = session_epoch + 1 WHERE id = $1
+`
+
+type SetPasswordHashParams struct {
+	ID           int64
+	PasswordHash *string
+}
+
+// A new password signs the user out everywhere else.
+func (q *Queries) SetPasswordHash(ctx context.Context, arg SetPasswordHashParams) error {
+	_, err := q.db.Exec(ctx, setPasswordHash, arg.ID, arg.PasswordHash)
+	return err
+}
+
 const setRefUpdateScanState = `-- name: SetRefUpdateScanState :exec
 UPDATE ref_updates SET scan_state = $2 WHERE id = $1
 `
@@ -1386,6 +1571,27 @@ func (q *Queries) TriageByID(ctx context.Context, id int64) (TriageByIDRow, erro
 	var i TriageByIDRow
 	err := row.Scan(&i.RepoID, &i.Ref, &i.SourceID)
 	return i, err
+}
+
+const updateUserProfile = `-- name: UpdateUserProfile :exec
+UPDATE users SET name = $2, email = $4, role = $3 WHERE id = $1
+`
+
+type UpdateUserProfileParams struct {
+	ID    int64
+	Name  string
+	Role  string
+	Email *string
+}
+
+func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfileParams) error {
+	_, err := q.db.Exec(ctx, updateUserProfile,
+		arg.ID,
+		arg.Name,
+		arg.Role,
+		arg.Email,
+	)
+	return err
 }
 
 const upsertComponent = `-- name: UpsertComponent :one
@@ -1503,16 +1709,17 @@ func (q *Queries) UpsertVulnerability(ctx context.Context, arg UpsertVulnerabili
 }
 
 const userByFingerprint = `-- name: UserByFingerprint :one
-SELECT u.id, u.name, u.role, u.kind
+SELECT u.id, u.name, u.email, u.role, u.kind
 FROM ssh_keys k JOIN users u ON u.id = k.user_id
 WHERE k.fingerprint = $1
 `
 
 type UserByFingerprintRow struct {
-	ID   int64
-	Name string
-	Role string
-	Kind string
+	ID    int64
+	Name  string
+	Email *string
+	Role  string
+	Kind  string
 }
 
 func (q *Queries) UserByFingerprint(ctx context.Context, fingerprint string) (UserByFingerprintRow, error) {
@@ -1521,6 +1728,7 @@ func (q *Queries) UserByFingerprint(ctx context.Context, fingerprint string) (Us
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
+		&i.Email,
 		&i.Role,
 		&i.Kind,
 	)
@@ -1528,14 +1736,15 @@ func (q *Queries) UserByFingerprint(ctx context.Context, fingerprint string) (Us
 }
 
 const userByID = `-- name: UserByID :one
-SELECT id, name, role, kind FROM users WHERE id = $1
+SELECT id, name, email, role, kind FROM users WHERE id = $1
 `
 
 type UserByIDRow struct {
-	ID   int64
-	Name string
-	Role string
-	Kind string
+	ID    int64
+	Name  string
+	Email *string
+	Role  string
+	Kind  string
 }
 
 func (q *Queries) UserByID(ctx context.Context, id int64) (UserByIDRow, error) {
@@ -1544,6 +1753,7 @@ func (q *Queries) UserByID(ctx context.Context, id int64) (UserByIDRow, error) {
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
+		&i.Email,
 		&i.Role,
 		&i.Kind,
 	)
@@ -1551,16 +1761,17 @@ func (q *Queries) UserByID(ctx context.Context, id int64) (UserByIDRow, error) {
 }
 
 const userByTokenHash = `-- name: UserByTokenHash :one
-SELECT u.id, u.name, u.role, u.kind
+SELECT u.id, u.name, u.email, u.role, u.kind
 FROM tokens t JOIN users u ON u.id = t.user_id
 WHERE t.token_hash = $1
 `
 
 type UserByTokenHashRow struct {
-	ID   int64
-	Name string
-	Role string
-	Kind string
+	ID    int64
+	Name  string
+	Email *string
+	Role  string
+	Kind  string
 }
 
 func (q *Queries) UserByTokenHash(ctx context.Context, tokenHash string) (UserByTokenHashRow, error) {
@@ -1569,6 +1780,7 @@ func (q *Queries) UserByTokenHash(ctx context.Context, tokenHash string) (UserBy
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
+		&i.Email,
 		&i.Role,
 		&i.Kind,
 	)

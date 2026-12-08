@@ -23,6 +23,10 @@ type Provider interface {
 	// "ssh://git@git.tulli.example:2222" (no trailing slash). Empty means
 	// not configured.
 	PublicSSH() string
+	// PublicWebURL is the base URL of the web UI, such as
+	// "https://tulli.example" (no trailing slash), used in links tulli hands
+	// out (set-password links, mail). Empty means not configured.
+	PublicWebURL() string
 }
 
 // Static is a Provider with fixed values (from the environment).
@@ -30,11 +34,13 @@ type Static struct {
 	Hosts  []string
 	GitURL string
 	SSHURL string
+	WebURL string
 }
 
 func (s Static) UpstreamHosts() []string { return s.Hosts }
 func (s Static) PublicGitURL() string    { return s.GitURL }
 func (s Static) PublicSSH() string       { return s.SSHURL }
+func (s Static) PublicWebURL() string    { return s.WebURL }
 
 // ParsePublicGitURL validates TULLI_PUBLIC_GIT_URL: an http(s) URL with a host
 // and nothing after an optional path prefix (a reverse proxy may mount tulli

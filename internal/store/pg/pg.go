@@ -394,7 +394,7 @@ func (s *Store) RecipientsForRepo(ctx context.Context, repoID int64) ([]core.Rec
 		if r.UserID != nil {
 			uid = *r.UserID
 		}
-		out = append(out, core.Recipient{UserID: uid, Login: r.Name})
+		out = append(out, core.Recipient{UserID: uid, Login: auth.DisplayName(r.Name, str(r.Email))})
 	}
 	return out, nil
 }
@@ -437,7 +437,7 @@ func (s *Store) UserByFingerprint(ctx context.Context, fingerprint string) (auth
 	if err != nil {
 		return auth.Identity{}, false, err
 	}
-	return auth.Identity{UserID: r.ID, Login: r.Name, Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
+	return auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
 }
 
 func (s *Store) UserByTokenHash(ctx context.Context, tokenHash string) (auth.Identity, bool, error) {
@@ -448,7 +448,7 @@ func (s *Store) UserByTokenHash(ctx context.Context, tokenHash string) (auth.Ide
 	if err != nil {
 		return auth.Identity{}, false, err
 	}
-	return auth.Identity{UserID: r.ID, Login: r.Name, Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
+	return auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
 }
 
 // UserByID resolves a user id to its current identity (session re-resolve).
@@ -460,7 +460,7 @@ func (s *Store) UserByID(ctx context.Context, userID int64) (auth.Identity, bool
 	if err != nil {
 		return auth.Identity{}, false, err
 	}
-	return auth.Identity{UserID: r.ID, Login: r.Name, Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
+	return auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
 }
 
 // ListUsers returns all users, id-ordered (admin views).
@@ -471,7 +471,7 @@ func (s *Store) ListUsers(ctx context.Context) ([]auth.Identity, error) {
 	}
 	out := make([]auth.Identity, len(rows))
 	for i, r := range rows {
-		out[i] = auth.Identity{UserID: r.ID, Login: r.Name, Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}
+		out[i] = auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}
 	}
 	return out, nil
 }

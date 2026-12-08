@@ -30,7 +30,12 @@ func browserLogin(t *testing.T, ts *httptest.Server, token string) *http.Client 
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	c := noRedirect(jar)
-	resp, err := c.PostForm(ts.URL+"/login", url.Values{"token": {token}})
+	form := url.Values{"token": {token}} // the bootstrap admin token
+	if cr, ok := testCreds.Load(token); ok {
+		pair := cr.([2]string)
+		form = url.Values{"login": {pair[0]}, "password": {pair[1]}}
+	}
+	resp, err := c.PostForm(ts.URL+"/login", form)
 	if err != nil {
 		t.Fatalf("login: %v", err)
 	}

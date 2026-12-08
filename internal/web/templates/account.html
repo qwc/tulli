@@ -1,11 +1,36 @@
 {{define "content"}}
 <h1>Account</h1>
 <p>Signed in as <strong>{{.Me.Login}}</strong>
-   <span class="badge role">{{.Me.Role}}</span>
-   <span class="muted">({{.Me.Kind}})</span></p>
+   {{if and .Me.Email (ne .Me.Email .Me.Login)}}<span class="muted">({{.Me.Email}})</span>{{end}}
+   <span class="badge role">{{.Me.Role}}</span></p>
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 {{if .Data.Message}}<div class="banner ok">{{.Data.Message}}</div>{{end}}
+
+{{if .Data.Bootstrap}}
+<p class="muted">You are the bootstrap admin: there is no stored account. Create a real admin under
+   <a href="/users">Users</a>, sign in as them, then unset TULLI_BOOTSTRAP_ADMIN_TOKEN.</p>
+{{else}}
+{{if .Data.CanPassword}}
+<fieldset>
+  <legend>Change password</legend>
+  <form method="post" action="/account/password"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="text" name="username" value="{{.Me.Email}}" autocomplete="username" hidden>
+    <label>Current password</label>
+    <input type="password" name="current" autocomplete="current-password" required>
+    <div class="grid2">
+      <div><label>New password (12+ characters)</label>
+        <input type="password" name="new" autocomplete="new-password" minlength="12" required></div>
+      <div><label>Repeat it</label>
+        <input type="password" name="confirm" autocomplete="new-password" minlength="12" required></div>
+    </div>
+    <p class="muted">This signs out your other sessions.</p>
+    <button class="primary" type="submit">Change password</button>
+  </form>
+</fieldset>
+{{else if eq (printf "%s" .Data.Account.Source) "ldap"}}
+<p class="muted">Your password is managed by the company directory (LDAP).</p>
+{{end}}
 
 <fieldset>
   <legend>Add an SSH public key</legend>
@@ -16,4 +41,13 @@
     <button class="primary" type="submit">Add key</button>
   </form>
 </fieldset>
+
+<fieldset>
+  <legend>Sessions</legend>
+  <form method="post" action="/account/signout-all"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <p class="muted">Signs out every browser signed in to this account, including this one.</p>
+    <button class="danger" type="submit">Sign out everywhere</button>
+  </form>
+</fieldset>
+{{end}}
 {{end}}
