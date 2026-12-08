@@ -49,9 +49,11 @@ FROM ssh_keys k JOIN users u ON u.id = k.user_id
 WHERE k.fingerprint = $1 AND u.disabled_at IS NULL;
 
 -- name: UserByTokenHash :one
-SELECT u.id, u.name, u.email, u.role, u.kind
+-- Only live tokens: not revoked, not expired, owner not disabled.
+SELECT u.id, u.name, u.email, u.role, u.kind, t.id AS token_id, t.scopes
 FROM tokens t JOIN users u ON u.id = t.user_id
-WHERE t.token_hash = $1 AND u.disabled_at IS NULL;
+WHERE t.token_hash = $1 AND u.disabled_at IS NULL
+  AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > NOW());
 
 -- name: UserByID :one
 SELECT id, name, email, role, kind FROM users WHERE id = $1;
@@ -394,3 +396,25 @@ UPDATE users SET disabled_at = NULL, disabled_reason = NULL WHERE id = $1;
 
 -- name: ListExternalUsers :many
 SELECT user_id, subject FROM user_identities WHERE provider = $1 ORDER BY user_id;
+
+-- Scoped tokens (§5.1).
+
+-- name: CreateToken :one
+INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at)
+VALUES ($1, $2, $3, $4, sqlc.narg('expires_at')) RETURNING id;
+
+-- name: ListTokens :many
+SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at
+FROM tokens WHERE user_id = $1 ORDER BY id;
+
+-- name: RevokeToken :execrows
+UPDATE tokens SET revoked_at = $3 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL;
+
+-- name: TouchToken :exec
+UPDATE tokens SET last_used_at = $2 WHERE id = $1;
+
+-- name: CountLiveCredentials :one
+SELECT
+  (SELECT count(*) FROM tokens t WHERE t.user_id = $1 AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW()))
+  + (SELECT count(*) FROM ssh_keys k WHERE k.user_id = $1) AS n;

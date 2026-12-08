@@ -584,6 +584,32 @@ personal tokens no longer open web sessions (bootstrap admin token still does).
   nothing, binary GUID escaping; store contract for disable on Mem and PG; web
   disable ends session, API token and sign-in, enable restores them.
   Mutation-checked: guard, active filter, admin-disable rule.
+
+**Scoped tokens (spec §5.1).** Migration 00010: `tokens.name`, `scopes TEXT[]`
+(checked against git/api:read/api, non-empty, default `{git,api}` for old
+rows), `last_used_at`, `expires_at`, `revoked_at`. `UserByTokenHash` only
+returns live tokens of enabled users and fills `Identity.TokenID`/`Scopes`;
+`Identity.Allows(scope)` is true for non-token credentials (session, SSH key,
+bootstrap token) and `api` implies `api:read`.
+- Enforcement: httpsrv refuses a token without `git` (403, before the gate);
+  the web guards require `api:read` for safe methods and `api` otherwise,
+  for JSON and HTML alike (a bearer token on an HTML page counts).
+- `DBProvider.ByToken` records last use through an optional `TouchToken`,
+  at most once a minute per token.
+- Revocation is keyed by owner and token id, so a foreign id revokes nothing.
+- UI: one `tokens` template for `/account/tokens` and `/users/{id}/tokens`
+  (admin). `POST /setup/token` mints a `git`-only token and renders the
+  setup page with it in the credential snippet (no redirect, so the secret
+  is shown once). Password sign-in redirects to `/setup` when
+  `HasLiveCredentials` is false.
+- API: `GET/POST /api/tokens`, `DELETE /api/tokens/{tid}`; admin
+  `GET/POST /api/users/{id}/tokens`, `DELETE …/{tid}`. A bodiless admin POST
+  keeps the old behaviour (a `git`+`api` token named "token").
+- Tests: store contract (Mem + PG) for scopes, expiry, owner-only revoke,
+  touch, credentials check; web tests for scope matrix, list without secrets,
+  last use, own-only revoke (HTML + API), validation, admin robot tokens,
+  setup minting and the sign-in redirect; httpsrv refuses an API-only token.
+  Mutation-checked: API scope check, git scope check, owner-scoped revoke.
 ---
 
 ## 6. Testing

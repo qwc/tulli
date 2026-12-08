@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"reflect"
 	"testing"
 )
 
@@ -53,7 +54,7 @@ func TestDBProvider_ByPublicKey(t *testing.T) {
 	p := NewDBProvider(&fakeStore{byFP: map[string]Identity{"SHA256:abc": want}})
 
 	got, ok, err := p.ByPublicKey(context.Background(), "SHA256:abc")
-	if err != nil || !ok || got != want {
+	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ByPublicKey = %+v, ok=%v, err=%v; want %+v", got, ok, err, want)
 	}
 	if _, ok, _ := p.ByPublicKey(context.Background(), "SHA256:unknown"); ok {
@@ -69,7 +70,7 @@ func TestDBProvider_ByToken_HashesBeforeLookup(t *testing.T) {
 	p := NewDBProvider(fs)
 
 	got, ok, err := p.ByToken(context.Background(), "raw-token")
-	if err != nil || !ok || got != want {
+	if err != nil || !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("ByToken = %+v, ok=%v, err=%v; want %+v", got, ok, err, want)
 	}
 	// A lookup by the *raw* token (unhashed) must miss — proving we hashed.

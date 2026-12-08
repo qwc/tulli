@@ -32,6 +32,8 @@
 <p class="muted">Your password is managed by the company directory (LDAP).</p>
 {{end}}
 
+<p><a href="/account/tokens">Your tokens</a> for git and the API &middot; <a href="/setup">Set up git</a></p>
+
 <fieldset>
   <legend>Add an SSH public key</legend>
   <form method="post" action="/account/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">

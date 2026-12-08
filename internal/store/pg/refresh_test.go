@@ -11,6 +11,7 @@ var (
 	_ storetest.RefreshStore      = (*Store)(nil)
 	_ storetest.ScanCoverageStore = (*Store)(nil)
 	_ storetest.AccountStore      = (*Store)(nil)
+	_ storetest.TokenStore        = (*Store)(nil)
 )
 
 // The staged-refresh contract (spec §8.9) against a real Postgres: the same
@@ -23,6 +24,7 @@ func TestPG_RefreshContract(t *testing.T) {
 	}
 	defer s.Close()
 	t.Run("Accounts", func(t *testing.T) { storetest.Accounts(t, s) }) // first: wants no users yet
+	t.Run("Tokens", func(t *testing.T) { storetest.Tokens(t, s) })
 	t.Run("RefUpdates", func(t *testing.T) { storetest.RefUpdates(t, s) })
 	t.Run("RefreshScheduling", func(t *testing.T) { storetest.RefreshScheduling(t, s) })
 	t.Run("ScanCoverage", func(t *testing.T) { storetest.ScanCoverage(t, s) })

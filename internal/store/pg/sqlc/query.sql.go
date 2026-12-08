@@ -201,6 +201,48 @@ func (q *Queries) ConsumeAccountLink(ctx context.Context, arg ConsumeAccountLink
 	return user_id, err
 }
 
+const countLiveCredentials = `-- name: CountLiveCredentials :one
+SELECT
+  (SELECT count(*) FROM tokens t WHERE t.user_id = $1 AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW()))
+  + (SELECT count(*) FROM ssh_keys k WHERE k.user_id = $1) AS n
+`
+
+func (q *Queries) CountLiveCredentials(ctx context.Context, userID int64) (int32, error) {
+	row := q.db.QueryRow(ctx, countLiveCredentials, userID)
+	var n int32
+	err := row.Scan(&n)
+	return n, err
+}
+
+const createToken = `-- name: CreateToken :one
+
+INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at)
+VALUES ($1, $2, $3, $4, $5) RETURNING id
+`
+
+type CreateTokenParams struct {
+	UserID    int64
+	TokenHash string
+	Name      string
+	Scopes    []string
+	ExpiresAt pgtype.Timestamptz
+}
+
+// Scoped tokens (§5.1).
+func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createToken,
+		arg.UserID,
+		arg.TokenHash,
+		arg.Name,
+		arg.Scopes,
+		arg.ExpiresAt,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const currentDecision = `-- name: CurrentDecision :one
 SELECT decision FROM verdicts
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -974,6 +1016,49 @@ func (q *Queries) ListRepos(ctx context.Context) ([]ListReposRow, error) {
 	return items, nil
 }
 
+const listTokens = `-- name: ListTokens :many
+SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at
+FROM tokens WHERE user_id = $1 ORDER BY id
+`
+
+type ListTokensRow struct {
+	ID         int64
+	Name       string
+	Scopes     []string
+	AddedAt    pgtype.Timestamptz
+	LastUsedAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ListTokens(ctx context.Context, userID int64) ([]ListTokensRow, error) {
+	rows, err := q.db.Query(ctx, listTokens, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTokensRow
+	for rows.Next() {
+		var i ListTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Scopes,
+			&i.AddedAt,
+			&i.LastUsedAt,
+			&i.ExpiresAt,
+			&i.RevokedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsers = `-- name: ListUsers :many
 SELECT id, name, email, role, kind FROM users ORDER BY id
 `
@@ -1526,6 +1611,24 @@ func (q *Queries) ResolveRefUpdate(ctx context.Context, arg ResolveRefUpdatePara
 	return result.RowsAffected(), nil
 }
 
+const revokeToken = `-- name: RevokeToken :execrows
+UPDATE tokens SET revoked_at = $3 WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+`
+
+type RevokeTokenParams struct {
+	ID        int64
+	UserID    int64
+	RevokedAt pgtype.Timestamptz
+}
+
+func (q *Queries) RevokeToken(ctx context.Context, arg RevokeTokenParams) (int64, error) {
+	result, err := q.db.Exec(ctx, revokeToken, arg.ID, arg.UserID, arg.RevokedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setAuthSource = `-- name: SetAuthSource :exec
 UPDATE users SET auth_source = $2 WHERE id = $1
 `
@@ -1635,6 +1738,20 @@ UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW() WHERE id = $1
 
 func (q *Queries) SupersedeRefUpdate(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, supersedeRefUpdate, id)
+	return err
+}
+
+const touchToken = `-- name: TouchToken :exec
+UPDATE tokens SET last_used_at = $2 WHERE id = $1
+`
+
+type TouchTokenParams struct {
+	ID         int64
+	LastUsedAt pgtype.Timestamptz
+}
+
+func (q *Queries) TouchToken(ctx context.Context, arg TouchTokenParams) error {
+	_, err := q.db.Exec(ctx, touchToken, arg.ID, arg.LastUsedAt)
 	return err
 }
 
@@ -1866,19 +1983,23 @@ func (q *Queries) UserByID(ctx context.Context, id int64) (UserByIDRow, error) {
 }
 
 const userByTokenHash = `-- name: UserByTokenHash :one
-SELECT u.id, u.name, u.email, u.role, u.kind
+SELECT u.id, u.name, u.email, u.role, u.kind, t.id AS token_id, t.scopes
 FROM tokens t JOIN users u ON u.id = t.user_id
 WHERE t.token_hash = $1 AND u.disabled_at IS NULL
+  AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > NOW())
 `
 
 type UserByTokenHashRow struct {
-	ID    int64
-	Name  string
-	Email *string
-	Role  string
-	Kind  string
+	ID      int64
+	Name    string
+	Email   *string
+	Role    string
+	Kind    string
+	TokenID int64
+	Scopes  []string
 }
 
+// Only live tokens: not revoked, not expired, owner not disabled.
 func (q *Queries) UserByTokenHash(ctx context.Context, tokenHash string) (UserByTokenHashRow, error) {
 	row := q.db.QueryRow(ctx, userByTokenHash, tokenHash)
 	var i UserByTokenHashRow
@@ -1888,6 +2009,8 @@ func (q *Queries) UserByTokenHash(ctx context.Context, tokenHash string) (UserBy
 		&i.Email,
 		&i.Role,
 		&i.Kind,
+		&i.TokenID,
+		&i.Scopes,
 	)
 	return i, err
 }

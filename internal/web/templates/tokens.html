@@ -1,0 +1,58 @@
+{{define "content"}}
+{{with .Data}}
+<h1>{{if .Self}}Your tokens{{else}}Tokens of {{.Owner.Login}}{{end}}</h1>
+<p class="muted">Tokens are for machines: git fetches and the API. Make one per machine or job, with only
+   the scopes it needs, so you can revoke it alone. {{if .Self}}You sign in to this site with your password, not a token.{{end}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .NewSecret}}
+<div class="banner ok">
+  New token <strong>{{.NewName}}</strong>. Shown once; copy it now:
+  <br><code id="secret">{{.NewSecret}}</code>
+</div>
+{{end}}
+
+<table>
+  <thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th>State</th><th></th></tr></thead>
+  <tbody>
+  {{range .Tokens}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{range $i, $s := .Scopes}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}}</td>
+      <td>{{when .CreatedAt}}</td>
+      <td>{{when .LastUsedAt}}</td>
+      <td>{{if .ExpiresAt.IsZero}}never{{else}}{{when .ExpiresAt}}{{end}}</td>
+      <td>{{.State}}</td>
+      <td>{{if eq .State "live"}}
+        <form method="post" action="{{$.Data.Base}}/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="danger" type="submit">Revoke</button>
+        </form>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="7" class="muted">No tokens yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New token</legend>
+  <form method="post" action="{{.Base}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="grid2">
+      <div><label>Name</label><input type="text" name="name" placeholder="laptop, ci-runner-3, ..." maxlength="100" required></div>
+      <div><label>Expires</label>
+        <select name="expires_in_days">
+          <option value="0">never</option>
+          <option value="30">in 30 days</option>
+          <option value="90" selected>in 90 days</option>
+          <option value="365">in a year</option>
+        </select></div>
+    </div>
+    <label>Scopes</label>
+    <label><input type="checkbox" name="scope" value="git" checked> <code>git</code>: fetch through tulli</label>
+    <label><input type="checkbox" name="scope" value="api:read"> <code>api:read</code>: read the API (repos, verdicts, findings)</label>
+    <label><input type="checkbox" name="scope" value="api"> <code>api</code>: the API with {{if .Self}}your{{else}}this user's{{end}} full role ({{.Owner.Role}}), e.g. for tullictl</label>
+    <p><button class="primary" type="submit">Create token</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}

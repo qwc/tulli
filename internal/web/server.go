@@ -70,6 +70,8 @@ type Store interface {
 	RefreshStore
 	// Accounts (§5.1), see accounts.go.
 	auth.AccountStore
+	// Scoped tokens (§5.1), see tokens.go.
+	auth.TokenStore
 }
 
 type Server struct {
@@ -137,7 +139,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guard(auth.RoleReviewer, s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
-	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.createToken))
+	mux.HandleFunc("GET /api/tokens", s.guard(auth.RoleViewer, s.apiTokensList(false)))
+	mux.HandleFunc("POST /api/tokens", s.guard(auth.RoleViewer, s.apiTokensCreate(false)))
+	mux.HandleFunc("DELETE /api/tokens/{tid}", s.guard(auth.RoleViewer, s.apiTokensRevoke(false)))
+	mux.HandleFunc("GET /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensList(true)))
+	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensCreate(true)))
+	mux.HandleFunc("DELETE /api/users/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiTokensRevoke(true)))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
 	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 	mux.HandleFunc("POST /api/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
@@ -158,6 +165,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
 	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
 	mux.HandleFunc("GET /setup/tulli.gitconfig", s.guardHTML(auth.RoleViewer, s.setupDownload))
+	mux.HandleFunc("POST /setup/token", s.guardHTML(auth.RoleViewer, s.setupToken))
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/password", s.guardHTML(auth.RoleViewer, s.accountChangePassword))
 	mux.HandleFunc("POST /account/signout-all", s.guardHTML(auth.RoleViewer, s.accountSignOutAll))
@@ -168,7 +176,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /triage/{id}", s.guardHTML(auth.RoleReviewer, s.triageDecide))
 	mux.HandleFunc("GET /users", s.guardHTML(auth.RoleAdmin, s.usersPage))
 	mux.HandleFunc("POST /users", s.guardHTML(auth.RoleAdmin, s.usersCreate))
-	mux.HandleFunc("POST /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.usersMintToken))
+	mux.HandleFunc("GET /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.tokensPage(true)))
+	mux.HandleFunc("POST /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.tokensCreate(true)))
+	mux.HandleFunc("POST /users/{id}/tokens/{tid}/revoke", s.guardHTML(auth.RoleAdmin, s.tokensRevoke(true)))
+	mux.HandleFunc("GET /account/tokens", s.guardHTML(auth.RoleViewer, s.tokensPage(false)))
+	mux.HandleFunc("POST /account/tokens", s.guardHTML(auth.RoleViewer, s.tokensCreate(false)))
+	mux.HandleFunc("POST /account/tokens/{tid}/revoke", s.guardHTML(auth.RoleViewer, s.tokensRevoke(false)))
 	mux.HandleFunc("POST /users/{id}/keys", s.guardHTML(auth.RoleAdmin, s.usersAddKey))
 	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.usersUpdateProfile))
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
@@ -194,12 +207,25 @@ func (s *Server) guard(min auth.Role, h handlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusForbidden, "role "+string(id.Role)+" may not perform this action")
 			return
 		}
+		if sc := apiScope(r); !id.Allows(sc) {
+			writeErr(w, http.StatusForbidden, "this token lacks the "+string(sc)+" scope")
+			return
+		}
 		if !s.csrfOK(r) {
 			writeErr(w, http.StatusForbidden, "cookie-authenticated writes need the "+csrfHeader+" header; scripts should use a bearer token")
 			return
 		}
 		h(w, r, id)
 	}
+}
+
+// apiScope is the token scope a request needs: reads need api:read (which api
+// implies), anything that changes state needs api.
+func apiScope(r *http.Request) auth.Scope {
+	if safeMethod(r.Method) {
+		return auth.ScopeAPIRead
+	}
+	return auth.ScopeAPI
 }
 
 // authenticate resolves a request to an identity from either credential source:
@@ -573,24 +599,6 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Iden
 	}
 	s.audit(r, "user-create", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
 	writeJSON(w, http.StatusCreated, map[string]any{"id": uid})
-}
-
-func (s *Server) createToken(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
-	uid, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	raw, err := newToken()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "token generation failed")
-		return
-	}
-	if err := s.store.InsertToken(r.Context(), uid, auth.HashToken(raw)); err != nil {
-		writeErr(w, http.StatusInternalServerError, "store token failed")
-		return
-	}
-	// The raw token is shown once — only its hash is stored.
-	writeJSON(w, http.StatusCreated, map[string]any{"token": raw})
 }
 
 type addKeyReq struct {

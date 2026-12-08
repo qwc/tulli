@@ -15,7 +15,8 @@
 //	tullictl override <repoID> <ref|-> <fingerprint> <reason...>
 //	tullictl user-create  <role> <kind> <email|robot-name> [display name]
 //	tullictl password-link <userID>
-//	tullictl token-create <userID>
+//	tullictl token-create <userID> <name> <scopes> [days]
+//	tullictl tokens | token-new <name> <scopes> [days] | token-revoke <id>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
 //	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
@@ -30,6 +31,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 )
 
@@ -74,10 +76,26 @@ func main() {
 		err = needN(args, 1, "password-link <userID>", func() error {
 			return c.post("/api/users/"+args[0]+"/password-link", nil)
 		})
-	case "token-create":
-		err = needN(args, 1, "token-create <userID>", func() error {
-			return c.post("/api/users/"+args[0]+"/tokens", nil)
+	case "token-create": // admin: a token for any user (robots have no other way)
+		err = needN(args, 3, "token-create <userID> <name> <scopes> [days]", func() error {
+			body, err := tokenBody(args[1:])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/users/"+args[0]+"/tokens", body)
 		})
+	case "tokens":
+		err = c.get("/api/tokens")
+	case "token-new":
+		err = needN(args, 2, "token-new <name> <scopes> [days]", func() error {
+			body, err := tokenBody(args)
+			if err != nil {
+				return err
+			}
+			return c.post("/api/tokens", body)
+		})
+	case "token-revoke":
+		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/tokens/" + args[0]) })
 	case "refresh":
 		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/refresh", nil) })
 	case "update-approve", "update-reject", "update-promote-now":
@@ -207,7 +225,10 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   override      <repoID> <ref|-> <fingerprint> <reason...>
   user-create   <role> <kind> <email|robot-name> [display name]
   password-link <userID>                         (admin; one-time set-password link, 24h)
-  token-create  <userID>
+  tokens                                         (your tokens)
+  token-new     <name> <scopes> [days]           scopes: git,api:read,api; days: expiry (default never)
+  token-revoke  <tokenID>
+  token-create  <userID> <name> <scopes> [days]  (admin; e.g. a robot's git token)
   refresh       <repoID>                         (update now; changes are staged, not served)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>
@@ -215,4 +236,17 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   cooldown      <repoID> <duration|default>      (admin; e.g. 24h, 0 = as soon as scanned)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
+}
+
+// tokenBody builds a token request from <name> <scopes> [days].
+func tokenBody(args []string) (map[string]any, error) {
+	body := map[string]any{"name": args[0], "scopes": strings.Split(args[1], ",")}
+	if len(args) > 2 {
+		days, err := strconv.Atoi(args[2])
+		if err != nil {
+			return nil, fmt.Errorf("days: %w", err)
+		}
+		body["expires_in_days"] = days
+	}
+	return body, nil
 }

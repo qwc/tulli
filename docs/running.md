@@ -116,6 +116,25 @@ session). See [spec §5.1](prototype-spec-v2.md).
    `user-create admin human alice@example.org Alice`, then `password-link <id>`.
 3. Once a real admin exists, unset `TULLI_BOOTSTRAP_ADMIN_TOKEN`.
 
+**Tokens** are for machines: git fetches and the API. Everyone manages their
+own under **Account → Your tokens** (name, scopes, expiry, last used, revoke);
+admins manage anyone's under **Users → Tokens**, which is how robots get one.
+The secret is shown once. Scopes:
+
+| Scope | Allows |
+|---|---|
+| `git` | fetching through tulli |
+| `api:read` | reading the API (repos, verdicts, findings, your tokens) |
+| `api` | the API with the owner's full role, e.g. for `tullictl` (implies `api:read`) |
+
+A token without `git` gets `403` from the git endpoint; a token without `api`
+cannot change anything through the API. The **Setup** page creates a
+`git`-only token for the current machine and fills it into the
+`git credential approve` step; people who have neither a token nor an SSH key
+land there after signing in. Tokens issued before scopes existed keep
+`git` + `api`. With `tullictl`: `tokens`, `token-new laptop git 90`,
+`token-revoke <id>`, and for admins `token-create <userID> runner-1 git`.
+
 Passwords need at least 12 characters and are stored as argon2id hashes. After
 5 failed sign-ins for an account within 15 minutes, that account is refused
 until the window passes (20 per source address). Changing the password, or

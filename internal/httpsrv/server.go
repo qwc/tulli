@@ -103,6 +103,12 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
+	// A token must carry the git scope (spec §5.1): an API token leaked into
+	// a build log is not also a fetch credential, and vice versa.
+	if !id.Allows(auth.ScopeGit) {
+		http.Error(w, "this token has no git scope; create a git token on the tulli setup page", http.StatusForbidden)
+		return
+	}
 
 	adm, err := s.gate.Admit(r.Context(), ref, verb, id)
 	if err != nil {

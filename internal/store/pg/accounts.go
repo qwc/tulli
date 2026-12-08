@@ -149,3 +149,47 @@ func (s *Store) ListExternalUsers(ctx context.Context, provider string) ([]auth.
 	}
 	return out, nil
 }
+
+// Scoped tokens (§5.1).
+
+var _ auth.TokenStore = (*Store)(nil)
+
+func (s *Store) CreateToken(ctx context.Context, t auth.NewToken) (int64, error) {
+	scopes := make([]string, len(t.Scopes))
+	for i, sc := range t.Scopes {
+		scopes[i] = string(sc)
+	}
+	return s.q.CreateToken(ctx, sqlc.CreateTokenParams{UserID: t.UserID, TokenHash: t.Hash, Name: t.Name,
+		Scopes: scopes, ExpiresAt: pgTime(t.ExpiresAt)})
+}
+
+func (s *Store) ListTokens(ctx context.Context, userID int64) ([]auth.TokenInfo, error) {
+	rows, err := s.q.ListTokens(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]auth.TokenInfo, len(rows))
+	for i, r := range rows {
+		scopes := make([]auth.Scope, len(r.Scopes))
+		for k, sc := range r.Scopes {
+			scopes[k] = auth.Scope(sc)
+		}
+		out[i] = auth.TokenInfo{ID: r.ID, Name: r.Name, Scopes: scopes, CreatedAt: ts(r.AddedAt),
+			LastUsedAt: ts(r.LastUsedAt), ExpiresAt: ts(r.ExpiresAt), RevokedAt: ts(r.RevokedAt)}
+	}
+	return out, nil
+}
+
+func (s *Store) RevokeToken(ctx context.Context, userID, tokenID int64, at time.Time) (bool, error) {
+	n, err := s.q.RevokeToken(ctx, sqlc.RevokeTokenParams{ID: tokenID, UserID: userID, RevokedAt: pgTime(at)})
+	return n == 1, err
+}
+
+func (s *Store) TouchToken(ctx context.Context, tokenID int64, at time.Time) error {
+	return s.q.TouchToken(ctx, sqlc.TouchTokenParams{ID: tokenID, LastUsedAt: pgTime(at)})
+}
+
+func (s *Store) HasLiveCredentials(ctx context.Context, userID int64) (bool, error) {
+	n, err := s.q.CountLiveCredentials(ctx, userID)
+	return n > 0, err
+}

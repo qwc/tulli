@@ -15,6 +15,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"time"
 )
 
 // Role is the minimal authorization level (migration 00004). viewer reads;
@@ -45,6 +46,10 @@ type Identity struct {
 	Email  string // empty for robots and the bootstrap admin
 	Role   Role
 	Kind   Kind
+	// TokenID and Scopes are set when the request authenticated with a
+	// token; Allows checks them. Zero for sessions, SSH keys, anonymous.
+	TokenID int64
+	Scopes  []Scope
 }
 
 // Anonymous is the unauthenticated principal.
@@ -80,7 +85,11 @@ type Authenticator interface {
 }
 
 // DBProvider authenticates against the local database (the first provider).
-type DBProvider struct{ store Store }
+type DBProvider struct {
+	store Store
+	touch tokenToucher
+	log   func(err error) // reports last-used write failures (nil = ignore)
+}
 
 // NewDBProvider builds the local-database Authenticator.
 func NewDBProvider(store Store) *DBProvider { return &DBProvider{store: store} }
@@ -91,8 +100,24 @@ func (p *DBProvider) ByPublicKey(ctx context.Context, fingerprint string) (Ident
 	return p.store.UserByFingerprint(ctx, fingerprint)
 }
 
+// ByToken resolves a live token and records its last use (at most once a
+// minute per token, when the store supports it).
 func (p *DBProvider) ByToken(ctx context.Context, token string) (Identity, bool, error) {
-	return p.store.UserByTokenHash(ctx, HashToken(token))
+	id, ok, err := p.store.UserByTokenHash(ctx, HashToken(token))
+	if err != nil || !ok || id.TokenID == 0 {
+		return id, ok, err
+	}
+	if ts, can := p.store.(interface {
+		TouchToken(ctx context.Context, tokenID int64, at time.Time) error
+	}); can {
+		now := time.Now()
+		if p.touch.due(id.TokenID, now) {
+			if err := ts.TouchToken(ctx, id.TokenID, now); err != nil && p.log != nil {
+				p.log(err)
+			}
+		}
+	}
+	return id, true, nil
 }
 
 // HashToken hashes a bearer token for storage and lookup. Tokens are

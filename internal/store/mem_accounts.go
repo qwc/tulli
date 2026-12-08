@@ -192,3 +192,79 @@ func (m *Mem) ListExternalUsers(_ context.Context, provider string) ([]auth.Exte
 	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
 	return out, nil
 }
+
+// Scoped tokens (§5.1).
+
+type memToken struct {
+	userID int64
+	info   auth.TokenInfo
+}
+
+var _ auth.TokenStore = (*Mem)(nil)
+
+func (m *Mem) CreateToken(_ context.Context, t auth.NewToken) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, dup := m.tokens[t.Hash]; dup {
+		return 0, fmt.Errorf("token hash already exists")
+	}
+	if len(t.Scopes) == 0 {
+		return 0, fmt.Errorf("a token needs at least one scope")
+	}
+	m.nextTok++
+	m.tokens[t.Hash] = &memToken{userID: t.UserID, info: auth.TokenInfo{ID: m.nextTok, Name: t.Name,
+		Scopes: append([]auth.Scope(nil), t.Scopes...), CreatedAt: time.Now(), ExpiresAt: t.ExpiresAt}}
+	return m.nextTok, nil
+}
+
+func (m *Mem) ListTokens(_ context.Context, userID int64) ([]auth.TokenInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []auth.TokenInfo
+	for _, t := range m.tokens {
+		if t.userID == userID {
+			out = append(out, t.info)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) RevokeToken(_ context.Context, userID, tokenID int64, at time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tokens {
+		if t.info.ID == tokenID && t.userID == userID && t.info.RevokedAt.IsZero() {
+			t.info.RevokedAt = at
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (m *Mem) TouchToken(_ context.Context, tokenID int64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tokens {
+		if t.info.ID == tokenID {
+			t.info.LastUsedAt = at
+		}
+	}
+	return nil
+}
+
+func (m *Mem) HasLiveCredentials(_ context.Context, userID int64) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tokens {
+		if t.userID == userID && t.info.Live(time.Now()) {
+			return true, nil
+		}
+	}
+	for _, uid := range m.sshKeys {
+		if uid == userID {
+			return true, nil
+		}
+	}
+	return false, nil
+}

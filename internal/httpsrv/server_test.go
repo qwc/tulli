@@ -272,3 +272,26 @@ func TestServeRepos_UnsupportedAndBadPaths(t *testing.T) {
 		t.Errorf("too-short path status = %d, want 400", rr.Code)
 	}
 }
+
+// A token needs the git scope to fetch (spec §5.1); an API-only token is
+// refused before the gate, not downgraded to anonymous.
+func TestServeRepos_TokenWithoutGitScopeForbidden(t *testing.T) {
+	g := &fakeGate{admitFn: allow("/m/x.git")}
+	authr := fakeAuth{tokens: map[string]auth.Identity{
+		"api-only": {UserID: 5, TokenID: 1, Scopes: []auth.Scope{auth.ScopeAPI}},
+		"git":      {UserID: 6, TokenID: 2, Scopes: []auth.Scope{auth.ScopeGit}},
+	}}
+	srv := New(g, authr, &fakeHandoff{}, discardLogger())
+	for tok, want := range map[string]int{"api-only": http.StatusForbidden, "git": http.StatusOK} {
+		req := httptest.NewRequest("GET", "/repos/github.com/o/r/info/refs?service=git-upload-pack", nil)
+		req.SetBasicAuth("x", tok)
+		rr := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rr, req)
+		if rr.Code != want {
+			t.Errorf("%s token: status %d, want %d", tok, rr.Code, want)
+		}
+	}
+	if g.gotID.UserID != 6 {
+		t.Errorf("the API-only token reached the gate (last identity %+v)", g.gotID)
+	}
+}

@@ -448,7 +448,12 @@ func (s *Store) UserByTokenHash(ctx context.Context, tokenHash string) (auth.Ide
 	if err != nil {
 		return auth.Identity{}, false, err
 	}
-	return auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}, true, nil
+	scopes := make([]auth.Scope, len(r.Scopes))
+	for i, sc := range r.Scopes {
+		scopes[i] = auth.Scope(sc)
+	}
+	return auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email),
+		Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind), TokenID: r.TokenID, Scopes: scopes}, true, nil
 }
 
 // UserByID resolves a user id to its current identity (session re-resolve).

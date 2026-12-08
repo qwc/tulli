@@ -53,7 +53,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "users", "triage", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "forbidden"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, "templates/base.html", "templates/"+p+".html"))
@@ -133,6 +133,10 @@ func (s *Server) guardHTML(min auth.Role, h handlerFunc) http.HandlerFunc {
 		}
 		if roleRank(id.Role) < roleRank(min) {
 			s.render(w, r, http.StatusForbidden, "forbidden", id, "Forbidden", min)
+			return
+		}
+		if sc := apiScope(r); !id.Allows(sc) {
+			http.Error(w, "this token lacks the "+string(sc)+" scope", http.StatusForbidden)
 			return
 		}
 		if !s.csrfOK(r) {
@@ -215,6 +219,11 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 	s.limiter.succeed(login)
 	s.audit(r, "login", "success", a.Login, a.UserID, "provider", provider)
 	s.setSession(w, a.UserID, a.SessionEpoch)
+	// Someone with no token and no SSH key can't fetch yet: start at setup.
+	if has, err := s.store.HasLiveCredentials(r.Context(), a.UserID); err == nil && !has {
+		http.Redirect(w, r, "/setup", http.StatusSeeOther)
+		return
+	}
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -451,26 +460,6 @@ func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, me auth.Id
 }
 
 // --- admin: users ---
-
-func (s *Server) usersMintToken(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	uid, ok := pathIDVal(r)
-	if !ok {
-		http.NotFound(w, r)
-		return
-	}
-	raw, err := newToken()
-	if err != nil {
-		s.renderUsers(w, r, me, usersView{Error: "Token generation failed."})
-		return
-	}
-	if err := s.store.InsertToken(r.Context(), uid, auth.HashToken(raw)); err != nil {
-		s.renderUsers(w, r, me, usersView{Error: "Storing the token failed."})
-		return
-	}
-	// The raw token is displayed once; only its hash is stored.
-	name := strings.TrimSpace(r.FormValue("login"))
-	s.renderUsers(w, r, me, usersView{MintedToken: raw, MintedFor: name})
-}
 
 func (s *Server) usersAddKey(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	uid, ok := pathIDVal(r)

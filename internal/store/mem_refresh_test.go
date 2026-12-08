@@ -18,3 +18,7 @@ func TestMem_ScanCoverageContract(t *testing.T) { storetest.ScanCoverage(t, NewM
 var _ storetest.AccountStore = (*Mem)(nil)
 
 func TestMem_AccountsContract(t *testing.T) { storetest.Accounts(t, NewMem()) }
+
+var _ storetest.TokenStore = (*Mem)(nil)
+
+func TestMem_TokensContract(t *testing.T) { storetest.Tokens(t, NewMem()) }

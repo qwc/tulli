@@ -272,8 +272,6 @@ type userRow struct {
 type usersView struct {
 	Users       []userRow
 	Error       string
-	MintedToken string // shown once, right after minting
-	MintedFor   string
 	Link        string // set-password link, shown once
 	LinkFor     string
 	LinkExpires time.Time

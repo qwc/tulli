@@ -36,7 +36,8 @@ type Mem struct {
 	links    map[string]memLink     // account link token_hash -> link
 	extIDs   map[string]int64       // provider+NUL+subject -> user_id
 	sshKeys  map[string]int64       // fingerprint -> user_id
-	tokens   map[string]int64       // token_hash -> user_id
+	tokens   map[string]*memToken   // token_hash -> token
+	nextTok  int64
 	nextUser int64
 
 	// Deep lane (SBOM / CVE) — spec §8.5, triage/notify §6d.
@@ -128,7 +129,7 @@ func NewMem() *Mem {
 		links:         make(map[string]memLink),
 		extIDs:        make(map[string]int64),
 		sshKeys:       make(map[string]int64),
-		tokens:        make(map[string]int64),
+		tokens:        make(map[string]*memToken),
 		vulns:         make(map[string]int64),
 		vulnByID:      make(map[int64]memVuln),
 		comps:         make(map[string]int64),
@@ -488,12 +489,11 @@ func (m *Mem) InsertSSHKey(_ context.Context, userID int64, fingerprint, _ strin
 	return nil
 }
 
-// InsertToken registers a hashed HTTP token for a user.
-func (m *Mem) InsertToken(_ context.Context, userID int64, tokenHash string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.tokens[tokenHash] = userID
-	return nil
+// InsertToken registers a hashed HTTP token for a user (scopes git+api, the
+// pre-§5.1 default).
+func (m *Mem) InsertToken(ctx context.Context, userID int64, tokenHash string) error {
+	_, err := m.CreateToken(ctx, auth.NewToken{UserID: userID, Hash: tokenHash, Scopes: []auth.Scope{auth.ScopeGit, auth.ScopeAPI}})
+	return err
 }
 
 func (m *Mem) UserByFingerprint(_ context.Context, fingerprint string) (auth.Identity, bool, error) {
@@ -513,15 +513,17 @@ func (m *Mem) UserByFingerprint(_ context.Context, fingerprint string) (auth.Ide
 func (m *Mem) UserByTokenHash(_ context.Context, tokenHash string) (auth.Identity, bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	uid, ok := m.tokens[tokenHash]
-	if !ok {
+	t, ok := m.tokens[tokenHash]
+	if !ok || !t.info.Live(time.Now()) {
 		return auth.Identity{}, false, nil
 	}
-	a, ok := m.users[uid]
-	if a.Disabled != "" {
+	a, ok := m.users[t.userID]
+	if !ok || a.Disabled != "" {
 		return auth.Identity{}, false, nil
 	}
-	return a.Identity, ok, nil
+	id := a.Identity
+	id.TokenID, id.Scopes = t.info.ID, append([]auth.Scope(nil), t.info.Scopes...)
+	return id, true, nil
 }
 
 // UserByID resolves a user id to its current identity (session re-resolve).

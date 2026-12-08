@@ -27,6 +27,10 @@ type setupView struct {
 
 	// HTTPS credential step.
 	CredProtocol, CredHost, CredUser string
+	Token                            string // a git token just created here (shown once)
+	TokenName                        string
+	TokenError                       string
+	CanMint                          bool // a stored account (not the bootstrap admin)
 
 	Hosts        []string
 	AnyHost      bool // operator allows any host; Hosts is commonHosts
@@ -39,11 +43,15 @@ type setupView struct {
 // transport=ssh|https (default https) and bypass=<list>. GET only, no state.
 func (s *Server) buildSetup(r *http.Request, me auth.Identity) setupView {
 	q := r.URL.Query()
+	if r.Method == http.MethodPost {
+		q = r.Form // the token form carries transport and bypass along
+	}
 	v := setupView{
 		SSH:        q.Get("transport") == "ssh",
 		BypassText: strings.TrimSpace(q.Get("bypass")),
 		IsAdmin:    roleRank(me.Role) >= roleRank(auth.RoleAdmin),
 		CredUser:   me.Login,
+		CanMint:    me.UserID != 0,
 	}
 	var p settings.Provider = settings.Static{}
 	if s.settings != nil {
@@ -84,6 +92,34 @@ func (s *Server) buildSetup(r *http.Request, me auth.Identity) setupView {
 	v.DownloadQuery = dq.Encode()
 	v.ExampleClone = "https://" + v.Hosts[0] + "/"
 	return v
+}
+
+// setupToken creates a git-only token for this machine and shows the page
+// with it filled into the credential step.
+func (s *Server) setupToken(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	v := s.buildSetup(r, me)
+	owner, ok, err := s.store.AccountByID(r.Context(), me.UserID)
+	if err != nil || !ok {
+		v.TokenError = "The bootstrap admin has no stored account, so no tokens."
+		s.render(w, r, http.StatusBadRequest, "setup", me, "Setup", v)
+		return
+	}
+	name := strings.TrimSpace(r.FormValue("name"))
+	if name == "" {
+		name = "git"
+	}
+	raw, nt, err := s.mintToken(r, me, owner, tokenRequest{Name: name, Scopes: []string{string(auth.ScopeGit)}})
+	if err != nil {
+		v.TokenError = err.Error()
+		s.render(w, r, http.StatusBadRequest, "setup", me, "Setup", v)
+		return
+	}
+	v.Token, v.TokenName = raw, nt.Name
+	s.render(w, r, http.StatusOK, "setup", me, "Setup", v)
 }
 
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {

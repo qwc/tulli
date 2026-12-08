@@ -152,10 +152,15 @@ type SshKey struct {
 }
 
 type Token struct {
-	ID        int64
-	UserID    int64
-	TokenHash string
-	AddedAt   pgtype.Timestamptz
+	ID         int64
+	UserID     int64
+	TokenHash  string
+	AddedAt    pgtype.Timestamptz
+	Name       string
+	Scopes     []string
+	LastUsedAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+	RevokedAt  pgtype.Timestamptz
 }
 
 type Triage struct {

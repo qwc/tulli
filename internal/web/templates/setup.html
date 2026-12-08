@@ -46,14 +46,25 @@
 
 {{if not .SSH}}
 <fieldset>
-  <legend>3. Store your token</legend>
-  <p>Git sends the token from its credential helper. Replace <code>YOUR-TOKEN</code> with the token you sign in with;
-     it is never part of the config above.</p>
+  <legend>3. Store a token</legend>
+  {{if .TokenError}}<div class="banner err">{{.TokenError}}</div>{{end}}
+  {{if .Token}}
+  <div class="banner ok">Created the git token <strong>{{.TokenName}}</strong> for this machine. It is shown once and is already filled in below: run it now.</div>
+  {{else if .CanMint}}
+  <form method="post" action="/setup/token"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="transport" value="https"><input type="hidden" name="bypass" value="{{.BypassText}}">
+    <p>Create a token that can only fetch (<code>git</code> scope), one per machine:
+      <input type="text" name="name" placeholder="this machine's name" maxlength="100" style="width:auto">
+      <button class="primary" type="submit">Create git token</button></p>
+  </form>
+  <p class="muted">Or use one from <a href="/account/tokens">your tokens</a> in place of <code>YOUR-TOKEN</code>.</p>
+  {{end}}
+  <p>Git sends the token from its credential helper; it is never part of the config above.</p>
   <pre class="snippet" id="cred">git credential approve &lt;&lt;'EOF'
 protocol={{.CredProtocol}}
 host={{.CredHost}}
 username={{.CredUser}}
-password=YOUR-TOKEN
+password={{if .Token}}{{.Token}}{{else}}YOUR-TOKEN{{end}}
 EOF</pre>
   <button type="button" data-copy="cred">Copy</button>
   <p class="muted">This needs a credential helper (<code>git config --global credential.helper</code> prints one;
