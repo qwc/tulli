@@ -5,6 +5,25 @@
 **A customs house for the open-source code your builds pull from the internet.**
 (`tulli` is Finnish for *customs*.)
 
+<details>
+<summary>How do I say "tulli"?</summary>
+
+In IPA: **/ˈtulːi/**
+
+- **ˈ** (the *stress mark*, a small raised vertical line): stress the
+  syllable after it, so **TUL**-li.
+- **u**: a short "u", as in English *put* or *full*. It is not the long
+  "oo" of *tool*.
+- **lː** (the *length mark*, a colon made of two small triangles): hold
+  the "l" a moment longer. Finnish says double letters twice as long.
+- **i**: a short "ee", as in *see* but clipped.
+
+Without the symbols: say **TULL-lee**. It sounds like English *fully*
+with a "t" in place of the "f" and the "l" held a little longer. It
+does not sound like *tool-ee*.
+
+</details>
+
 tulli is a git proxy that sits between your builds and public upstream repos.
 It **mirrors** what you fetch, **keeps scanning** it, and **quarantines**
 repositories, branches or tags that turn bad. It then tells everyone who
