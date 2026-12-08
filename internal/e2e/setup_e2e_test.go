@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -103,7 +104,42 @@ func TestE2E_SetupPageConfigFetchesAsUser(t *testing.T) {
 			anon++
 		}
 	}
+	ver := userGit("", "version")
+	if !gitAtLeast(ver, 2, 46) {
+		// What the page promises for old git: proactiveAuth is ignored, the
+		// clone still works, anonymously.
+		t.Logf("%s predates http.proactiveAuth (2.46): checking the anonymous fallback", ver)
+		if asUser != 0 || anon == 0 {
+			t.Errorf("fetch events on old git: %d as the user, %d anonymous; want anonymous", asUser, anon)
+		}
+		return
+	}
 	if asUser == 0 || anon != 0 {
-		t.Errorf("fetch events: %d as the user, %d anonymous; want all as the user (%+v)", asUser, anon, s.st.Events())
+		t.Errorf("fetch events (%s): %d as the user, %d anonymous; want all as the user (%+v)", ver, asUser, anon, s.st.Events())
+	}
+}
+
+// gitAtLeast reports whether `git version` output (e.g. "git version 2.43.0"
+// or "git version 2.39.5 (Apple Git-154)") is at least major.minor.
+func gitAtLeast(version string, major, minor int) bool {
+	var ma, mi int
+	if _, err := fmt.Sscanf(strings.TrimPrefix(version, "git version "), "%d.%d", &ma, &mi); err != nil {
+		return false
+	}
+	return ma > major || (ma == major && mi >= minor)
+}
+
+func TestGitAtLeast(t *testing.T) {
+	for v, want := range map[string]bool{
+		"git version 2.55.0":                 true,
+		"git version 2.46.0":                 true,
+		"git version 2.43.0":                 false,
+		"git version 2.39.5 (Apple Git-154)": false,
+		"git version 3.0.0":                  true,
+		"garbage":                            false,
+	} {
+		if got := gitAtLeast(v, 2, 46); got != want {
+			t.Errorf("gitAtLeast(%q) = %v, want %v", v, got, want)
+		}
 	}
 }
