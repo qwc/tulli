@@ -14,6 +14,8 @@ func TestParseRequest(t *testing.T) {
 		{"info/refs", "/repos/github.com/octocat/Hello-World/info/refs", "github.com", "octocat/Hello-World", VerbInfoRefs, false},
 		{"upload-pack", "/repos/github.com/octocat/Hello-World/git-upload-pack", "github.com", "octocat/Hello-World", VerbUploadPack, false},
 		{"receive-pack recognised", "/repos/github.com/o/r/git-receive-pack", "github.com", "o/r", VerbReceivePack, false},
+		{"strips .git suffix", "/repos/github.com/o/r.git/info/refs", "github.com", "o/r", VerbInfoRefs, false},
+		{"strips .git suffix (upload-pack)", "/repos/github.com/o/r.git/git-upload-pack", "github.com", "o/r", VerbUploadPack, false},
 		{"deep path (subgroups)", "/repos/gitlab.com/grp/sub/proj/info/refs", "gitlab.com", "grp/sub/proj", VerbInfoRefs, false},
 		{"traversal rejected", "/repos/example.com/../etc/info/refs", "", "", "", true},
 		{"dot segment rejected", "/repos/example.com/./x/info/refs", "", "", "", true},

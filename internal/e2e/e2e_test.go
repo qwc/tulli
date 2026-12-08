@@ -535,3 +535,19 @@ func TestE2E_UpstreamHostAllowlist(t *testing.T) {
 
 	run(t, "", "git", "clone", "-q", s.ts.URL+"/repos/allowed.example/acme/widget", filepath.Join(t.TempDir(), "ok"))
 }
+
+// "repo" and "repo.git" over HTTP are one upstream repo: a single mirror and
+// a single repo row, as over SSH.
+func TestE2E_DotGitSuffixSameMirror(t *testing.T) {
+	up := t.TempDir()
+	makeUpstream(t, filepath.Join(up, "example.com/acme/widget"), "one mirror\n")
+	s := newStack(t, "file://"+up, noopScanner{})
+	run(t, "", "git", "clone", "-q", s.ts.URL+"/repos/example.com/acme/widget", filepath.Join(t.TempDir(), "a"))
+	run(t, "", "git", "clone", "-q", s.ts.URL+"/repos/example.com/acme/widget.git", filepath.Join(t.TempDir(), "b"))
+	if n := s.st.RepoCount(); n != 1 {
+		t.Errorf("RepoCount = %d, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(s.mirrors, "example.com/acme/widget.git.git")); err == nil {
+		t.Errorf("a second mirror widget.git.git was created")
+	}
+}

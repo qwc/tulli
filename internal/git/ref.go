@@ -57,7 +57,7 @@ func (r RepoRef) UpstreamURL(base string) string {
 // ParseRequest splits a request path like
 //
 //	/repos/github.com/owner/repo/info/refs
-//	/repos/github.com/owner/repo/git-upload-pack
+//	/repos/github.com/owner/repo.git/git-upload-pack
 //
 // into the RepoRef and the git verb. It rejects path traversal and malformed
 // inputs. The dumb-HTTP endpoints (HEAD, objects/…) are not supported — tulli is
@@ -80,7 +80,9 @@ func ParseRequest(urlPath string) (ref RepoRef, verb string, err error) {
 		return ref, "", ErrUnsupported
 	}
 
-	ref, err = refFromPath(repoPart)
+	// "repo" and "repo.git" are the same upstream repo: one mirror, one scan
+	// history (ParseSSHCommand does the same).
+	ref, err = refFromPath(strings.TrimSuffix(repoPart, ".git"))
 	return ref, verb, err
 }
 
