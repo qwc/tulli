@@ -291,6 +291,11 @@ auto-block** (§6.6) — they go to triage, never the gate.
 - **Made visible (presentable).** A **read-only vulnerabilities section on the
   repo detail page** (purl→CVE→severity→fix, marked "does not block — triage in
   6d"). Triage *actions* (accept/dismiss/quarantine) are 6d.
+- **Advisory links.** The advisory ID on the repo page and the triage queue links
+  to its public description, derived from the ID alone (`internal/web/advisory.go`):
+  `CVE-*` → NVD, `GHSA-*` → GitHub Advisory Database, anything else → osv.dev.
+  The repo API carries it as `advisory_url`. Storing Trivy's own `PrimaryURL` /
+  `References` is #52.
 - **Demo packaging.** Trivy binary + a **pre-warmed vuln DB baked into the Docker
   image** so the live demo is fast/offline (decided over runtime download).
 - **Tests.** Parser unit test from a Trivy JSON fixture; DeepWorker pipeline with

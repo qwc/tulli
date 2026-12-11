@@ -29,8 +29,9 @@ var templateFS embed.FS
 // untrusted upstream data (paths, rule text), so this is load-bearing.
 func parseTemplates() map[string]*template.Template {
 	funcs := template.FuncMap{
-		"canReview": func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleReviewer) },
-		"canAdmin":  func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleAdmin) },
+		"advisoryURL": advisoryURL,
+		"canReview":   func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleReviewer) },
+		"canAdmin":    func(r auth.Role) bool { return roleRank(r) >= roleRank(auth.RoleAdmin) },
 		"when": func(t any) string { // timestamps for display, UTC to the minute
 			switch v := t.(type) {
 			case time.Time:

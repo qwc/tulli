@@ -377,6 +377,7 @@ type vulnView struct {
 	PURL         string `json:"purl"`
 	Source       string `json:"source"`
 	SourceID     string `json:"source_id"`
+	AdvisoryURL  string `json:"advisory_url,omitempty"`
 	Severity     string `json:"severity"`
 	Summary      string `json:"summary,omitempty"`
 	ToolSeverity string `json:"tool_severity,omitempty"`
@@ -456,7 +457,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		vulns = append(vulns, vulnView{
 			TriageID: m.TriageID, Ref: m.Ref, PURL: m.PURL, Source: m.Source, SourceID: m.SourceID,
 			Severity: m.Severity, Summary: m.Summary, ToolSeverity: m.ToolSeverity,
-			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus,
+			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus, AdvisoryURL: advisoryURL(m.SourceID),
 		})
 	}
 	refresh, err := s.buildRefreshView(ctx, id)
