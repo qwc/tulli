@@ -348,7 +348,7 @@ func (s *Server) renderWebhooks(w http.ResponseWriter, r *http.Request, me auth.
 	}
 	v.Hooks, v.Formats, v.Events = list, webhook.Formats, webhook.EventTypes
 	if v.Form.Format == "" {
-		v.Form = webhook.Webhook{Format: webhook.FormatMatrix, Events: slices.Clone(webhook.EventTypes), Enabled: true}
+		v.Form = webhook.Webhook{Format: webhook.FormatMatrix, Events: slices.Clone(webhook.DefaultEventTypes), Enabled: true}
 	}
 	s.render(w, r, status, "webhooks", me, "Webhooks", v)
 }

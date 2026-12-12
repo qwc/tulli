@@ -633,8 +633,8 @@ text/plain UTF-8 quoted-printable with a Q-encoded subject, `Message-ID`,
   injection; the notifier's per-recipient behaviour; web: mailed link equals
   the shown one and works, a failing relay still shows the link, admin-only
   test mail.
-- Webhooks and payload files: see *Webhooks* below. Still open in #5: the
-  `audit` webhook event, digest cadence.
+- Webhooks and payload files: see *Webhooks* below. Still open in #5: digest
+  cadence.
 
 **Logging (spec §5.1).** `internal/logging`: `New(w, Config)` builds a text or
 ECS-JSON slog handler (ReplaceAttr renames time/level/msg/err to
@@ -679,6 +679,13 @@ handler stores the client address there for every request). An optional
   unresolvable secret retried (30 s doubling to 6 h, `Retry-After` honoured)
   until 24 h after creation; other statuses fail at once. The secret is
   scrubbed from `last_error`. Finished rows are pruned after 30 days.
+- `audit` events: `logging.WithAuditSink(log, sink)` wraps the logger's
+  handler; every audit record (also through `With` loggers) reaches
+  `Dispatcher.AuditRecord` as flat ECS fields (errors as strings). That only
+  queues (1000, drop + warn when full); `drainAudit`, started by `Run`, emits
+  `AuditEvent`s. main wraps the logger right after creating the dispatcher,
+  so the web server and the LDAP sync log through it. The new-webhook form
+  preselects quarantine and triage.pending only.
 - Storage: migration 00011 (`webhooks`, `webhook_deliveries`), Mem + PG, one
   contract (`storetest.Webhooks`). Disabling a webhook cancels its pending
   deliveries (test events excepted); deleting cascades. Redeliver makes a row

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/core"
@@ -40,7 +41,12 @@ type Dispatcher struct {
 	log     *slog.Logger
 	now     func() time.Time
 	wake    chan struct{}
+	audit   chan map[string]any // audit records waiting for the outbox
+	dropped atomic.Int64        // audit records dropped because audit was full
 }
+
+// auditQueue bounds the audit records waiting to be written to the outbox.
+const auditQueue = 1000
 
 // NewDispatcher builds a dispatcher. webBase is the public web UI URL for
 // links in messages ("" = no links).
@@ -54,9 +60,41 @@ func NewDispatcher(store Store, secrets SecretResolver, webBase string, log *slo
 			// Redirects are not followed (§5.2): a 3xx is a failed attempt.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		log:  log,
-		now:  time.Now,
-		wake: make(chan struct{}, 1),
+		log:   log,
+		now:   time.Now,
+		wake:  make(chan struct{}, 1),
+		audit: make(chan map[string]any, auditQueue),
+	}
+}
+
+// AuditRecord implements logging.AuditSink. It never blocks the caller: the
+// record is queued for the outbox, and dropped (with a warning) when the queue
+// is full. stdout and the audit file get every record regardless.
+func (d *Dispatcher) AuditRecord(_ context.Context, fields map[string]any) {
+	select {
+	case d.audit <- fields:
+	default:
+		if d.dropped.Add(1) == 1 {
+			d.log.Warn("webhook: audit queue full; dropping audit events for webhooks (stdout and the audit file still have them)")
+		}
+	}
+}
+
+// drainAudit writes queued audit records to the outbox. A record no webhook
+// subscribes to costs one query and writes nothing.
+func (d *Dispatcher) drainAudit(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case f := <-d.audit:
+			if _, err := d.Emit(ctx, AuditEvent(f, d.webBase, d.now()), 0); err != nil {
+				d.log.Error("webhook: audit event not queued", "err", err)
+			}
+			if n := d.dropped.Swap(0); n > 0 {
+				d.log.Warn("webhook: audit events were dropped", "count", n)
+			}
+		}
 	}
 }
 
@@ -164,6 +202,7 @@ func (d *Dispatcher) SendTest(ctx context.Context, h Webhook) (string, error) {
 // Run sends due deliveries until ctx ends: on every Emit, and every few
 // seconds for retries and for rows another process wrote.
 func (d *Dispatcher) Run(ctx context.Context) {
+	go d.drainAudit(ctx)
 	t := time.NewTicker(pollEvery)
 	defer t.Stop()
 	lastPrune := time.Time{}

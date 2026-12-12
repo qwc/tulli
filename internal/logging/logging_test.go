@@ -130,3 +130,47 @@ func TestConfig(t *testing.T) {
 		}
 	}
 }
+
+type recSink struct{ got []map[string]any }
+
+func (r *recSink) AuditRecord(_ context.Context, f map[string]any) { r.got = append(r.got, f) }
+
+// The audit sink (webhooks, spec §5.2) gets every audit record, also through
+// derived loggers, and nothing else; stdout keeps getting everything.
+func TestWithAuditSink(t *testing.T) {
+	var buf bytes.Buffer
+	base, _, err := New(&buf, Config{Format: "json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sink := &recSink{}
+	log := WithAuditSink(base, sink).With("component", "web")
+
+	log.Info("ordinary line", "x", 1)
+	Audit(WithSourceIP(context.Background(), "203.0.113.7"), log, "token-revoke", Success,
+		"user.name", "ann", "token.id", int64(4), "err", errors.New("none"))
+	log.With("event.dataset", AuditDataset).Info("audit via With", "event.action", "custom")
+
+	if len(sink.got) != 2 {
+		t.Fatalf("sink got %d records, want 2 (audit only): %v", len(sink.got), sink.got)
+	}
+	f := sink.got[0]
+	for k, want := range map[string]any{
+		"event.action": "token-revoke", "event.outcome": "success", "event.category": "iam",
+		"event.dataset": AuditDataset, "user.name": "ann", "token.id": int64(4),
+		"source.ip": "203.0.113.7", "component": "web", "error.message": "none",
+	} {
+		if got := f[k]; got != want {
+			t.Errorf("%s = %#v, want %#v", k, f[k], want)
+		}
+	}
+	if f["@timestamp"] == "" || f["message"] != "audit: token-revoke success" {
+		t.Errorf("record = %v", f)
+	}
+	if sink.got[1]["event.action"] != "custom" {
+		t.Errorf("audit via With: %v", sink.got[1])
+	}
+	if n := len(lines(t, buf.Bytes())); n != 3 {
+		t.Errorf("stdout got %d lines, want all 3", n)
+	}
+}

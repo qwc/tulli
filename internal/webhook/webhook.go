@@ -37,11 +37,16 @@ var Formats = []Format{FormatJSON, FormatMatrix, FormatNtfy}
 const (
 	TypeQuarantine    = "quarantine"
 	TypeTriagePending = "triage.pending"
+	TypeAudit         = "audit"
 	TypeTest          = "test"
 )
 
 // EventTypes lists the subscribable event types.
-var EventTypes = []string{TypeQuarantine, TypeTriagePending}
+var EventTypes = []string{TypeQuarantine, TypeTriagePending, TypeAudit}
+
+// DefaultEventTypes is what a new webhook form preselects: audit is opt-in,
+// since it is noisy in a chat room.
+var DefaultEventTypes = []string{TypeQuarantine, TypeTriagePending}
 
 // Webhook is one configured sink (a webhooks row).
 type Webhook struct {

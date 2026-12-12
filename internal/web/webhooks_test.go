@@ -254,3 +254,45 @@ func readAll(resp *http.Response) string {
 	b, _ := io.ReadAll(resp.Body)
 	return string(b)
 }
+
+// An admin action through the API ends up as an audit webhook event, through
+// the same logger the audit stream uses (spec §5.2).
+func TestAudit_ReachesAuditWebhook(t *testing.T) {
+	buf := &syncBuf{}
+	base, _, _ := logging.New(buf, logging.Config{Format: "json"})
+	mem := store.NewMem()
+	d := webhook.NewDispatcher(mem, webhook.SecretResolver{}, "", base)
+	siem, err := mem.CreateWebhook(t.Context(), webhook.Webhook{Name: "siem", Format: webhook.FormatJSON,
+		URL: "http://127.0.0.1:1/unused", Events: []string{webhook.TypeAudit}, Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go d.Run(ctx)
+
+	log := logging.WithAuditSink(base, d)
+	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("k"), false, log).WithWebhooks(d)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	if code, body := req(t, ts, "POST", "/api/webhooks", adminTok, map[string]any{"name": "phone", "format": "ntfy",
+		"url": "https://ntfy.example.org", "target": "t", "events": []string{"quarantine"}}); code != http.StatusCreated {
+		t.Fatalf("create webhook: %d %s", code, body)
+	}
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		ds, _ := mem.ListDeliveries(t.Context(), siem.ID, 10)
+		for _, dl := range ds {
+			if dl.EventType == webhook.TypeAudit && strings.Contains(string(dl.Payload), `"event.action":"webhook-create"`) &&
+				strings.Contains(string(dl.Payload), `"user.name":"bootstrap-admin"`) {
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no webhook-create audit delivery; deliveries: %+v", ds)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}

@@ -207,7 +207,12 @@ Each one gets the events it subscribes to:
 - `quarantine`: tulli quarantined a repository or ref (with who fetched it,
   by login; email addresses are not sent);
 - `triage.pending`: a scan added findings to the review queue, or upstream
-  moved a tag that now waits for a reviewer.
+  moved a tag that now waits for a reviewer;
+- `audit`: every audit record (sign-ins, blocks, waivers, token and user
+  changes, ...) with its ECS fields. Not preselected: it is noisy in a chat
+  room, and meant for a SIEM or log collector. stdout and
+  `TULLI_AUDIT_LOG_FILE` stay the complete record; under a flood, the webhook
+  feed may drop events.
 
 **Matrix.** Create a bot account, invite it to the room, and get its access
 token (Element: Settings → Help & About → Access token, or a login through

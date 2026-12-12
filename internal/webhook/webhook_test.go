@@ -246,3 +246,28 @@ func TestBackoffAndRetryAfter(t *testing.T) {
 		t.Error("garbage Retry-After accepted")
 	}
 }
+
+func TestAuditEvent(t *testing.T) {
+	ev := AuditEvent(map[string]any{
+		"@timestamp": "2026-12-12T12:00:00Z", "message": "audit: login failure", "event.dataset": "tulli.audit",
+		"event.action": "login", "event.outcome": "failure", "event.category": "authentication",
+		"user.name": "eve@x.example", "source.ip": "203.0.113.9", "event.reason": "bad\npassword",
+	}, "https://t.example", time.Now())
+	if ev.Type != TypeAudit || ev.Priority != "low" || ev.Title != "tulli audit: login failure" {
+		t.Errorf("event = %+v", ev)
+	}
+	if ev.Text != "login failure by eve@x.example event.reason=bad password source.ip=203.0.113.9" {
+		t.Errorf("text = %q", ev.Text)
+	}
+	var data map[string]any
+	if err := json.Unmarshal(ev.Data, &data); err != nil || data["source.ip"] != "203.0.113.9" || data["event.action"] != "login" {
+		t.Errorf("data = %s %v", ev.Data, err)
+	}
+	long := AuditEvent(map[string]any{"event.action": "x", "event.reason": strings.Repeat("a", 2000)}, "", time.Now())
+	if len(long.Text) > maxAuditText+len("…") {
+		t.Errorf("text not bounded: %d bytes", len(long.Text))
+	}
+	if _, err := Normalize(Webhook{Name: "siem", Format: FormatJSON, URL: "https://siem.example/in", Events: []string{TypeAudit}}); err != nil {
+		t.Errorf("audit subscription rejected: %v", err)
+	}
+}

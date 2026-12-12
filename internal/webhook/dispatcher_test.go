@@ -316,3 +316,49 @@ func TestDispatcher_Triage(t *testing.T) {
 		t.Errorf("bodies = %v", rcv.bodies)
 	}
 }
+
+// Audit records reach webhooks subscribed to audit (and only those), without
+// ever blocking the logging path.
+func TestDispatcher_AuditRecords(t *testing.T) {
+	siem := newReceiver(t)
+	mem, d, _, h := setup(t, webhook.Webhook{Name: "siem", Format: webhook.FormatJSON, URL: "http://x",
+		Events: []string{webhook.TypeAudit}, Enabled: true}, nil)
+	h.URL = siem.srv.URL
+	_, _, _ = mem.UpdateWebhook(context.Background(), h)
+	room, _ := mem.CreateWebhook(context.Background(), webhook.Webhook{Name: "room", Format: webhook.FormatJSON,
+		URL: siem.srv.URL, Events: []string{webhook.TypeQuarantine}, Enabled: true})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.Run(ctx)
+	d.AuditRecord(ctx, map[string]any{"event.action": "repo-block", "event.outcome": "success", "user.name": "ann"})
+
+	deadline := time.Now().Add(5 * time.Second)
+	for siem.count() == 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if siem.count() != 1 || !strings.Contains(siem.bodies[0], `"type":"audit"`) || !strings.Contains(siem.bodies[0], `"event.action":"repo-block"`) {
+		t.Fatalf("siem got %d requests: %v", siem.count(), siem.bodies)
+	}
+	if ds, _ := mem.ListDeliveries(context.Background(), room.ID, 10); len(ds) != 0 {
+		t.Errorf("a webhook without the audit subscription got %d deliveries", len(ds))
+	}
+}
+
+func TestDispatcher_AuditNeverBlocks(t *testing.T) {
+	_, d, _, _ := setup(t, webhook.Webhook{Name: "j", Format: webhook.FormatJSON, URL: "http://x",
+		Events: []string{webhook.TypeAudit}, Enabled: true}, nil)
+	// Nobody drains (Run not started): far more records than the queue holds.
+	done := make(chan struct{})
+	go func() {
+		for range 5000 {
+			d.AuditRecord(context.Background(), map[string]any{"event.action": "login"})
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AuditRecord blocked with a full queue")
+	}
+}

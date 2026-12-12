@@ -194,3 +194,68 @@ func Audit(ctx context.Context, log *slog.Logger, action, outcome string, attrs 
 	}
 	log.InfoContext(ctx, "audit: "+action+" "+outcome, append(base, attrs...)...)
 }
+
+// AuditSink receives every audit record as flat ECS fields (the same keys as
+// the JSON output, with @timestamp and message). It is called on the logging
+// path, so it must not block; the webhook dispatcher queues the record.
+type AuditSink interface {
+	AuditRecord(ctx context.Context, fields map[string]any)
+}
+
+// WithAuditSink returns a logger that also hands audit records to sink
+// (the audit webhook event, spec §5.2). Loggers derived from it (With,
+// WithGroup) keep doing so.
+func WithAuditSink(l *slog.Logger, sink AuditSink) *slog.Logger {
+	return slog.New(&sinkHandler{Handler: l.Handler(), sink: sink})
+}
+
+type sinkHandler struct {
+	slog.Handler
+	sink    AuditSink
+	attrs   []slog.Attr // from WithAttrs, part of every record
+	isAudit bool
+}
+
+func (s *sinkHandler) Handle(ctx context.Context, r slog.Record) error {
+	err := s.Handler.Handle(ctx, r)
+	if s.isAudit || isAuditRecord(r) {
+		fields := map[string]any{
+			"@timestamp": r.Time.UTC().Format(time.RFC3339Nano),
+			"message":    r.Message,
+		}
+		add := func(a slog.Attr) bool {
+			a.Value = a.Value.Resolve()
+			if a.Key == "err" || a.Key == "error" {
+				a.Key = "error.message"
+			}
+			v := a.Value.Any()
+			if e, ok := v.(error); ok { // errors marshal to {} otherwise
+				v = e.Error()
+			}
+			fields[a.Key] = v
+			return true
+		}
+		for _, a := range s.attrs {
+			add(a)
+		}
+		r.Attrs(add)
+		s.sink.AuditRecord(ctx, fields)
+	}
+	return err
+}
+
+func (s *sinkHandler) WithAttrs(as []slog.Attr) slog.Handler {
+	aud := s.isAudit
+	for _, a := range as {
+		if a.Key == "event.dataset" && a.Value.String() == AuditDataset {
+			aud = true
+		}
+	}
+	return &sinkHandler{Handler: s.Handler.WithAttrs(as), sink: s.sink,
+		attrs: append(append([]slog.Attr(nil), s.attrs...), as...), isAudit: aud}
+}
+
+// WithGroup keeps the sink; grouped attributes are not used by audit records.
+func (s *sinkHandler) WithGroup(name string) slog.Handler {
+	return &sinkHandler{Handler: s.Handler.WithGroup(name), sink: s.sink, attrs: s.attrs, isAudit: s.isAudit}
+}

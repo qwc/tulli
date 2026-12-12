@@ -452,6 +452,10 @@ the text formats render a one-line summary plus a link to the web UI
   (§8.9).
 - `audit`: the audit stream (§5.1, *Logging*) pushed out, one event per record,
   `data` = the ECS fields. Opt-in per webhook; it is noisy in a chat room.
+  Records are handed over from the logger without waiting for the database:
+  a bounded queue (1000) feeds the outbox, and when it is full, records are
+  dropped for webhooks with a warning. stdout and the audit file always get
+  every record, so the webhook is a convenience feed, not the audit of record.
 - `test`: sent only by the test endpoint.
 
 New types are added as needed; promotions, scan completions and the like are

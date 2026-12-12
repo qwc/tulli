@@ -257,6 +257,9 @@ func run(log *slog.Logger, cfg runConfig) int {
 	}, opSettings.WebURL, log)
 	notifier = notify.Multi{notifier, hooks}
 	go hooks.Run(ctx)
+	// Audit records also become audit webhook events (opt-in per webhook).
+	// Everything built from here on logs through this logger.
+	log = logging.WithAuditSink(log, hooks)
 	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m)
 	worker := scan.NewWorker(scan.NewGitleaks(), st, git.RefsContaining, reconciler, log)
 	go worker.Run(ctx)

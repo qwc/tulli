@@ -198,6 +198,45 @@ func TestEvent(h Webhook, webBase string, now time.Time) Event {
 	return ev
 }
 
+// auditSkip are fields every audit record has, left out of the text summary.
+var auditSkip = map[string]bool{
+	"@timestamp": true, "message": true, "ecs.version": true, "service.name": true, "log.level": true,
+	"event.dataset": true, "event.kind": true, "event.category": true, "event.action": true, "event.outcome": true,
+}
+
+// maxAuditText bounds the one-line summary of an audit event.
+const maxAuditText = 500
+
+// AuditEvent builds an audit event from an audit record's ECS fields
+// (logging.AuditSink). data is the record as is.
+func AuditEvent(fields map[string]any, webBase string, now time.Time) Event {
+	ev := newEvent("", TypeAudit, now, fields)
+	action, _ := fields["event.action"].(string)
+	outcome, _ := fields["event.outcome"].(string)
+	user, _ := fields["user.name"].(string)
+	ev.Title = oneLine("tulli audit: " + action + " " + outcome)
+	keys := slices.Sorted(maps.Keys(fields))
+	parts := []string{}
+	if user != "" {
+		parts = append(parts, "by "+user)
+	}
+	for _, k := range keys {
+		if auditSkip[k] || k == "user.name" {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%s=%v", k, fields[k]))
+	}
+	text := oneLine(action + " " + outcome + " " + strings.Join(parts, " "))
+	if len(text) > maxAuditText {
+		text = text[:maxAuditText] + "…"
+	}
+	ev.Text = text
+	ev.Link = link(webBase, "/")
+	ev.Tags = []string{"memo", "tulli"}
+	ev.Priority = "low"
+	return ev
+}
+
 func short(sha string) string {
 	if sha == "" {
 		return "(none)"
