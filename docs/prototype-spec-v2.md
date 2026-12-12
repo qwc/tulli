@@ -717,8 +717,8 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
     `POST /api/triage/{id}` for a CVE decision; secrets are decided through
     `POST /api/repos/{id}/overrides` (waive) and `/acks` (confirm). Nothing in
     triage is web-only any more (#50).
-  - Later: path/ref categories (Stage 1 facets) and bulk decisions on a
-    filtered view, each decision still recorded one by one.
+  - Later: bulk decisions on a filtered view, each decision still recorded
+    one by one (path/ref categories: below).
 - **Waivers are addressable objects (#50, decided 2026-12-12).** An override
   is identified by repo, scope (`ref`, empty = repo-wide) and key (`leak:<id>`
   or a fingerprint): one row per triple (migration 00015 merges existing
@@ -731,6 +731,35 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
   ≤ `TULLI_RECONCILE_INTERVAL`), audited `finding-waive-undo`. The repo page
   lists the waivers with a remove button; tullictl gets `overrides` and
   `override-rm`.
+- **Categories (Stage 1 facets, decided 2026-12-12).** Two automatic labels
+  help a reviewer see what matters first. They are **view-only**: they sort,
+  filter and badge, and never waive, unblock or change a verdict; a secret in
+  `docs/` still blocks until a human waives it.
+  - **Ref class**, per ref (a staged `refs/tulli/incoming/…` ref counts as the
+    ref it stages): `default` (the mirror's HEAD branch; `main`/`master` if
+    HEAD is unknown), `release` (a tag like `v1.2`, `1.2.3`, `v2.0.0-rc1`),
+    `tag` (any other tag), `branch` (any other branch), `other`.
+  - **Path class**, per file path, by its directories and file name
+    (case-insensitive): `vendor` (vendor/, node_modules/, third_party/),
+    `test` (test(s)/, __tests__/, testdata/, fixture(s)/, spec(s)/, mock(s)/,
+    e2e/; `*_test.*`, `*.test.*`, `*.spec.*`, `test_*`), `example`
+    (example(s)/, sample(s)/, demo(s)/, template(s)/; `*.example`,
+    `*.sample`, `*.template`, `*.dist`, e.g. `.env.example`), `docs`
+    (doc(s)/, documentation/; `*.md`, `*.rst`, `*.adoc`, `README*`), else
+    `code`. The first matching class in that order wins.
+  - **Per secret group:** its path class is `code` if any occurrence is in
+    code, otherwise the class of its first path; anything but `code` shows a
+    *likely example* badge naming the class. Its ref classes are the set over
+    its refs.
+  - **Triage:** filters `ref` (default, release, tag, branch) and `path`
+    (code, test, docs, example, vendor), bookmarkable like the others. `ref`
+    applies to every kind (a secret matches if any of its refs does); `path`
+    applies to secrets only, so setting it hides CVEs and held tags. Within a
+    repo, secrets sort code before likely examples, then default/release refs
+    before other branches and tags, then severity. The repo page shows the
+    same badges. The API carries `path_class` and `ref_classes`.
+  - **Later (Stage 3, maybe):** operator-defined rules, never read from the
+    repo.
 - **Full rescan (#59, decided 2026-12-12).** A reviewer can rescan a repo's
   whole history; the result atomically replaces that scanner's findings of
   the repo (waivers stay, being keyed by fingerprint or leak). A finding the
