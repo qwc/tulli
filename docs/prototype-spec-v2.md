@@ -717,8 +717,7 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
     `POST /api/triage/{id}` for a CVE decision; secrets are decided through
     `POST /api/repos/{id}/overrides` (waive) and `/acks` (confirm). Nothing in
     triage is web-only any more (#50).
-  - Later: bulk decisions on a filtered view, each decision still recorded
-    one by one (path/ref categories: below).
+  - Bulk decisions: below; path/ref categories: below.
 - **Waivers are addressable objects (#50, decided 2026-12-12).** An override
   is identified by repo, scope (`ref`, empty = repo-wide) and key (`leak:<id>`
   or a fingerprint): one row per triple (migration 00015 merges existing
@@ -760,6 +759,30 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
     same badges. The API carries `path_class` and `ref_classes`.
   - **Later (Stage 3, maybe):** operator-defined rules, never read from the
     repo.
+- **Bulk decisions (Stage 2, decided 2026-12-12).** On the triage page a
+  reviewer ticks items (one by one, per repo, or "all visible" after
+  filtering) and applies one decision with one reason to all of them.
+  - **An explicit selection, never a query.** The request names each item;
+    the server does not re-run the filter. So a secret that arrives between
+    viewing and submitting is never decided by accident.
+  - **Decisions:** for secrets `waive` (a repo-wide leak waiver, as the
+    single form's "all refs") or `confirm` (an acknowledgement); for CVE
+    matches `accept`, `dismiss` or `quarantine`. One decision per request; an
+    item of the other kind is an error. `waive` and `confirm` need a reason.
+    Held tag moves stay one by one (a rewritten release tag deserves its own
+    look).
+  - **All or nothing on validation:** every item must still be open (the
+    secret is in the repo's queue, the CVE match is pending) or the request
+    is refused with the offending items, and nothing is written. At most 500
+    items per request.
+  - **Recorded one by one:** each item becomes its own waiver,
+    acknowledgement or triage decision with its own audit event, exactly as
+    if decided singly, plus one `triage-bulk` audit event with the decision
+    and the count. Undo is per item, as before.
+  - **API:** `POST /api/triage/bulk`
+    `{"decision", "reason", "items": [{"kind": "secret", "repo_id",
+    "leak_id"|"fingerprint"}, {"kind": "cve", "id"}]}` returns the objects
+    written; `tullictl triage-bulk` reads the items as JSON from stdin.
 - **Full rescan (#59, decided 2026-12-12).** A reviewer can rescan a repo's
   whole history; the result atomically replaces that scanner's findings of
   the repo (waivers stay, being keyed by fingerprint or leak). A finding the
