@@ -60,6 +60,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_SSH_ADDR` | `-ssh-addr` | *(off)* | git-over-SSH listen address; empty disables SSH |
 | `TULLI_WEB_ADDR` | `-web-addr` | *(off)* | web UI + JSON API listen address; empty disables it |
 | `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
+| `TULLI_LEAK_KEY_FILE` | | `<data>/leak.key` | key for leak IDs (one secret across commits and refs is one finding). Generated on first start (mode 0600); keep it with your backups. Losing it splits the grouping and stops leak waivers from matching new copies of a secret until a full rescan |
 | `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
 | `TULLI_UPSTREAM_HOSTS` | `-upstream-hosts` | *(any)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. Empty or `*` allows any host |
 | `TULLI_PUBLIC_GIT_URL` | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |

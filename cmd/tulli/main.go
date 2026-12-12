@@ -261,7 +261,15 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// Everything built from here on logs through this logger.
 	log = logging.WithAuditSink(log, hooks)
 	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m)
-	worker := scan.NewWorker(scan.NewGitleaks(), st, git.RefsContaining, reconciler, log)
+	// Leak IDs (spec §6.6): keyed hashes of secrets; the key is generated on
+	// first start and must survive restarts (it lives in the data volume).
+	leakKeyFile := envOr("TULLI_LEAK_KEY_FILE", filepath.Join(cfg.data, "leak.key"))
+	leakKey, err := scan.LoadOrCreateLeakKey(leakKeyFile)
+	if err != nil {
+		log.Error("leak key", "path", leakKeyFile, "err", err)
+		os.Exit(1)
+	}
+	worker := scan.NewWorker(scan.NewGitleaks().WithLeakKey(leakKey), st, git.RefsContaining, reconciler, log)
 	go worker.Run(ctx)
 	go reconciler.Run(ctx, cfg.reconcile)
 

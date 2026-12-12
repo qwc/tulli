@@ -106,3 +106,48 @@ func TestGroupVulns(t *testing.T) {
 		t.Errorf("summary = %v, want %v", summary, want)
 	}
 }
+
+// One secret copied into two commits/files and reachable from several refs
+// is one group; the by-path view lists it under both files.
+func TestGroupFindings_ByLeak(t *testing.T) {
+	leak := "0123456789abcdef0123456789abcdef"
+	fs := []findingView{
+		{Ref: "refs/heads/main", Scanner: "gitleaks", Severity: "HIGH", RuleID: "aws", FilePath: "a.py", Line: 3, Commit: sha, Fingerprint: "c1:a", LeakID: leak, Snippet: "s"},
+		{Ref: "refs/heads/dev", Scanner: "gitleaks", Severity: "HIGH", RuleID: "aws", FilePath: "a.py", Line: 3, Commit: sha, Fingerprint: "c1:a", LeakID: leak},
+		{Ref: "refs/heads/dev", Scanner: "gitleaks", Severity: "HIGH", RuleID: "aws", FilePath: "docs/b.md", Line: 9, Commit: sha, Fingerprint: "c2:b", LeakID: leak},
+		{Ref: "refs/heads/main", Scanner: "gitleaks", Severity: "HIGH", RuleID: "gh", FilePath: "a.py", Line: 7, Commit: sha, Fingerprint: "c1:a7", LeakID: "ffffffffffffffffffffffffffffffff"},
+	}
+	gs := groupFindings(fs, "https://github.com/o/r")
+	if len(gs) != 2 {
+		t.Fatalf("%d groups, want 2 (two secrets): %+v", len(gs), gs)
+	}
+	g := gs[0]
+	if g.LeakID != leak || len(g.Occurrences) != 2 || len(g.Refs) != 2 || g.Fingerprint != "" ||
+		!reflect.DeepEqual(g.Paths, []string{"a.py", "docs/b.md"}) || g.Occurrences[1].SourceURL == "" {
+		t.Errorf("leak group = %+v", g)
+	}
+	if !reflect.DeepEqual(g.Occurrences[0].Refs, []string{"refs/heads/dev", "refs/heads/main"}) {
+		t.Errorf("occurrence refs = %v", g.Occurrences[0].Refs)
+	}
+	ps := groupByPath(gs)
+	if len(ps) != 2 || ps[0].Path != "a.py" || len(ps[0].Groups) != 2 || ps[1].Path != "docs/b.md" || len(ps[1].Groups) != 1 {
+		t.Errorf("by path = %+v", ps)
+	}
+	hr := hiddenRefReasons([]string{"refs/heads/dev", "refs/heads/main", "refs/heads/manual"}, gs)
+	want := []hiddenRef{{"refs/heads/main", 2}, {"refs/heads/dev", 1}, {"refs/heads/manual", 0}}
+	if !reflect.DeepEqual(hr, want) {
+		t.Errorf("hidden = %+v, want %+v", hr, want)
+	}
+}
+
+// A ref is waived for a leak only when every finding of it on that ref is.
+func TestGroupFindings_PartialWaiverOnRef(t *testing.T) {
+	leak := "0123456789abcdef0123456789abcdef"
+	gs := groupFindings([]findingView{
+		{Ref: "refs/heads/main", Fingerprint: "c1", LeakID: leak, Waived: true, WaiverReason: "x"},
+		{Ref: "refs/heads/main", Fingerprint: "c2", LeakID: leak},
+	}, "")
+	if gs[0].Waived || gs[0].Refs[0].Waived {
+		t.Errorf("half-waived ref shown as waived: %+v", gs[0])
+	}
+}

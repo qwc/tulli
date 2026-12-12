@@ -176,3 +176,41 @@ func TestRecomputeRepo_ManualBlockSurvivesSweep(t *testing.T) {
 		t.Fatalf("after lift, repo-wide verdict = %q, want CLEAN", cur)
 	}
 }
+
+// A leak waiver (spec §6.6) clears every copy of that secret, under any
+// fingerprint, and nothing else: a different secret on the same line blocks.
+func TestResolve_LeakWaiver(t *testing.T) {
+	copy1 := Finding{Scanner: "gitleaks", Severity: SeverityHigh, Fingerprint: "c1:a.py:aws:3", LeakID: "aaaa"}
+	copy2 := Finding{Scanner: "gitleaks", Severity: SeverityHigh, Fingerprint: "c2:b.py:aws:9", LeakID: "aaaa"}
+	other := Finding{Scanner: "gitleaks", Severity: SeverityHigh, Fingerprint: "c1:a.py:aws:3x", LeakID: "bbbb"}
+	noLeak := Finding{Scanner: "gitleaks", Severity: SeverityHigh, Fingerprint: "c3:c.py:aws:1"}
+	ov := map[string]bool{LeakOverrideKey("aaaa"): true}
+
+	if d, _ := Resolve([]Finding{copy1, copy2}, ov, ManualBlock{}); d != DecisionClean {
+		t.Errorf("both copies of a waived leak: %q, want CLEAN", d)
+	}
+	if d, _ := Resolve([]Finding{copy1, other}, ov, ManualBlock{}); d != DecisionQuarantined {
+		t.Errorf("a different secret: %q, want QUARANTINED", d)
+	}
+	if d, _ := Resolve([]Finding{noLeak}, map[string]bool{LeakOverrideKey(""): true}, ManualBlock{}); d != DecisionQuarantined {
+		t.Errorf(`an override for leak "" must not clear findings without a leak ID: %q`, d)
+	}
+	if d, _ := Resolve([]Finding{copy1}, map[string]bool{"aaaa": true}, ManualBlock{}); d != DecisionQuarantined {
+		t.Errorf("a fingerprint override equal to the bare leak ID must not clear it: %q", d)
+	}
+	if d, _ := Resolve([]Finding{copy1}, ov, ManualBlock{Active: true}); d != DecisionQuarantined {
+		t.Errorf("a manual block wins over a leak waiver: %q", d)
+	}
+}
+
+func TestRecomputeRef_LeakWaiverClearsNewCopy(t *testing.T) {
+	fs := &fakeStore{
+		findings: map[string][]Finding{"refs/heads/b": {
+			{Severity: SeverityHigh, Scanner: "gitleaks", Fingerprint: "new-commit:fp", LeakID: "aaaa"},
+		}},
+		overridden: map[string][]string{"refs/heads/b": {LeakOverrideKey("aaaa")}},
+	}
+	if d, err := RecomputeRef(context.Background(), fs, 1, "refs/heads/b"); err != nil || d != DecisionClean {
+		t.Fatalf("decision = %q %v, want CLEAN (the secret was judged before)", d, err)
+	}
+}

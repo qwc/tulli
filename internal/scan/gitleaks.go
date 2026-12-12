@@ -23,6 +23,14 @@ type Gitleaks struct {
 	// blobFn reads a file at a commit, for the masked snippet. nil = no
 	// snippets (tests that don't care).
 	blobFn BlobReader
+	// leakKey keys the leak ID (spec §6.6). nil = no leak IDs.
+	leakKey []byte
+}
+
+// WithLeakKey sets the key for leak IDs (LoadOrCreateLeakKey).
+func (g *Gitleaks) WithLeakKey(key []byte) *Gitleaks {
+	g.leakKey = key
+	return g
 }
 
 func NewGitleaks() *Gitleaks { return &Gitleaks{runFn: runGitleaks, blobFn: gitBlob} }
@@ -45,10 +53,11 @@ func (g *Gitleaks) Scan(ctx context.Context, scope ScanScope) (ScanResult, error
 	res := findingsOf(rows)
 	// The masked snippet is built here, while the report (which holds the
 	// secret) is in memory; only the masked text is kept (spec §6.6).
-	if g.blobFn != nil {
-		for i, r := range rows {
+	for i, r := range rows {
+		if g.blobFn != nil {
 			res.Findings[i].Snippet = buildSnippet(ctx, g.blobFn, scope.RepoPath, r)
 		}
+		res.Findings[i].LeakID = LeakID(g.leakKey, r.Secret)
 	}
 	return res, nil
 }

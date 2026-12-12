@@ -333,3 +333,71 @@ func TestUI_FindingGroupsAndWaiveAllRefs(t *testing.T) {
 		t.Errorf("flat findings = %s", raw)
 	}
 }
+
+// Waiving a leak through the API covers every copy of the secret and is
+// validated: a leak waiver cannot be smuggled in as a fingerprint.
+func TestAPI_LeakWaiver(t *testing.T) {
+	ts, mem := newAPI(t)
+	ctx := context.Background()
+	id, _ := mem.UpsertRepo(ctx, "https://github.com/o/r.git", "/m/r.git")
+	leak := "0123456789abcdef0123456789abcdef"
+	for i, ref := range []string{"refs/heads/main", "refs/heads/dev"} {
+		scanID, _ := mem.InsertScan(ctx, id, "gitleaks", ref, "state")
+		mem.InsertFinding(ctx, scanID, id, ref, verdict.Finding{Scanner: "gitleaks", Severity: "HIGH", RuleID: "aws",
+			FilePath: "a.py", Line: i + 1, Commit: itoa(int64(i)), Fingerprint: "fp" + itoa(int64(i)), LeakID: leak})
+	}
+	_, tok := mkUser(t, ts, "rev", "reviewer", "human")
+	path := "/api/repos/" + itoa(id) + "/overrides"
+	for name, body := range map[string]map[string]any{
+		"bad leak id":             {"leak_id": "LEAK", "reason": "x"},
+		"both":                    {"leak_id": leak, "fingerprint": "fp0", "reason": "x"},
+		"neither":                 {"reason": "x"},
+		"smuggled as fingerprint": {"fingerprint": "leak:" + leak, "reason": "x"},
+		"no reason":               {"leak_id": leak},
+	} {
+		if code, b := req(t, ts, "POST", path, tok, body); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s, want 400", name, code, b)
+		}
+	}
+	if code, b := req(t, ts, "POST", path, tok, map[string]any{"leak_id": leak, "reason": "doc example"}); code != http.StatusAccepted {
+		t.Fatalf("leak waiver = %d %s", code, b)
+	}
+	ovs, _ := mem.OverridesForRepo(ctx, id)
+	if len(ovs) != 1 || ovs[0].Fingerprint != verdict.LeakOverrideKey(leak) || ovs[0].Ref != "" {
+		t.Fatalf("overrides = %+v", ovs)
+	}
+	if err := verdict.RecomputeRepo(ctx, mem, id); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := mem.ResolveVerdict(ctx, id); len(v.HiddenRefs) != 0 {
+		t.Errorf("hidden after leak waiver = %v, want none", v.HiddenRefs)
+	}
+	_, raw := req(t, ts, "GET", "/api/repos/"+itoa(id), tok, nil)
+	var d struct {
+		Groups []struct {
+			LeakID      string            `json:"leak_id"`
+			Waived      bool              `json:"waived"`
+			Occurrences []json.RawMessage `json:"occurrences"`
+		} `json:"finding_groups"`
+	}
+	mustJSON(t, raw, &d)
+	if len(d.Groups) != 1 || d.Groups[0].LeakID != leak || !d.Groups[0].Waived || len(d.Groups[0].Occurrences) != 2 {
+		t.Errorf("groups = %s", raw)
+	}
+
+	// The page: one waiver form keyed by the leak, the path view, hidden refs.
+	c := browserLogin(t, ts, tok)
+	scanID, _ := mem.InsertScan(ctx, id, "gitleaks", "refs/heads/x", "state")
+	mem.InsertFinding(ctx, scanID, id, "refs/heads/x", verdict.Finding{Scanner: "gitleaks", Severity: "HIGH", RuleID: "gh",
+		FilePath: "docs/x.md", Line: 4, Commit: "c9", Fingerprint: "fp9", LeakID: "ffffffffffffffffffffffffffffffff"})
+	verdict.RecomputeRepo(ctx, mem, id)
+	_, body := getBody(t, c, ts.URL+"/repos/"+itoa(id))
+	if !strings.Contains(body, `name="leak_id" value="ffffffffffffffffffffffffffffffff"`) || !strings.Contains(body, "1 ref(s) hidden") ||
+		!strings.Contains(body, "1 open finding(s)") {
+		t.Errorf("repo page lacks the leak form or the hidden-refs reasons:\n%s", body)
+	}
+	_, body = getBody(t, c, ts.URL+"/repos/"+itoa(id)+"?group=path")
+	if !strings.Contains(body, "docs/x.md <span") || !strings.Contains(body, "<strong>path</strong>") {
+		t.Errorf("path view missing:\n%s", body)
+	}
+}

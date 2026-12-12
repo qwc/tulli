@@ -11,24 +11,42 @@ import (
 // Grouped views of the repo page's lists (findings by secret, CVEs by
 // package). The flat lists stay in the API; the groups are added next to them.
 
-// findingGroup is one finding (one fingerprint) and every ref that reaches it.
-// A secret reachable from 20 branches is one row, not 20.
+// findingGroup is one leak (one secret, by leak ID) or, without a leak ID,
+// one finding (one fingerprint), with every place and ref it occurs on. A
+// secret reachable from 20 branches and copied into 5 commits is one row.
 type findingGroup struct {
-	Fingerprint string     `json:"fingerprint"`
-	Scanner     string     `json:"scanner"`
-	Severity    string     `json:"severity"`
-	RuleID      string     `json:"rule_id"`
-	Description string     `json:"description,omitempty"`
-	FilePath    string     `json:"file_path"`
-	Line        int        `json:"line,omitempty"`
-	Commit      string     `json:"commit"`
-	Snippet     string     `json:"snippet,omitempty"`
-	SourceURL   string     `json:"source_url,omitempty"`
-	Refs        []groupRef `json:"refs"`
+	// Key identifies the group on the page; LeakID is set for a leak.
+	Key         string `json:"key"`
+	LeakID      string `json:"leak_id,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"` // the one finding, when there is no leak ID
+	Scanner     string `json:"scanner"`
+	Severity    string `json:"severity"`
+	RuleID      string `json:"rule_id"`
+	Description string `json:"description,omitempty"`
+	// FilePath, Line, Commit and SourceURL are the first occurrence (for the
+	// row); Occurrences lists them all.
+	FilePath    string       `json:"file_path"`
+	Line        int          `json:"line,omitempty"`
+	Commit      string       `json:"commit"`
+	SourceURL   string       `json:"source_url,omitempty"`
+	Snippet     string       `json:"snippet,omitempty"`
+	Occurrences []occurrence `json:"occurrences"`
+	Paths       []string     `json:"paths"`
+	Refs        []groupRef   `json:"refs"`
 	// Waived is true when every ref is covered by a waiver.
 	Waived bool `json:"waived"`
-	// RepoWaiver is set when a repo-wide waiver covers the finding.
+	// RepoWaiver is set when a repo-wide waiver covers the group.
 	RepoWaiver *groupRef `json:"repo_waiver,omitempty"`
+}
+
+// occurrence is one finding of a group: a place (commit, file, line).
+type occurrence struct {
+	Fingerprint string   `json:"fingerprint"`
+	FilePath    string   `json:"file_path"`
+	Line        int      `json:"line,omitempty"`
+	Commit      string   `json:"commit"`
+	SourceURL   string   `json:"source_url,omitempty"`
+	Refs        []string `json:"refs"`
 }
 
 type groupRef struct {
@@ -49,28 +67,63 @@ func (g findingGroup) OpenRefs() []string {
 	return out
 }
 
-// groupFindings folds the per-ref findings into one group per fingerprint.
-// Open groups come first, then by severity, file and line.
+// groupFindings folds the per-ref findings into one group per leak (or per
+// fingerprint without a leak ID). Open groups come first, then by severity,
+// file and line.
 func groupFindings(fs []findingView, upstream string) []findingGroup {
 	idx := map[string]int{}
 	var out []findingGroup
+	refIdx := map[string]map[string]int{} // group key → ref → index in Refs
 	for _, f := range fs {
-		key := f.Scanner + "\x00" + f.Fingerprint
-		if f.Fingerprint == "" { // nothing to group on
-			key += "\x00" + f.Ref + f.RuleID + f.FilePath + f.Commit
+		key := "leak:" + f.LeakID
+		if f.LeakID == "" {
+			key = "fp:" + f.Scanner + "\x00" + f.Fingerprint
+			if f.Fingerprint == "" { // nothing to group on
+				key += "\x00" + f.Ref + f.RuleID + f.FilePath + f.Commit
+			}
 		}
 		i, ok := idx[key]
 		if !ok {
 			i = len(out)
 			idx[key] = i
-			out = append(out, findingGroup{
-				Fingerprint: f.Fingerprint, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
-				Description: f.Description, FilePath: f.FilePath, Line: f.Line, Commit: f.Commit,
-				Snippet: f.Snippet, SourceURL: sourceURL(upstream, f.Commit, f.FilePath, f.Line),
-			})
+			g := findingGroup{
+				Key: key, LeakID: f.LeakID, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
+				Description: f.Description, Snippet: f.Snippet,
+			}
+			if f.LeakID == "" {
+				g.Fingerprint = f.Fingerprint
+			}
+			out = append(out, g)
+			refIdx[key] = map[string]int{}
 		}
 		g := &out[i]
-		g.Refs = append(g.Refs, groupRef{Ref: f.Ref, Waived: f.Waived, WaiverReason: f.WaiverReason, WaivedBy: f.WaivedBy})
+		if g.Snippet == "" {
+			g.Snippet = f.Snippet
+		}
+		if sevRank(f.Severity) > sevRank(g.Severity) {
+			g.Severity = f.Severity
+		}
+		// The occurrence (one fingerprint), with the refs it is on.
+		j := slices.IndexFunc(g.Occurrences, func(o occurrence) bool { return o.Fingerprint == f.Fingerprint })
+		if j < 0 || f.Fingerprint == "" {
+			g.Occurrences = append(g.Occurrences, occurrence{Fingerprint: f.Fingerprint, FilePath: f.FilePath,
+				Line: f.Line, Commit: f.Commit, SourceURL: sourceURL(upstream, f.Commit, f.FilePath, f.Line)})
+			j = len(g.Occurrences) - 1
+		}
+		g.Occurrences[j].Refs = append(g.Occurrences[j].Refs, f.Ref)
+		// A ref is waived for the group when every finding of it there is.
+		k, ok := refIdx[key][f.Ref]
+		if !ok {
+			k = len(g.Refs)
+			refIdx[key][f.Ref] = k
+			g.Refs = append(g.Refs, groupRef{Ref: f.Ref, Waived: true})
+		}
+		r := &g.Refs[k]
+		if !f.Waived {
+			r.Waived, r.WaiverReason, r.WaivedBy = false, "", ""
+		} else if r.Waived && r.WaiverReason == "" {
+			r.WaiverReason, r.WaivedBy = f.WaiverReason, f.WaivedBy
+		}
 		if f.Waived && f.WaiverRepoWide && g.RepoWaiver == nil {
 			g.RepoWaiver = &groupRef{Waived: true, WaiverReason: f.WaiverReason, WaivedBy: f.WaivedBy}
 		}
@@ -78,6 +131,17 @@ func groupFindings(fs []findingView, upstream string) []findingGroup {
 	for i := range out {
 		g := &out[i]
 		slices.SortFunc(g.Refs, func(a, b groupRef) int { return cmp.Compare(a.Ref, b.Ref) })
+		slices.SortFunc(g.Occurrences, func(a, b occurrence) int {
+			return cmp.Or(cmp.Compare(a.FilePath, b.FilePath), cmp.Compare(a.Line, b.Line), cmp.Compare(a.Commit, b.Commit))
+		})
+		for k := range g.Occurrences {
+			slices.Sort(g.Occurrences[k].Refs)
+			if p := g.Occurrences[k].FilePath; !slices.Contains(g.Paths, p) {
+				g.Paths = append(g.Paths, p)
+			}
+		}
+		first := g.Occurrences[0]
+		g.FilePath, g.Line, g.Commit, g.SourceURL = first.FilePath, first.Line, first.Commit, first.SourceURL
 		g.Waived = !slices.ContainsFunc(g.Refs, func(r groupRef) bool { return !r.Waived })
 	}
 	slices.SortStableFunc(out, func(a, b findingGroup) int {
@@ -91,9 +155,64 @@ func groupFindings(fs []findingView, upstream string) []findingGroup {
 			cmp.Compare(sevRank(b.Severity), sevRank(a.Severity)),
 			cmp.Compare(a.FilePath, b.FilePath),
 			cmp.Compare(a.Line, b.Line),
-			cmp.Compare(a.Fingerprint, b.Fingerprint),
+			cmp.Compare(a.Key, b.Key),
 		)
 	})
+	return out
+}
+
+// pathGroup is one file and the groups occurring in it (the "by path" view).
+// A leak in three files is listed under each.
+type pathGroup struct {
+	Path   string         `json:"path"`
+	Open   int            `json:"open"`
+	Groups []findingGroup `json:"groups"`
+}
+
+func groupByPath(gs []findingGroup) []pathGroup {
+	idx := map[string]int{}
+	var out []pathGroup
+	for _, g := range gs {
+		for _, p := range g.Paths {
+			i, ok := idx[p]
+			if !ok {
+				i = len(out)
+				idx[p] = i
+				out = append(out, pathGroup{Path: p})
+			}
+			out[i].Groups = append(out[i].Groups, g)
+			if !g.Waived {
+				out[i].Open++
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b pathGroup) int {
+		return cmp.Or(cmp.Compare(b.Open, a.Open), cmp.Compare(a.Path, b.Path))
+	})
+	return out
+}
+
+// hiddenRef is a hidden ref and why: open leaks/findings on it, or (none) a
+// manual block.
+type hiddenRef struct {
+	Ref  string `json:"ref"`
+	Open int    `json:"open"`
+}
+
+func hiddenRefReasons(hidden []string, gs []findingGroup) []hiddenRef {
+	open := map[string]int{}
+	for _, g := range gs {
+		for _, r := range g.Refs {
+			if !r.Waived {
+				open[r.Ref]++
+			}
+		}
+	}
+	out := make([]hiddenRef, 0, len(hidden))
+	for _, h := range hidden {
+		out = append(out, hiddenRef{Ref: h, Open: open[h]})
+	}
+	slices.SortFunc(out, func(a, b hiddenRef) int { return cmp.Or(cmp.Compare(b.Open, a.Open), cmp.Compare(a.Ref, b.Ref)) })
 	return out
 }
 

@@ -63,6 +63,7 @@ type Finding struct {
 	RepoID      *int64
 	Ref         *string
 	Snippet     *string
+	LeakID      *string
 }
 
 type ManualBlock struct {

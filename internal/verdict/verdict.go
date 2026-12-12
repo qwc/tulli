@@ -37,6 +37,23 @@ type Finding struct {
 	// Snippet is a few lines around a secret finding with the secret masked
 	// (built at scan time; the secret itself is never stored). "" = none.
 	Snippet string
+	// LeakID identifies the secret itself across commits and refs: a keyed
+	// hash, never the secret (spec §6.6). "" = unknown.
+	LeakID string
+}
+
+// LeakOverridePrefix marks an override keyed by a leak instead of a finding
+// fingerprint (spec §6.6). gitleaks fingerprints start with a commit SHA, so
+// the namespaces cannot collide.
+const LeakOverridePrefix = "leak:"
+
+// LeakOverrideKey is the override key that waives every finding of a leak.
+func LeakOverrideKey(leakID string) string { return LeakOverridePrefix + leakID }
+
+// Waived reports whether f is covered by the overridden keys: its own
+// fingerprint, or its leak.
+func Waived(f Finding, overridden map[string]bool) bool {
+	return overridden[f.Fingerprint] || (f.LeakID != "" && overridden[LeakOverrideKey(f.LeakID)])
 }
 
 // ManualBlock is a human quarantine decision that is not derived from any
@@ -70,8 +87,8 @@ func Resolve(findings []Finding, overridden map[string]bool, block ManualBlock) 
 		if f.Severity != SeverityHigh {
 			continue // only HIGH secrets auto-block (§6.6); lower severities inform, not gate
 		}
-		if overridden[f.Fingerprint] {
-			continue // waived by an override (VEX, §8.6)
+		if Waived(f, overridden) {
+			continue // waived by an override (VEX, §8.6), by fingerprint or by leak
 		}
 		blocking++
 	}

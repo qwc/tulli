@@ -165,7 +165,7 @@ func TestPG_ScanFindingsAndRecompute(t *testing.T) {
 	fnd := verdict.Finding{
 		Scanner: "gitleaks", Severity: verdict.SeverityHigh, RuleID: "aws",
 		FilePath: "cfg.yml", Line: 3, Commit: "c0ffee", Fingerprint: "fp1", Description: "AWS key",
-		Snippet: ">3  key: AKIA•••••••• (masked)",
+		Snippet: ">3  key: AKIA•••••••• (masked)", LeakID: "0123456789abcdef0123456789abcdef",
 	}
 	if err := s.InsertFinding(ctx, scanID, id, "refs/heads/evil", fnd); err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func TestPG_ScanFindingsAndRecompute(t *testing.T) {
 	// Read-back round-trips the nullable columns.
 	got, err := s.FindingsForRef(ctx, id, "refs/heads/evil")
 	if err != nil || len(got) != 1 || got[0].Fingerprint != "fp1" || got[0].Line != 3 || got[0].Commit != "c0ffee" ||
-		got[0].Snippet != fnd.Snippet || got[0].Description != "AWS key" {
+		got[0].Snippet != fnd.Snippet || got[0].LeakID != fnd.LeakID || got[0].Description != "AWS key" {
 		t.Fatalf("FindingsForRef = %+v, %v", got, err)
 	}
 	if refs, err := s.AffectedRefs(ctx, id); err != nil || len(refs) != 1 || refs[0] != "refs/heads/evil" {

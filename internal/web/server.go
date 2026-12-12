@@ -24,6 +24,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -387,6 +388,8 @@ type findingView struct {
 	Description string `json:"description,omitempty"`
 	// Snippet: masked lines around a secret (spec §6.6); never the secret.
 	Snippet string `json:"snippet,omitempty"`
+	// LeakID: the secret's keyed hash; one leak, many findings (spec §6.6).
+	LeakID string `json:"leak_id,omitempty"`
 	// Waived + WaiverReason/WaivedBy are set when an override covers this finding (#21).
 	Waived         bool   `json:"waived"`
 	WaiverReason   string `json:"waiver_reason,omitempty"`
@@ -465,13 +468,13 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 			fv := findingView{
 				Ref: ref, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
 				FilePath: f.FilePath, Line: f.Line, Commit: f.Commit, Fingerprint: f.Fingerprint,
-				Description: f.Description, Snippet: f.Snippet,
+				Description: f.Description, Snippet: f.Snippet, LeakID: f.LeakID,
 			}
 			// A waiver covers this finding if its fingerprint matches and the
 			// override is repo-wide (ref "") or scoped to this ref (spec §6.7).
 			// A ref-scoped waiver is shown in preference to a repo-wide one.
 			for _, o := range overrides {
-				if o.Fingerprint == f.Fingerprint && (o.Ref == "" || o.Ref == ref) {
+				if verdict.Waived(f, map[string]bool{o.Fingerprint: true}) && (o.Ref == "" || o.Ref == ref) {
 					if fv.Waived && o.Ref == "" {
 						continue
 					}
@@ -543,7 +546,10 @@ func (s *Server) setBlock(w http.ResponseWriter, r *http.Request, id auth.Identi
 type overrideReq struct {
 	Ref         string `json:"ref"` // "" = repo-wide
 	Fingerprint string `json:"fingerprint"`
-	Reason      string `json:"reason"`
+	// LeakID waives the secret itself, every finding of it (spec §6.6).
+	// Exactly one of Fingerprint and LeakID.
+	LeakID string `json:"leak_id,omitempty"`
+	Reason string `json:"reason"`
 }
 
 func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -555,7 +561,7 @@ func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Ide
 	if !decode(w, r, &req) {
 		return
 	}
-	if ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.Reason, id.Login); ie != nil {
+	if ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.LeakID, req.Reason, id.Login); ie != nil {
 		writeErr(w, ie.code, ie.msg)
 		return
 	}
@@ -599,16 +605,38 @@ func (s *Server) applyBlock(ctx context.Context, repoID int64, ref string, activ
 }
 
 // applyOverride validates and records a finding override (VEX waiver).
-func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerprint, reason, actor string) *intentError {
-	if fingerprint == "" || reason == "" {
-		return &intentError{http.StatusBadRequest, "an override requires a fingerprint and a reason"}
+func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerprint, leakID, reason, actor string) *intentError {
+	if (fingerprint == "") == (leakID == "") || reason == "" {
+		return &intentError{http.StatusBadRequest, "an override requires a reason and either a fingerprint or a leak_id"}
 	}
-	if err := s.store.InsertOverride(ctx, repoID, ref, fingerprint, reason, actor); err != nil {
+	key, attr, val := fingerprint, "tulli.finding.fingerprint", fingerprint
+	if leakID != "" {
+		if !validLeakID(leakID) {
+			return &intentError{http.StatusBadRequest, "leak_id must be 32 lowercase hex characters"}
+		}
+		key, attr, val = verdict.LeakOverrideKey(leakID), "tulli.leak.id", leakID
+	} else if strings.HasPrefix(fingerprint, verdict.LeakOverridePrefix) {
+		// Leak waivers go through leak_id only, so they are validated and audited as such.
+		return &intentError{http.StatusBadRequest, "use leak_id to waive a leak"}
+	}
+	if err := s.store.InsertOverride(ctx, repoID, ref, key, reason, actor); err != nil {
 		return &intentError{http.StatusInternalServerError, "write override failed"}
 	}
 	logging.Audit(ctx, s.log, "finding-waive", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.ref", ref,
-		"tulli.finding.fingerprint", fingerprint, "event.reason", reason)
+		attr, val, "event.reason", reason)
 	return nil
+}
+
+func validLeakID(s string) bool {
+	if len(s) != 32 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // applyDelete records removal intent for a repo (#24, admin-only). Irreversible:

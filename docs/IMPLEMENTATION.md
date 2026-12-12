@@ -306,6 +306,16 @@ auto-block** (§6.6) — they go to triage, never the gate.
   multi-line keys; mutation-checked), bounds, no snippet for binary/missing,
   real `git` blob read, grouping/order, purl parsing, the page escaping the
   snippet, and the "all refs" waiver writing a repo-wide override.
+- **Leaks (spec §6.6).** `scan.LeakID` = HMAC-SHA256(key, secret)[:32 hex],
+  set in `Gitleaks.Scan`; `scan.LoadOrCreateLeakKey` (O_EXCL create, 0600,
+  never replaces a short file) at `TULLI_LEAK_KEY_FILE`. `findings.leak_id`
+  (migration 00013). A leak waiver is an override with
+  `fingerprint = "leak:<id>"` (`verdict.LeakOverrideKey`); `verdict.Waived`
+  checks fingerprint or leak and is what `Resolve` and the repo page use. The
+  API takes `leak_id` and refuses a `leak:` fingerprint. The page groups by
+  leak (`occurrences`, `paths`), `?group=path` regroups by file, and the
+  hidden refs expand with their open-finding count. Mutation-checked: the
+  empty-leak guard, the prefix, the smuggling check.
 - **Demo packaging.** Trivy binary + a **pre-warmed vuln DB baked into the Docker
   image** so the live demo is fast/offline (decided over runtime download).
 - **Tests.** Parser unit test from a Trivy JSON fixture; DeepWorker pipeline with

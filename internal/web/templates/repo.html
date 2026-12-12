@@ -16,52 +16,37 @@
   {{end}}
 </p>
 
-{{if .Data.HiddenRefs}}
-<p class="muted">Hidden refs: {{range .Data.HiddenRefs}}<code>{{.}}</code> {{end}}</p>
+{{if .Data.Hidden}}
+<details>
+  <summary>{{len .Data.Hidden}} ref(s) hidden from clients</summary>
+  <ul class="refs">
+  {{range .Data.Hidden}}
+    <li><code>{{.Ref}}</code> <span class="muted">{{if .Open}}{{.Open}} open finding(s){{else}}manual block{{end}}</span></li>
+  {{end}}
+  </ul>
+</details>
 {{end}}
 
-<h2>Findings {{if .Data.Groups}}<span class="muted" style="font-weight:400">({{len .Data.Groups}}, each listed once with every ref that reaches it)</span>{{end}}</h2>
+<h2>Findings {{if .Data.Groups}}<span class="muted" style="font-weight:400">({{len .Data.Groups}}: each secret once, with every place and ref it occurs on)</span>{{end}}</h2>
 {{if .Data.Groups}}
+<p>Group by:
+  {{if .Data.ByPath}}<a href="/repos/{{.Data.ID}}">secret</a> &middot; <strong>path</strong>
+  {{else}}<strong>secret</strong> &middot; <a href="/repos/{{.Data.ID}}?group=path">path</a>{{end}}</p>
+{{if .Data.ByPath}}
+  {{range .Data.ByPath}}
+  <h3 class="mono" style="font-size:1rem;margin-bottom:.3rem">{{.Path}} <span class="muted" style="font-weight:400">({{.Open}} open of {{len .Groups}})</span></h3>
+  <table>
+    <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
+    <tbody>{{range .Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID)}}{{end}}</tbody>
+  </table>
+  {{end}}
+{{else}}
 <table>
   <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
-  <tbody>
-  {{range .Data.Groups}}
-    <tr class="group{{if .Waived}} waived{{end}}">
-      <td>{{if .Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{.Severity}}">{{.Severity}}</span>{{end}}</td>
-      <td><span class="mono">{{.RuleID}}</span> <span class="muted">{{.Scanner}}</span>
-        {{if .Description}}<div class="muted">{{.Description}}</div>{{end}}</td>
-      <td class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
-        <div class="muted">commit {{short .Commit}}</div></td>
-      <td>
-        <ul class="refs">
-        {{range .Refs}}
-          <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>
-            {{if .Waived}}<span class="badge role">waived</span> <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
-        {{end}}
-        </ul>
-      </td>
-    </tr>
-    <tr{{if .Waived}} class="waived"{{end}}>
-      <td></td>
-      <td colspan="3">
-        {{if .Snippet}}<pre class="snippet">{{.Snippet}}</pre>{{else if eq .Scanner "gitleaks"}}<div class="muted">No snippet: found before snippets existed, or the file is binary or too large.</div>{{end}}
-        {{if and $edit (not .Waived)}}
-        <form method="post" action="/repos/{{$.Data.ID}}/overrides"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="fingerprint" value="{{.Fingerprint}}">
-          <select name="ref" style="width:auto">
-            <option value="">all refs of this repo</option>
-            {{range .OpenRefs}}<option value="{{.}}">only {{.}}</option>{{end}}
-          </select>
-          <input type="text" name="reason" placeholder="waiver reason" required style="width:16rem">
-          <button type="submit">Waive</button>
-        </form>
-        {{end}}
-      </td>
-    </tr>
-  {{end}}
-  </tbody>
+  <tbody>{{range .Data.Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID)}}{{end}}</tbody>
 </table>
-<p class="muted">Waiving on all refs covers this exact finding (same fingerprint) wherever it is reachable in this repo, also on refs that reach it later. Snippets are masked when the scan runs; tulli never stores the secret.</p>
+{{end}}
+<p class="muted">Waiving a secret covers every finding of that secret in this repo (all refs, or the one you pick), also in commits that copy it later. A different secret on the same line is a new finding. Snippets are masked when the scan runs; tulli never stores the secret.</p>
 {{else}}
 <p class="muted">No findings recorded.</p>
 {{end}}
@@ -219,4 +204,51 @@
   </form>
 </fieldset>
 {{end}}
+{{end}}
+
+{{define "findinggroup"}}{{$g := .G}}
+    <tr class="group{{if $g.Waived}} waived{{end}}">
+      <td>{{if $g.Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{$g.Severity}}">{{$g.Severity}}</span>{{end}}</td>
+      <td><span class="mono">{{$g.RuleID}}</span> <span class="muted">{{$g.Scanner}}</span>
+        {{if $g.Description}}<div class="muted">{{$g.Description}}</div>{{end}}</td>
+      <td class="mono">{{if $g.SourceURL}}<a href="{{$g.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}</a>{{else}}{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}{{end}}
+        <div class="muted">commit {{short $g.Commit}}{{if gt (len $g.Occurrences) 1}} &middot; {{len $g.Occurrences}} places{{end}}</div></td>
+      <td>
+        {{if gt (len $g.Refs) 3}}<details><summary>{{len $g.Refs}} refs{{with $g.OpenRefs}}, {{len .}} open{{end}}</summary>{{end}}
+        <ul class="refs">
+        {{range $g.Refs}}
+          <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>
+            {{if .Waived}}<span class="badge role">waived</span> <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
+        {{end}}
+        </ul>
+        {{if gt (len $g.Refs) 3}}</details>{{end}}
+      </td>
+    </tr>
+    <tr{{if $g.Waived}} class="waived"{{end}}>
+      <td></td>
+      <td colspan="3">
+        {{if $g.Snippet}}<pre class="snippet">{{$g.Snippet}}</pre>{{else if eq $g.Scanner "gitleaks"}}<div class="muted">No snippet: found before snippets existed, or the file is binary or too large.</div>{{end}}
+        {{if gt (len $g.Occurrences) 1}}
+        <details><summary>All {{len $g.Occurrences}} places of this secret</summary>
+          <ul class="refs">
+          {{range $g.Occurrences}}
+            <li class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
+              <span class="muted">commit {{short .Commit}} &middot; {{range .Refs}}{{.}} {{end}}</span></li>
+          {{end}}
+          </ul>
+        </details>
+        {{end}}
+        {{if and .Edit (not $g.Waived)}}
+        <form method="post" action="/repos/{{.RepoID}}/overrides"><input type="hidden" name="csrf" value="{{.CSRF}}">
+          {{if $g.LeakID}}<input type="hidden" name="leak_id" value="{{$g.LeakID}}">{{else}}<input type="hidden" name="fingerprint" value="{{$g.Fingerprint}}">{{end}}
+          <select name="ref" style="width:auto">
+            <option value="">all refs of this repo</option>
+            {{range $g.OpenRefs}}<option value="{{.}}">only {{.}}</option>{{end}}
+          </select>
+          <input type="text" name="reason" placeholder="waiver reason" required style="width:16rem">
+          <button type="submit">Waive{{if $g.LeakID}} this secret{{end}}</button>
+        </form>
+        {{end}}
+      </td>
+    </tr>
 {{end}}
