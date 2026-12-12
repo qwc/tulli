@@ -238,14 +238,15 @@
     <tr class="group{{if $g.Waived}} waived{{end}}">
       <td>{{if $g.Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{$g.Severity}}">{{$g.Severity}}</span>{{if $g.Ack}}<div><span class="badge bad" title="confirmed as a real secret; stays blocked">CONFIRMED</span></div>{{end}}{{end}}</td>
       <td><span class="mono">{{$g.RuleID}}</span> <span class="muted">{{$g.Scanner}}</span>
-        {{if $g.Description}}<div class="muted">{{$g.Description}}</div>{{end}}</td>
+        {{if $g.Description}}<div class="muted">{{$g.Description}}</div>{{end}}
+        {{template "categories" $g}}</td>
       <td class="mono">{{if $g.SourceURL}}<a href="{{$g.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}</a>{{else}}{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}{{end}}
         <div class="muted">commit {{short $g.Commit}}{{if gt (len $g.Occurrences) 1}} &middot; {{len $g.Occurrences}} places{{end}}</div></td>
       <td>
         {{if gt (len $g.Refs) 3}}<details><summary>{{len $g.Refs}} refs{{with $g.OpenRefs}}, {{len .}} open{{end}}</summary>{{end}}
         <ul class="refs">
         {{range $g.Refs}}
-          <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>
+          <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>{{if and .Class (ne .Class "branch") (ne .Class "other")}} <span class="badge ref">{{.Class}}</span>{{end}}
             {{if .Waived}}<span class="badge role">waived</span> <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
         {{end}}
         </ul>

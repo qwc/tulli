@@ -103,6 +103,27 @@ type Server struct {
 	mailer        mail.Sender   // nil = no mail; links are copied by hand
 	webhooks      WebhookTester // nil = webhooks can't be tested from here
 	rescanner     Rescanner     // nil = no rescans (#59)
+	// defaultBranch reads a mirror's HEAD branch for the ref categories
+	// (spec §6.6); nil or an error = unknown (main/master count as default).
+	defaultBranch func(ctx context.Context, mirrorPath string) (string, error)
+}
+
+// WithDefaultBranch sets how the ref categories learn a mirror's default
+// branch (main passes internal/git.DefaultBranch).
+func (s *Server) WithDefaultBranch(f func(ctx context.Context, mirrorPath string) (string, error)) *Server {
+	s.defaultBranch = f
+	return s
+}
+
+func (s *Server) defaultRef(ctx context.Context, mirrorPath string) string {
+	if s.defaultBranch == nil || mirrorPath == "" {
+		return ""
+	}
+	ref, err := s.defaultBranch(ctx, mirrorPath)
+	if err != nil || !strings.HasPrefix(ref, "refs/heads/") {
+		return ""
+	}
+	return ref
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -470,7 +491,9 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity
 // findingGroups reads a repo's findings with their waivers, and groups them
 // by leak with the acknowledgements attached (shared by the repo page and the
 // triage queue).
-func (s *Server) findingGroups(ctx context.Context, id int64, upstream string) ([]findingView, []findingGroup, error) {
+// defaultRef is the mirror's HEAD branch for the categories ("" = unknown).
+func (s *Server) findingGroups(ctx context.Context, rp core.RepoInfo, defaultRef string) ([]findingView, []findingGroup, error) {
+	id, upstream := rp.ID, rp.UpstreamURL
 	refs, err := s.store.AffectedRefs(ctx, id)
 	if err != nil {
 		return nil, nil, err
@@ -508,7 +531,7 @@ func (s *Server) findingGroups(ctx context.Context, id int64, upstream string) (
 			findings = append(findings, fv)
 		}
 	}
-	groups := groupFindings(findings, upstream)
+	groups := groupFindings(findings, upstream, defaultRef)
 	acks, err := s.store.ListAcks(ctx, id)
 	if err != nil {
 		return nil, nil, err
@@ -526,7 +549,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	if err != nil {
 		return repoDetail{}, err
 	}
-	findings, groups, err := s.findingGroups(ctx, id, rp.UpstreamURL)
+	findings, groups, err := s.findingGroups(ctx, rp, s.defaultRef(ctx, rp.MirrorPath))
 	if err != nil {
 		return repoDetail{}, err
 	}

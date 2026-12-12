@@ -330,6 +330,16 @@ auto-block** (§6.6) — they go to triage, never the gate.
   filtered queue (`safeReturn`). Tests: store contract (Mem + PG), filters,
   CRUD and validation, an ack keeps the ref hidden, the decision API, the
   page; mutation-checked (`Open` ignoring acks).
+- **Categories (spec §6.6, Stage 1).** `internal/web/categories.go`:
+  `refClass(ref, defaultRef)` (staged refs count as served; HEAD from
+  `Server.WithDefaultBranch`, main passes `git.DefaultBranch`; unknown →
+  main/master) and `pathClass(path)` (vendor, test, example, docs, else
+  code; first match wins); `classify` sets `findingGroup.PathClass`,
+  `RefClasses`, `groupRef.Class`; `groupFindings` sorts open groups code
+  first, then by top ref class, then severity. Triage filters `ref`, `path`
+  (`path` selects secrets only). Badges in `templates/categories.html`
+  (repo + triage). View-only: nothing reaches the verdict; a test asserts a
+  likely example still hides its ref. Mutation-checked.
 - **Waivers as objects (#50).** Migration 00015 merges duplicate overrides
   and adds a unique index on (repo, `COALESCE(ref,'')`, key); `PutOverride`
   upserts (same ID, new reason), `OverrideByID`, `DeleteOverride`

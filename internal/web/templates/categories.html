@@ -1,0 +1,2 @@
+{{/* The category badges of a finding group (spec §6.6): view-only hints. */}}
+{{define "categories"}}<div>{{if .LikelyExample}}<span class="badge hint" title="only found in {{.PathClass}} paths; a hint, it still blocks until waived">likely example: {{.PathClass}}</span> {{end}}{{range .RefClasses}}{{if or (eq . "default") (eq . "release")}}<span class="badge ref" title="occurs on the {{if eq . "default"}}default branch{{else}}a release tag{{end}}">{{.}}</span> {{end}}{{end}}</div>{{end}}

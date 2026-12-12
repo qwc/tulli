@@ -23,6 +23,16 @@
       <option value="">any</option>
       {{range $s := (list "CRITICAL" "HIGH" "MEDIUM" "LOW")}}<option value="{{$s}}" {{if eq $.Data.Filter.Severity $s}}selected{{end}}>{{$s}} and worse</option>{{end}}
     </select></div>
+  <div><label for="ref">Ref</label>
+    <select id="ref" name="ref">
+      <option value="">any</option>
+      {{range $c := (list "default" "release" "branch" "tag")}}<option value="{{$c}}" {{if eq $.Data.Filter.RefClass $c}}selected{{end}}>{{if eq $c "default"}}default branch{{else if eq $c "release"}}release tags{{else if eq $c "branch"}}other branches{{else}}other tags{{end}}</option>{{end}}
+    </select></div>
+  <div><label for="path">Path</label>
+    <select id="path" name="path" title="secrets only">
+      <option value="">any</option>
+      {{range $c := (list "code" "test" "docs" "example" "vendor")}}<option value="{{$c}}" {{if eq $.Data.Filter.PathClass $c}}selected{{end}}>{{$c}}</option>{{end}}
+    </select></div>
   <div><label for="repo">Repo</label>
     <select id="repo" name="repo">
       <option value="">all</option>
@@ -46,9 +56,10 @@
   <table>
     <tbody>
     {{range .Secrets}}
-      <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
+      <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{.PathClass}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
         <td style="width:6rem"><span class="sev {{.Severity}}">{{.Severity}}</span></td>
         <td><span class="mono">{{.RuleID}}</span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}
+          {{template "categories" .}}
           <div class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
             <span class="muted">{{if gt (len .Occurrences) 1}}{{len .Occurrences}} places, {{end}}{{len .Refs}} ref(s){{with .OpenRefs}}, {{len .}} open{{end}}</span></div>
           {{if .Snippet}}<pre class="snippet">{{.Snippet}}</pre>{{end}}

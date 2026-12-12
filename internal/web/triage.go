@@ -18,10 +18,12 @@ import (
 // GET /api/triage.
 
 type triageFilter struct {
-	Q        string `json:"q,omitempty"`
-	Kind     string `json:"kind,omitempty"`     // secret, cve, held; "" = all
-	Severity string `json:"severity,omitempty"` // minimum; "" = all
-	Repo     int64  `json:"repo,omitempty"`
+	Q         string `json:"q,omitempty"`
+	Kind      string `json:"kind,omitempty"`     // secret, cve, held; "" = all
+	Severity  string `json:"severity,omitempty"` // minimum; "" = all
+	Repo      int64  `json:"repo,omitempty"`
+	RefClass  string `json:"ref,omitempty"`  // default, release, tag, branch (spec §6.6 categories)
+	PathClass string `json:"path,omitempty"` // code, test, docs, example, vendor; secrets only
 }
 
 func parseTriageFilter(q url.Values) triageFilter {
@@ -37,13 +39,27 @@ func parseTriageFilter(q url.Values) triageFilter {
 		f.Severity = ""
 	}
 	f.Repo, _ = strconv.ParseInt(q.Get("repo"), 10, 64)
+	if c := strings.ToLower(strings.TrimSpace(q.Get("ref"))); slices.Contains(refClasses, c) {
+		f.RefClass = c
+	}
+	if c := strings.ToLower(strings.TrimSpace(q.Get("path"))); slices.Contains(pathClasses, c) {
+		f.PathClass = c
+	}
 	return f
 }
 
 // Active reports whether any filter is set (the page offers a reset).
 func (f triageFilter) Active() bool { return f != triageFilter{} }
 
-func (f triageFilter) wants(kind string) bool { return f.Kind == "" || f.Kind == kind }
+// wants: the kind is selected; a path filter selects secrets only (CVEs and
+// held tags have no path).
+func (f triageFilter) wants(kind string) bool {
+	return (f.Kind == "" || f.Kind == kind) && (f.PathClass == "" || kind == "secret")
+}
+
+func (f triageFilter) refOK(ref, defaultRef string) bool {
+	return f.RefClass == "" || refClass(ref, defaultRef) == f.RefClass
+}
 
 func (f triageFilter) sevOK(sev string) bool {
 	return f.Severity == "" || sevRank(sev) >= sevRank(f.Severity)
@@ -122,8 +138,9 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 			continue
 		}
 		tr := triageRepo{RepoID: rp.ID, Repo: rp.UpstreamURL}
+		defaultRef := s.defaultRef(ctx, rp.MirrorPath)
 		if f.wants("secret") {
-			_, groups, err := s.findingGroups(ctx, rp.ID, rp.UpstreamURL)
+			_, groups, err := s.findingGroups(ctx, rp, defaultRef)
 			if err != nil {
 				return res, err
 			}
@@ -133,6 +150,8 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 					refs = append(refs, r.Ref)
 				}
 				if g.Open() && f.sevOK(g.Severity) &&
+					(f.PathClass == "" || g.PathClass == f.PathClass) &&
+					(f.RefClass == "" || slices.Contains(g.RefClasses, f.RefClass)) &&
 					f.match(append([]string{name, g.RuleID, g.Description, g.Scanner}, append(g.Paths, refs...)...)...) {
 					tr.Secrets = append(tr.Secrets, g)
 				}
@@ -145,7 +164,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 			}
 			var open []vulnView
 			for _, v := range toVulnViews(vms) {
-				if v.TriageStatus == "PENDING" && v.TriageID != 0 && f.sevOK(v.Severity) &&
+				if v.TriageStatus == "PENDING" && v.TriageID != 0 && f.sevOK(v.Severity) && f.refOK(v.Ref, defaultRef) &&
 					f.match(name, v.Ref, v.PURL, v.SourceID, v.Summary) {
 					open = append(open, v)
 				}
@@ -155,7 +174,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 		}
 		if f.wants("held") && f.sevOK("HIGH") { // a moved release tag ranks as HIGH
 			for _, h := range heldBy[rp.ID] {
-				if f.match(name, h.Ref, h.Kind) {
+				if f.refOK(h.Ref, defaultRef) && f.match(name, h.Ref, h.Kind) {
 					tr.Held = append(tr.Held, h)
 				}
 			}

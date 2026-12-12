@@ -70,6 +70,9 @@ func parseTemplates() map[string]*template.Template {
 		if p == "webhooks" || p == "webhook" {
 			files = append(files, "templates/webhookform.html") // the shared create/edit fields
 		}
+		if p == "repo" || p == "triage" {
+			files = append(files, "templates/categories.html") // the category badges
+		}
 		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, files...))
 	}
 	return out

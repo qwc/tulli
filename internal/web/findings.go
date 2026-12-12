@@ -43,6 +43,9 @@ type findingGroup struct {
 	// Ack is set when a reviewer confirmed the secret as real: it stays
 	// blocked but leaves the triage queue (spec §6.6).
 	Ack *ackJSON `json:"ack,omitempty"`
+	// PathClass and RefClasses are the categories (spec §6.6): view-only.
+	PathClass  string   `json:"path_class"`
+	RefClasses []string `json:"ref_classes"`
 }
 
 // AckKey is what a waiver or acknowledgement of the group is keyed by.
@@ -82,6 +85,7 @@ type occurrence struct {
 
 type groupRef struct {
 	Ref          string `json:"ref"`
+	Class        string `json:"class,omitempty"` // ref class (spec §6.6)
 	Waived       bool   `json:"waived"`
 	WaiverReason string `json:"waiver_reason,omitempty"`
 	WaivedBy     string `json:"waived_by,omitempty"`
@@ -101,7 +105,7 @@ func (g findingGroup) OpenRefs() []string {
 // groupFindings folds the per-ref findings into one group per leak (or per
 // fingerprint without a leak ID). Open groups come first, then by severity,
 // file and line.
-func groupFindings(fs []findingView, upstream string) []findingGroup {
+func groupFindings(fs []findingView, upstream, defaultRef string) []findingGroup {
 	idx := map[string]int{}
 	var out []findingGroup
 	refIdx := map[string]map[string]int{} // group key → ref → index in Refs
@@ -175,6 +179,9 @@ func groupFindings(fs []findingView, upstream string) []findingGroup {
 		g.FilePath, g.Line, g.Commit, g.SourceURL = first.FilePath, first.Line, first.Commit, first.SourceURL
 		g.Waived = !slices.ContainsFunc(g.Refs, func(r groupRef) bool { return !r.Waived })
 	}
+	classify(out, defaultRef)
+	// Open first; then code before likely examples, important refs first,
+	// then severity (spec §6.6 categories).
 	slices.SortStableFunc(out, func(a, b findingGroup) int {
 		if a.Waived != b.Waived {
 			if a.Waived {
@@ -182,7 +189,14 @@ func groupFindings(fs []findingView, upstream string) []findingGroup {
 			}
 			return -1
 		}
+		if a.LikelyExample() != b.LikelyExample() {
+			if a.LikelyExample() {
+				return 1
+			}
+			return -1
+		}
 		return cmp.Or(
+			cmp.Compare(b.topRef(), a.topRef()),
 			cmp.Compare(sevRank(b.Severity), sevRank(a.Severity)),
 			cmp.Compare(a.FilePath, b.FilePath),
 			cmp.Compare(a.Line, b.Line),

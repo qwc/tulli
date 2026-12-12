@@ -336,7 +336,11 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
-			WithRescanner(worker)
+			WithRescanner(worker).
+			WithDefaultBranch(func(ctx context.Context, mirrorPath string) (string, error) {
+				ref, _, err := git.DefaultBranch(ctx, mirrorPath)
+				return ref, err
+			})
 		if mailer != nil {
 			websrv.WithMailer(mailer)
 		}

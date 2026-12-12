@@ -47,7 +47,7 @@ func TestGroupFindings(t *testing.T) {
 		{Ref: "refs/heads/main", Scanner: "gitleaks", Severity: "HIGH", RuleID: "gh", FilePath: "a.md", Line: 9, Fingerprint: "fp2", Waived: true, WaiverRepoWide: true, WaiverReason: "doc example", WaivedBy: "ann"},
 		{Ref: "refs/heads/main", Scanner: "other", Severity: "LOW", RuleID: "r", FilePath: "c", Fingerprint: "fp3"},
 	}
-	gs := groupFindings(fs, "https://github.com/o/r")
+	gs := groupFindings(fs, "https://github.com/o/r", "")
 	if len(gs) != 3 {
 		t.Fatalf("%d groups, want 3: %+v", len(gs), gs)
 	}
@@ -117,7 +117,7 @@ func TestGroupFindings_ByLeak(t *testing.T) {
 		{Ref: "refs/heads/dev", Scanner: "gitleaks", Severity: "HIGH", RuleID: "aws", FilePath: "docs/b.md", Line: 9, Commit: sha, Fingerprint: "c2:b", LeakID: leak},
 		{Ref: "refs/heads/main", Scanner: "gitleaks", Severity: "HIGH", RuleID: "gh", FilePath: "a.py", Line: 7, Commit: sha, Fingerprint: "c1:a7", LeakID: "ffffffffffffffffffffffffffffffff"},
 	}
-	gs := groupFindings(fs, "https://github.com/o/r")
+	gs := groupFindings(fs, "https://github.com/o/r", "")
 	if len(gs) != 2 {
 		t.Fatalf("%d groups, want 2 (two secrets): %+v", len(gs), gs)
 	}
@@ -146,7 +146,7 @@ func TestGroupFindings_PartialWaiverOnRef(t *testing.T) {
 	gs := groupFindings([]findingView{
 		{Ref: "refs/heads/main", Fingerprint: "c1", LeakID: leak, Waived: true, WaiverReason: "x"},
 		{Ref: "refs/heads/main", Fingerprint: "c2", LeakID: leak},
-	}, "")
+	}, "", "")
 	if gs[0].Waived || gs[0].Refs[0].Waived {
 		t.Errorf("half-waived ref shown as waived: %+v", gs[0])
 	}

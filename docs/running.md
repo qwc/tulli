@@ -379,6 +379,20 @@ search box filters the visible rows right away.
 | Remove a waiver | the findings block again at the next sweep (≤ `TULLI_RECONCILE_INTERVAL`) and return to the queue | *Remove waiver* (repo page, Waivers) | `tullictl overrides <repo>`, then `tullictl override-rm <repo> <overrideID>` |
 | CVE match | accept / dismiss record it; quarantine also blocks the ref | buttons per ref | `tullictl triage-decide <id> <decision> [note]` |
 
+**Categories** help you see what matters first. They are hints only: they
+sort and filter, and never waive or unblock anything.
+
+- *Ref*: `default` (the repo's default branch), `release` (tags like `v1.2`
+  or `2.0.0-rc1`), `tag` (other tags), `branch` (other branches).
+- *Path*: `code`, or one of `test`, `docs`, `example`, `vendor`, decided by
+  directory names (`test/`, `docs/`, `examples/`, `vendor/`, …) and file
+  names (`*_test.go`, `*.md`, `.env.example`, …). A secret found only
+  outside code gets a **likely example** badge; it still blocks until you
+  waive it.
+
+Secrets in code on the default branch or a release come first. Filter with
+`ref=` and `path=` (the path filter shows secrets only).
+
 `tullictl triage 'kind=secret&q=docs'` prints the queue as JSON
 (`GET /api/triage`). A real secret stays quarantined until the history that
 contains it is rewritten; rotating it is what makes it harmless, so say so in
