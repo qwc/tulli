@@ -691,6 +691,34 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
   decisions "false positive → waive" and "confirmed → stays blocked"
   (acknowledged, e.g. rotated; a secret block lifts only by rewriting history,
   §6.7).
+- **The triage queue (decided 2026-12-12).** `/triage` is the one place where
+  everything waiting for a human across all repos shows up, **grouped by
+  repo** (counts per repo, worst first):
+  - **Secrets:** each open leak (§6.6, grouped like the repo page), i.e. a
+    finding that is neither waived nor confirmed. Decisions:
+    *false positive* → a waiver (the leak override above; the ref serves
+    again), or *confirmed* → an **acknowledgement**: "yes, a real secret"
+    with a reason (e.g. "rotated 2026-12-12"). Acknowledging changes no
+    verdict, the ref stays quarantined (only rewriting history lifts a secret
+    block, §6.7); it only takes the leak out of the queue and shows the
+    reason on the repo page. An acknowledgement is an addressable object:
+    `GET/POST /api/repos/{id}/acks`, `DELETE /api/repos/{id}/acks/{ackID}`
+    (undo puts the leak back in the queue). Keyed like a waiver (`leak:<id>`
+    or the fingerprint), one per key and repo; posting again updates the
+    reason.
+  - **CVEs:** pending matches, grouped package → advisory → ref as on the repo
+    page; the decisions stay per ref (accept / dismiss / quarantine).
+  - **Held tag moves** (§8.9), as before.
+  - **Filters**, bookmarkable as query parameters and applied by the server
+    (no JavaScript needed): `q` (text over repo, ref, package, advisory, rule,
+    path), `kind` (secret, cve, held), `severity` (minimum), `repo`. A small
+    script filters the visible rows live while typing in `q`.
+  - **API:** `GET /api/triage` (same filters; the same groups as the page) and
+    `POST /api/triage/{id}` for a CVE decision; secrets are decided through
+    `POST /api/repos/{id}/overrides` (waive) and `/acks` (confirm). Nothing in
+    triage is web-only any more (#50).
+  - Later: path/ref categories (Stage 1 facets) and bulk decisions on a
+    filtered view, each decision still recorded one by one.
 - **Full rescan (#59, decided 2026-12-12).** A reviewer can rescan a repo's
   whole history; the result atomically replaces that scanner's findings of
   the repo (waivers stay, being keyed by fingerprint or leak). A finding the
