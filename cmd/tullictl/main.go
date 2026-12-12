@@ -12,13 +12,17 @@
 //	tullictl repo-rm <id>                             (admin; removes mirror + all data)
 //	tullictl block   <repoID> <ref|-> <reason...>     (- = repo-wide)
 //	tullictl unblock <repoID> <ref|-> <reason...>
-//	tullictl override <repoID> <ref|-> <fingerprint> <reason...>
+//	tullictl override <repoID> <ref|-> <fingerprint|leak_id> <reason...>
 //	tullictl user-create  <role> <kind> <email|robot-name> [display name]
 //	tullictl password-link <userID>
 //	tullictl token-create <userID> <name> <scopes> [days]
 //	tullictl tokens | token-new <name> <scopes> [days] | token-revoke <id>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
 //	tullictl rescan   <repoID>                        (reviewer; rescan full history, #59)
+//	tullictl triage   [query string, e.g. kind=secret&q=docs]   (reviewer; the queue as JSON)
+//	tullictl triage-decide <triageID> <accept|dismiss|quarantine> [note...]   (reviewer; a CVE match)
+//	tullictl confirm  <repoID> <leak_id|fingerprint> <reason...>   (reviewer; a real secret, stays blocked)
+//	tullictl confirm-undo <repoID> <ackID>            (reviewer)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
 //	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
 //	tullictl update-promote-now <repoID> <updateID> <reason...>   (admin; skip the cooldown)
@@ -99,6 +103,22 @@ func main() {
 		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/tokens/" + args[0]) })
 	case "refresh":
 		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/refresh", nil) })
+	case "triage":
+		q := ""
+		if len(args) > 0 {
+			q = "?" + strings.TrimPrefix(args[0], "?")
+		}
+		err = c.get("/api/triage" + q)
+	case "triage-decide":
+		err = needN(args, 2, "triage-decide <triageID> <accept|dismiss|quarantine> [note...]", func() error {
+			return c.post("/api/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
+		})
+	case "confirm":
+		err = needN(args, 3, "confirm <repoID> <leak_id|fingerprint> <reason...>", func() error {
+			return c.post("/api/repos/"+args[0]+"/acks", findingTarget(args[1], map[string]any{"reason": strings.Join(args[2:], " ")}))
+		})
+	case "confirm-undo":
+		err = needN(args, 2, "confirm-undo <repoID> <ackID>", func() error { return c.del("/api/repos/" + args[0] + "/acks/" + args[1]) })
 	case "rescan":
 		err = needN(args, 1, "rescan <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/rescan", nil) })
 	case "update-approve", "update-reject", "update-promote-now":
@@ -130,13 +150,27 @@ func blockCmd(c *client, args []string, verb string) error {
 
 func overrideCmd(c *client, args []string) error {
 	if len(args) < 4 {
-		return fmt.Errorf("override <repoID> <ref|-> <fingerprint> <reason...>")
+		return fmt.Errorf("override <repoID> <ref|-> <fingerprint|leak_id> <reason...>")
 	}
-	return c.post(fmt.Sprintf("/api/repos/%s/overrides", args[0]), map[string]any{
-		"ref":         refArg(args[1]),
-		"fingerprint": args[2],
-		"reason":      strings.Join(args[3:], " "),
-	})
+	return c.post(fmt.Sprintf("/api/repos/%s/overrides", args[0]), findingTarget(args[2], map[string]any{
+		"ref":    refArg(args[1]),
+		"reason": strings.Join(args[3:], " "),
+	}))
+}
+
+// findingTarget sets leak_id for a leak ID (32 hex characters, as the repo
+// API shows it) and fingerprint otherwise.
+func findingTarget(id string, body map[string]any) map[string]any {
+	isLeak := len(id) == 32
+	for _, c := range id {
+		isLeak = isLeak && (c >= '0' && c <= '9' || c >= 'a' && c <= 'f')
+	}
+	if isLeak {
+		body["leak_id"] = id
+	} else {
+		body["fingerprint"] = id
+	}
+	return body
 }
 
 // updateCmd decides on a staged upstream update: <repoID> <updateID> <reason...>.
@@ -225,7 +259,7 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   repo-rm       <id>                             (admin; removes mirror + all data)
   block         <repoID> <ref|-> <reason...>     (- = repo-wide)
   unblock       <repoID> <ref|-> <reason...>
-  override      <repoID> <ref|-> <fingerprint> <reason...>
+  override      <repoID> <ref|-> <fingerprint|leak_id> <reason...>
   user-create   <role> <kind> <email|robot-name> [display name]
   password-link <userID>                         (admin; one-time set-password link, 24h)
   tokens                                         (your tokens)
@@ -234,6 +268,10 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   token-create  <userID> <name> <scopes> [days]  (admin; e.g. a robot's git token)
   refresh       <repoID>                         (update now; changes are staged, not served)
   rescan        <repoID>                         (scan full history again; replaces the findings)
+  triage        [kind=secret&q=docs&severity=HIGH&repo=1]   (the triage queue, by repo)
+  triage-decide <triageID> <accept|dismiss|quarantine> [note...]
+  confirm       <repoID> <leak_id|fingerprint> <reason...>   (a real secret: stays blocked, leaves the queue)
+  confirm-undo  <repoID> <ackID>
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>
   update-promote-now <repoID> <updateID> <reason...>   (admin; skips the cooldown, not the scan)

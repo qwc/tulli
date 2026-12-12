@@ -363,6 +363,26 @@ Operational contract:
 | Restarts | Scan queues live in memory. On start, and every `TULLI_SCAN_BACKFILL`, tulli re-enqueues whatever a restart dropped (#37), so a repo cloned just before an update is still scanned. Until then it is served unscanned, as on its first fetch |
 | Trivy DB | Refreshed at start and every `TULLI_TRIVY_DB_REFRESH`. A failed download keeps the previous DB |
 
+## Triage: what needs a decision
+
+`/triage` (reviewer) lists everything waiting for a human across all repos,
+grouped by repo, worst first: open secrets, pending CVE matches and held tag
+moves. Filter by text, kind, minimum severity and repo; the filters are in
+the URL, so a filtered view can be bookmarked or shared, and typing in the
+search box filters the visible rows right away.
+
+| Decision | Effect | UI | CLI |
+|---|---|---|---|
+| Secret is a false positive | waiver: the ref serves again (all refs, or one) | *False positive: waive* | `tullictl override <repo> <ref\|-> <leak_id> <reason>` |
+| Secret is real | stays blocked, leaves the queue; the reason shows on the repo page | *Confirmed: keep blocked* | `tullictl confirm <repo> <leak_id> <reason>` |
+| Undo a confirmation | back into the queue | *Undo confirmation* (repo page) | `tullictl confirm-undo <repo> <ackID>` |
+| CVE match | accept / dismiss record it; quarantine also blocks the ref | buttons per ref | `tullictl triage-decide <id> <decision> [note]` |
+
+`tullictl triage 'kind=secret&q=docs'` prints the queue as JSON
+(`GET /api/triage`). A real secret stays quarantined until the history that
+contains it is rewritten; rotating it is what makes it harmless, so say so in
+the reason.
+
 ## Rescanning a repo
 
 Secret scans are incremental: after a repo's first full scan, only new

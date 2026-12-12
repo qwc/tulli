@@ -63,6 +63,8 @@ type Mem struct {
 
 	// Webhooks (spec §5.2), see mem_webhooks.go.
 	webhooks *memWebhooks
+	acks     []core.Ack // secret acknowledgements (triage)
+	nextAck  int64
 }
 
 // memScan is a completed scan: a RANGE scan has expr (empty = whole history),

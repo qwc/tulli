@@ -8,6 +8,7 @@ package core
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/git"
@@ -76,6 +77,18 @@ type Override struct {
 	Fingerprint string
 	Reason      string
 	Actor       string
+}
+
+// Ack is a reviewer's confirmation that a secret finding is real (spec §6.6,
+// triage): it takes the finding out of the queue and changes no verdict.
+// Key is "leak:<id>" or a finding fingerprint, like an override.
+type Ack struct {
+	ID        int64
+	RepoID    int64
+	Key       string
+	Reason    string
+	Actor     string
+	CreatedAt time.Time
 }
 
 // TriageItem is one PENDING triage row for the queue view (§6d): a CVE match

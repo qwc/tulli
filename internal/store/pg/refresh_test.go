@@ -14,6 +14,7 @@ var (
 	_ storetest.TokenStore        = (*Store)(nil)
 	_ storetest.WebhookStore      = (*Store)(nil)
 	_ storetest.FindingStore      = (*Store)(nil)
+	_ storetest.AckStore          = (*Store)(nil)
 )
 
 // The staged-refresh contract (spec §8.9) against a real Postgres: the same
@@ -32,4 +33,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("ScanCoverage", func(t *testing.T) { storetest.ScanCoverage(t, s) })
 	t.Run("Webhooks", func(t *testing.T) { storetest.Webhooks(t, s) })
 	t.Run("ReplaceFindings", func(t *testing.T) { storetest.ReplaceFindings(t, s) })
+	t.Run("Acks", func(t *testing.T) { storetest.Acks(t, s) })
 }

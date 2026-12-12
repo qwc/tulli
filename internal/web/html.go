@@ -14,7 +14,6 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"codeberg.org/qwc/tulli/internal/auth"
-	"codeberg.org/qwc/tulli/internal/core"
 )
 
 // sessionCookieName is the browser session cookie. It carries only a signed
@@ -48,7 +47,8 @@ func parseTemplates() map[string]*template.Template {
 			}
 			return "—"
 		},
-		"has": slices.Contains[[]string],
+		"has":  slices.Contains[[]string],
+		"list": func(xs ...string) []string { return xs },
 		"dict": func(kv ...any) map[string]any { // named arguments for sub-templates
 			m := make(map[string]any, len(kv)/2)
 			for i := 0; i+1 < len(kv); i += 2 {
@@ -379,7 +379,7 @@ func (s *Server) htmlOverride(w http.ResponseWriter, r *http.Request, me auth.Id
 		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}
-	http.Redirect(w, r, repoPath(id), http.StatusSeeOther)
+	http.Redirect(w, r, safeReturn(r.FormValue("return"), repoPath(id)), http.StatusSeeOther)
 }
 
 // htmlDelete requests removal of a repo (#24, admin-only). On success the repo is
@@ -426,71 +426,33 @@ func (s *Server) accountAddKey(w http.ResponseWriter, r *http.Request, me auth.I
 // --- triage (§6d) ---
 
 type triageView struct {
-	Items []core.TriageItem
-	Held  []refUpdateView // moved tags waiting for a human (§8.9 rule 3)
-	Error string
+	triageResult
+	Return string // this page with its filters, where decisions come back to
+	Error  string
 }
 
 func (s *Server) triagePage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	items, err := s.store.ListPendingTriage(r.Context())
+	res, err := s.buildTriage(r.Context(), parseTriageFilter(r.URL.Query()))
 	if err != nil {
-		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list failed"})
+		s.log.Error("triage failed", "err", err)
+		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "building the triage queue failed"})
 		return
 	}
-	held, err := s.heldUpdates(r.Context())
-	if err != nil {
-		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "list held updates failed"})
-		return
-	}
-	s.render(w, r, http.StatusOK, "triage", me, "Triage", triageView{Items: items, Held: held})
+	s.render(w, r, http.StatusOK, "triage", me, "Triage", triageView{triageResult: res, Return: safeReturn(r.URL.RequestURI(), "/triage")})
 }
 
-// triageDecide records a triage decision. QUARANTINE also writes a manual_block
-// on the ref (the human escalates a CVE into a real gate block — §6d); ACCEPT and
-// DISMISS only record the triage status.
+// triageDecide records a CVE triage decision from a form (see
+// applyTriageDecision) and returns to where it came from.
 func (s *Server) triageDecide(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	id, ok := pathIDVal(r)
 	if !ok {
 		http.NotFound(w, r)
 		return
 	}
-	decision := strings.ToUpper(strings.TrimSpace(r.FormValue("decision")))
-	note := strings.TrimSpace(r.FormValue("note"))
-
-	var status string
-	switch decision {
-	case "ACCEPT":
-		status = "ACCEPTED"
-	case "DISMISS":
-		status = "DISMISSED"
-	case "QUARANTINE":
-		status = "QUARANTINED"
-	default:
-		http.Error(w, "unknown decision", http.StatusBadRequest)
+	if _, ie := s.applyTriageDecision(r.Context(), r, id, r.FormValue("decision"), strings.TrimSpace(r.FormValue("note")), me); ie != nil {
+		http.Error(w, ie.msg, ie.code)
 		return
 	}
-
-	if err := s.store.SetTriageStatus(r.Context(), id, status, me.Login, note); err != nil {
-		http.Error(w, "record decision failed", http.StatusInternalServerError)
-		return
-	}
-	s.audit(r, "triage-"+strings.ToLower(decision), "success", me.Login, me.UserID, "tulli.triage.id", id, "event.reason", note)
-
-	// Escalate to a real block via the existing verdict-provenance path.
-	if status == "QUARANTINED" {
-		repoID, ref, sourceID, found, err := s.store.TriageByID(r.Context(), id)
-		if err != nil || !found {
-			http.Error(w, "triage lookup failed", http.StatusInternalServerError)
-			return
-		}
-		reason := "quarantined via CVE triage: " + sourceID
-		if err := s.store.InsertManualBlock(r.Context(), repoID, ref, true, reason, me.Login); err != nil {
-			http.Error(w, "block failed", http.StatusInternalServerError)
-			return
-		}
-	}
-
-	// Return to wherever the action came from (repo page or the queue).
 	http.Redirect(w, r, safeReturn(r.FormValue("return"), "/triage"), http.StatusSeeOther)
 }
 

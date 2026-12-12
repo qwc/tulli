@@ -215,7 +215,7 @@
 
 {{define "findinggroup"}}{{$g := .G}}
     <tr class="group{{if $g.Waived}} waived{{end}}">
-      <td>{{if $g.Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{$g.Severity}}">{{$g.Severity}}</span>{{end}}</td>
+      <td>{{if $g.Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{$g.Severity}}">{{$g.Severity}}</span>{{if $g.Ack}}<div><span class="badge bad" title="confirmed as a real secret; stays blocked">CONFIRMED</span></div>{{end}}{{end}}</td>
       <td><span class="mono">{{$g.RuleID}}</span> <span class="muted">{{$g.Scanner}}</span>
         {{if $g.Description}}<div class="muted">{{$g.Description}}</div>{{end}}</td>
       <td class="mono">{{if $g.SourceURL}}<a href="{{$g.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}</a>{{else}}{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}{{end}}
@@ -244,6 +244,19 @@
           {{end}}
           </ul>
         </details>
+        {{end}}
+        {{with $g.Ack}}<div class="muted">Confirmed as a real secret: {{.Reason}} &mdash; {{.Actor}}, {{when .CreatedAt}}. It stays blocked.</div>{{end}}
+        {{if and .Edit $g.Ack}}
+        <form method="post" action="/repos/{{.RepoID}}/acks/{{$g.Ack.ID}}/delete"><input type="hidden" name="csrf" value="{{.CSRF}}">
+          <button type="submit" title="puts it back into the triage queue">Undo confirmation</button>
+        </form>
+        {{end}}
+        {{if and .Edit (not $g.Waived) (not $g.Ack)}}
+        <form method="post" action="/repos/{{.RepoID}}/acks"><input type="hidden" name="csrf" value="{{.CSRF}}">
+          {{if $g.LeakID}}<input type="hidden" name="leak_id" value="{{$g.LeakID}}">{{else}}<input type="hidden" name="fingerprint" value="{{$g.Fingerprint}}">{{end}}
+          <input type="text" name="reason" placeholder="e.g. rotated on 2026-12-12" required style="width:16rem">
+          <button class="danger" type="submit" title="it stays blocked; it only leaves the triage queue">Confirmed: keep blocked</button>
+        </form>
         {{end}}
         {{if and .Edit (not $g.Waived)}}
         <form method="post" action="/repos/{{.RepoID}}/overrides"><input type="hidden" name="csrf" value="{{.CSRF}}">

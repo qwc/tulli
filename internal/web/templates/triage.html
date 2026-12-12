@@ -1,69 +1,153 @@
 {{define "content"}}
+{{$ret := .Data.Return}}
 <h1>Triage queue</h1>
-<p class="muted">Pending CVE matches awaiting a decision. Accept (risk accepted) or
-  dismiss (not applicable) just record the decision; quarantine also blocks the
-  ref via a manual block.</p>
+<p class="muted">Everything waiting for a decision, by repo:
+  <strong>{{.Data.Counts.Secrets}}</strong> open secret(s),
+  <strong>{{.Data.Counts.CVEs}}</strong> pending CVE match(es),
+  <strong>{{.Data.Counts.Held}}</strong> held tag move(s){{if .Data.Filter.Active}} matching the filter{{end}}.</p>
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 
-<h2>Held upstream updates</h2>
-<p class="muted">A tag that upstream moved to a different commit is never served
-  automatically: rewriting a release tag is a classic attack signal. Approve to
-  let it through the normal scan + cooldown path, or reject to keep serving the
-  old target.</p>
-{{if .Data.Held}}
-<table>
-  <thead><tr><th>Repo</th><th>Ref</th><th>Change</th><th>Scan</th><th>First seen</th><th>Decision</th></tr></thead>
-  <tbody>
-  {{range .Data.Held}}
-    <tr>
-      <td class="mono"><a href="/repos/{{.RepoID}}">{{.Repo}}</a></td>
-      <td class="mono">{{.Ref}}</td>
-      <td class="mono">{{short .OldSHA}} &rarr; {{short .NewSHA}}</td>
-      <td>{{if eq .ScanState "FINDINGS"}}<span class="badge bad">FINDINGS</span>{{else}}{{.ScanState}}{{end}}</td>
-      <td class="mono">{{when .FirstSeenAt}}</td>
-      <td>
-        <form method="post" action="/repos/{{.RepoID}}/updates/{{.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="return" value="/triage">
-          <input type="text" name="reason" placeholder="reason" required style="width:10rem">
-          <button formaction="/repos/{{.RepoID}}/updates/{{.ID}}/approve" type="submit">Approve</button>
-          <button class="danger" type="submit">Reject</button>
-        </form>
-      </td>
-    </tr>
-  {{end}}
-  </tbody>
-</table>
-{{else}}
-<p class="muted">No held updates.</p>
+<form method="get" action="/triage" class="filters" style="display:flex;gap:.5rem;align-items:end;flex-wrap:wrap;margin-bottom:1rem">
+  <div style="flex:2;min-width:14rem"><label for="q">Search</label>
+    <input type="text" id="q" name="q" value="{{.Data.Filter.Q}}" placeholder="repo, ref, path, rule, package, CVE…" autocomplete="off"></div>
+  <div><label for="kind">Kind</label>
+    <select id="kind" name="kind">
+      <option value="">all</option>
+      <option value="secret" {{if eq .Data.Filter.Kind "secret"}}selected{{end}}>secrets</option>
+      <option value="cve" {{if eq .Data.Filter.Kind "cve"}}selected{{end}}>CVEs</option>
+      <option value="held" {{if eq .Data.Filter.Kind "held"}}selected{{end}}>held tags</option>
+    </select></div>
+  <div><label for="severity">Severity</label>
+    <select id="severity" name="severity">
+      <option value="">any</option>
+      {{range $s := (list "CRITICAL" "HIGH" "MEDIUM" "LOW")}}<option value="{{$s}}" {{if eq $.Data.Filter.Severity $s}}selected{{end}}>{{$s}} and worse</option>{{end}}
+    </select></div>
+  <div><label for="repo">Repo</label>
+    <select id="repo" name="repo">
+      <option value="">all</option>
+      {{range .Data.All}}<option value="{{.ID}}" {{if eq $.Data.Filter.Repo .ID}}selected{{end}}>{{.Name}}</option>{{end}}
+    </select></div>
+  <div><button type="submit">Filter</button> {{if .Data.Filter.Active}}<a href="/triage">reset</a>{{end}}</div>
+</form>
+
+{{if not .Data.Repos}}
+<p class="muted">{{if .Data.Filter.Active}}Nothing matches the filter.{{else}}Nothing waiting. 🎉{{end}}</p>
 {{end}}
 
-<h2>CVE matches</h2>
-{{if .Data.Items}}
-<table>
-  <thead><tr><th>Repo</th><th>Ref</th><th>Package</th><th>Advisory</th><th>Severity</th><th>Decision</th></tr></thead>
-  <tbody>
-  {{range .Data.Items}}
-    <tr>
-      <td class="mono"><a href="/repos/{{.RepoID}}">{{.Repo}}</a></td>
-      <td class="mono">{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</td>
-      <td class="mono">{{.PURL}}</td>
-      <td class="mono">{{if advisoryURL .SourceID}}<a href="{{advisoryURL .SourceID}}" target="_blank" rel="noopener noreferrer">{{.SourceID}}</a>{{else}}{{.SourceID}}{{end}}</td>
-      <td>{{if eq .Severity "HIGH"}}<span class="badge bad">{{.Severity}}</span>{{else}}{{.Severity}}{{end}}</td>
-      <td>
-        <form method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="return" value="/triage">
-          <input type="text" name="note" placeholder="note (optional)" style="width:10rem">
-          <button name="decision" value="accept" type="submit">Accept</button>
-          <button name="decision" value="dismiss" type="submit">Dismiss</button>
-          <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
-        </form>
-      </td>
-    </tr>
+{{range .Data.Repos}}{{$repo := .}}
+<details open class="triage-repo" style="margin:1rem 0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:.4rem .8rem">
+  <summary style="cursor:pointer"><span class="sev {{.Worst}}">{{.Worst}}</span>
+    <a class="mono" href="/repos/{{.RepoID}}">{{.Repo}}</a>
+    <span class="muted">&middot; {{len .Secrets}} secret(s) &middot; {{.PendingCVEs}} CVE(s) &middot; {{len .Held}} held</span></summary>
+
+  {{if .Secrets}}
+  <h3 style="font-size:1rem">Secrets <span class="muted" style="font-weight:400">(blocking until waived; confirming keeps them blocked)</span></h3>
+  <table>
+    <tbody>
+    {{range .Secrets}}
+      <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
+        <td style="width:6rem"><span class="sev {{.Severity}}">{{.Severity}}</span></td>
+        <td><span class="mono">{{.RuleID}}</span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}
+          <div class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
+            <span class="muted">{{if gt (len .Occurrences) 1}}{{len .Occurrences}} places, {{end}}{{len .Refs}} ref(s){{with .OpenRefs}}, {{len .}} open{{end}}</span></div>
+          {{if .Snippet}}<pre class="snippet">{{.Snippet}}</pre>{{end}}
+          <form method="post" action="/repos/{{$repo.RepoID}}/overrides" style="margin:.2rem 0"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="return" value="{{$ret}}">
+            {{if .LeakID}}<input type="hidden" name="leak_id" value="{{.LeakID}}">{{else}}<input type="hidden" name="fingerprint" value="{{.Fingerprint}}">{{end}}
+            <select name="ref" style="width:auto"><option value="">all refs</option>{{range .OpenRefs}}<option value="{{.}}">only {{.}}</option>{{end}}</select>
+            <input type="text" name="reason" placeholder="why it is not a real secret" required style="width:15rem">
+            <button type="submit">False positive: waive</button>
+          </form>
+          <form method="post" action="/repos/{{$repo.RepoID}}/acks" style="margin:.2rem 0"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="return" value="{{$ret}}">
+            {{if .LeakID}}<input type="hidden" name="leak_id" value="{{.LeakID}}">{{else}}<input type="hidden" name="fingerprint" value="{{.Fingerprint}}">{{end}}
+            <input type="text" name="reason" placeholder="e.g. rotated on 2026-12-12" required style="width:15rem">
+            <button class="danger" type="submit">Confirmed: keep blocked</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
   {{end}}
-  </tbody>
-</table>
-{{else}}
-<p class="muted">Nothing pending. 🎉</p>
+
+  {{if .CVEs}}
+  <h3 style="font-size:1rem">CVE matches</h3>
+  <table>
+    <tbody>
+    {{range .CVEs}}{{$pkg := .}}
+      {{range $i, $a := .Advisories}}
+      <tr class="trow" data-search="{{$repo.Repo}} {{$pkg.Package}} {{$a.SourceID}} {{$a.Summary}} {{range $a.Refs}}{{.Ref}} {{end}}">
+        <td class="mono" style="width:30%">{{$pkg.Package}} {{if $pkg.Versions}}<span class="muted">{{range $pkg.Versions}}{{.}} {{end}}</span>{{end}}</td>
+        <td class="mono">{{if $a.AdvisoryURL}}<a href="{{$a.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{$a.SourceID}}</a>{{else}}{{$a.SourceID}}{{end}}
+          {{if $a.Summary}}<div class="muted" style="font-family:inherit">{{$a.Summary}}</div>{{end}}
+          {{if $a.FixedVersion}}<div class="muted">fixed in {{$a.FixedVersion}}</div>{{end}}</td>
+        <td><span class="sev {{$a.Severity}}">{{$a.Severity}}</span></td>
+        <td>
+          <ul class="refs">
+          {{range $a.Refs}}
+            <li><code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code>
+              <form class="inline" method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+                <input type="hidden" name="return" value="{{$ret}}">
+                <button name="decision" value="accept" type="submit">Accept</button>
+                <button name="decision" value="dismiss" type="submit">Dismiss</button>
+                <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
+              </form></li>
+          {{end}}
+          </ul>
+        </td>
+      </tr>
+      {{end}}
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+
+  {{if .Held}}
+  <h3 style="font-size:1rem">Held tag moves <span class="muted" style="font-weight:400">(upstream rewrote a tag: never served without a human)</span></h3>
+  <table>
+    <tbody>
+    {{range .Held}}
+      <tr class="trow" data-search="{{$repo.Repo}} {{.Ref}} {{.Kind}}">
+        <td class="mono">{{.Ref}}</td>
+        <td class="mono">{{short .OldSHA}} &rarr; {{short .NewSHA}}</td>
+        <td>{{if eq .ScanState "FINDINGS"}}<span class="badge bad">FINDINGS</span>{{else}}{{.ScanState}}{{end}}</td>
+        <td class="mono">{{when .FirstSeenAt}}</td>
+        <td>
+          <form method="post" action="/repos/{{.RepoID}}/updates/{{.ID}}/reject"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+            <input type="hidden" name="return" value="{{$ret}}">
+            <input type="text" name="reason" placeholder="reason" required style="width:10rem">
+            <button formaction="/repos/{{.RepoID}}/updates/{{.ID}}/approve" type="submit">Approve</button>
+            <button class="danger" type="submit">Reject</button>
+          </form>
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
+</details>
 {{end}}
+
+<script>
+// Live filter while typing; the form still filters on the server.
+(function () {
+  var q = document.getElementById("q");
+  if (!q) return;
+  q.addEventListener("input", function () {
+    var words = q.value.toLowerCase().split(/\s+/).filter(Boolean);
+    document.querySelectorAll("details.triage-repo").forEach(function (sec) {
+      var shown = 0;
+      sec.querySelectorAll("tr.trow").forEach(function (tr) {
+        var hay = (tr.getAttribute("data-search") || "").toLowerCase();
+        var ok = words.every(function (w) { return hay.indexOf(w) >= 0; });
+        tr.style.display = ok ? "" : "none";
+        if (ok) shown++;
+      });
+      sec.style.display = shown ? "" : "none";
+    });
+  });
+})();
+</script>
 {{end}}

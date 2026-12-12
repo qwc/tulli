@@ -97,6 +97,29 @@ func (q *Queries) AccountLinkUser(ctx context.Context, arg AccountLinkUserParams
 	return user_id, err
 }
 
+const ackByID = `-- name: AckByID :one
+SELECT id, repo_id, key, reason, actor, created_at FROM secret_acks WHERE repo_id = $1 AND id = $2
+`
+
+type AckByIDParams struct {
+	RepoID int64
+	ID     int64
+}
+
+func (q *Queries) AckByID(ctx context.Context, arg AckByIDParams) (SecretAck, error) {
+	row := q.db.QueryRow(ctx, ackByID, arg.RepoID, arg.ID)
+	var i SecretAck
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Key,
+		&i.Reason,
+		&i.Actor,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const activeManualBlock = `-- name: ActiveManualBlock :one
 SELECT active, reason FROM manual_blocks
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -365,6 +388,23 @@ func (q *Queries) CurrentQuarantines(ctx context.Context, repoID int64) ([]Curre
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteAck = `-- name: DeleteAck :execrows
+DELETE FROM secret_acks WHERE repo_id = $1 AND id = $2
+`
+
+type DeleteAckParams struct {
+	RepoID int64
+	ID     int64
+}
+
+func (q *Queries) DeleteAck(ctx context.Context, arg DeleteAckParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAck, arg.RepoID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteRepo = `-- name: DeleteRepo :exec
@@ -1025,6 +1065,37 @@ type LinkExternalIDParams struct {
 func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) error {
 	_, err := q.db.Exec(ctx, linkExternalID, arg.Provider, arg.Subject, arg.UserID)
 	return err
+}
+
+const listAcks = `-- name: ListAcks :many
+SELECT id, repo_id, key, reason, actor, created_at FROM secret_acks WHERE repo_id = $1 ORDER BY id
+`
+
+func (q *Queries) ListAcks(ctx context.Context, repoID int64) ([]SecretAck, error) {
+	rows, err := q.db.Query(ctx, listAcks, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SecretAck
+	for rows.Next() {
+		var i SecretAck
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Key,
+			&i.Reason,
+			&i.Actor,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listDeliveries = `-- name: ListDeliveries :many
@@ -2160,6 +2231,39 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (W
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const upsertAck = `-- name: UpsertAck :one
+INSERT INTO secret_acks (repo_id, key, reason, actor)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (repo_id, key) DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
+RETURNING id, repo_id, key, reason, actor, created_at
+`
+
+type UpsertAckParams struct {
+	RepoID int64
+	Key    string
+	Reason string
+	Actor  string
+}
+
+func (q *Queries) UpsertAck(ctx context.Context, arg UpsertAckParams) (SecretAck, error) {
+	row := q.db.QueryRow(ctx, upsertAck,
+		arg.RepoID,
+		arg.Key,
+		arg.Reason,
+		arg.Actor,
+	)
+	var i SecretAck
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Key,
+		&i.Reason,
+		&i.Actor,
+		&i.CreatedAt,
 	)
 	return i, err
 }

@@ -494,3 +494,18 @@ WHERE id = sqlc.arg(id)::bigint AND webhook_id = sqlc.arg(webhook_id)::bigint;
 
 -- name: PruneDeliveries :execrows
 DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < $1;
+
+-- name: UpsertAck :one
+INSERT INTO secret_acks (repo_id, key, reason, actor)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (repo_id, key) DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
+RETURNING id, repo_id, key, reason, actor, created_at;
+
+-- name: ListAcks :many
+SELECT id, repo_id, key, reason, actor, created_at FROM secret_acks WHERE repo_id = $1 ORDER BY id;
+
+-- name: AckByID :one
+SELECT id, repo_id, key, reason, actor, created_at FROM secret_acks WHERE repo_id = $1 AND id = $2;
+
+-- name: DeleteAck :execrows
+DELETE FROM secret_acks WHERE repo_id = $1 AND id = $2;

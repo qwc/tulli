@@ -53,6 +53,11 @@ type Store interface {
 	FindingsForRef(ctx context.Context, repoID int64, ref string) ([]verdict.Finding, error)
 	// OverridesForRepo backs the "waived" annotation on findings (#21).
 	OverridesForRepo(ctx context.Context, repoID int64) ([]core.Override, error)
+	// Secret acknowledgements (spec §6.6, triage).
+	PutAck(ctx context.Context, repoID int64, key, reason, actor string) (core.Ack, error)
+	ListAcks(ctx context.Context, repoID int64) ([]core.Ack, error)
+	AckByID(ctx context.Context, repoID, id int64) (core.Ack, bool, error)
+	DeleteAck(ctx context.Context, repoID, id int64) (bool, error)
 	InsertManualBlock(ctx context.Context, repoID int64, ref string, active bool, reason, actor string) error
 	InsertOverride(ctx context.Context, repoID int64, ref, fingerprint, reason, actor string) error
 	// MarkRepoDeleted records removal intent (#24); the reconciler prunes.
@@ -152,6 +157,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/repos/{id}", s.guard(auth.RoleAdmin, s.deleteRepo))
 	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guard(auth.RoleReviewer, s.apiRefresh))
 	mux.HandleFunc("POST /api/repos/{id}/rescan", s.guard(auth.RoleReviewer, s.apiRescan))
+	mux.HandleFunc("GET /api/repos/{id}/acks", s.guard(auth.RoleViewer, s.apiListAcks))
+	mux.HandleFunc("POST /api/repos/{id}/acks", s.guard(auth.RoleReviewer, s.apiPutAck))
+	mux.HandleFunc("GET /api/repos/{id}/acks/{ack}", s.guard(auth.RoleViewer, s.apiGetAck))
+	mux.HandleFunc("DELETE /api/repos/{id}/acks/{ack}", s.guard(auth.RoleReviewer, s.apiDeleteAck))
+	mux.HandleFunc("GET /api/triage", s.guard(auth.RoleReviewer, s.apiTriage))
+	mux.HandleFunc("POST /api/triage/{id}", s.guard(auth.RoleReviewer, s.apiTriageDecide))
 	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guard(auth.RoleReviewer, s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
@@ -186,6 +197,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
 	mux.HandleFunc("POST /repos/{id}/rescan", s.guardHTML(auth.RoleReviewer, s.htmlRescan))
+	mux.HandleFunc("POST /repos/{id}/acks", s.guardHTML(auth.RoleReviewer, s.htmlPutAck))
+	mux.HandleFunc("POST /repos/{id}/acks/{ack}/delete", s.guardHTML(auth.RoleReviewer, s.htmlDeleteAck))
 	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
 	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
@@ -446,28 +459,26 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity
 
 // buildRepoDetail assembles a repo's verdict + findings — shared by the JSON API
 // and the HTML detail page so both show the same data.
-func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, error) {
-	rp, _, err := s.store.RepoByID(ctx, id)
-	if err != nil {
-		return repoDetail{}, err
-	}
-	v, err := s.store.ResolveVerdict(ctx, id)
-	if err != nil {
-		return repoDetail{}, err
-	}
+// findingGroups reads a repo's findings with their waivers, and groups them
+// by leak with the acknowledgements attached (shared by the repo page and the
+// triage queue).
+func (s *Server) findingGroups(ctx context.Context, id int64, upstream string) ([]findingView, []findingGroup, error) {
 	refs, err := s.store.AffectedRefs(ctx, id)
 	if err != nil {
-		return repoDetail{}, err
+		return nil, nil, err
+	}
+	if len(refs) == 0 {
+		return nil, nil, nil
 	}
 	overrides, err := s.store.OverridesForRepo(ctx, id)
 	if err != nil {
-		return repoDetail{}, err
+		return nil, nil, err
 	}
 	var findings []findingView
 	for _, ref := range refs {
 		fs, err := s.store.FindingsForRef(ctx, id, ref)
 		if err != nil {
-			return repoDetail{}, err
+			return nil, nil, err
 		}
 		for _, f := range fs {
 			fv := findingView{
@@ -489,18 +500,33 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 			findings = append(findings, fv)
 		}
 	}
+	groups := groupFindings(findings, upstream)
+	acks, err := s.store.ListAcks(ctx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	attachAcks(groups, acks)
+	return findings, groups, nil
+}
+
+func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, error) {
+	rp, _, err := s.store.RepoByID(ctx, id)
+	if err != nil {
+		return repoDetail{}, err
+	}
+	v, err := s.store.ResolveVerdict(ctx, id)
+	if err != nil {
+		return repoDetail{}, err
+	}
+	findings, groups, err := s.findingGroups(ctx, id, rp.UpstreamURL)
+	if err != nil {
+		return repoDetail{}, err
+	}
 	vms, err := s.store.VulnMatchesForRepo(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
 	}
-	vulns := make([]vulnView, 0, len(vms))
-	for _, m := range vms {
-		vulns = append(vulns, vulnView{
-			TriageID: m.TriageID, Ref: m.Ref, PURL: m.PURL, Source: m.Source, SourceID: m.SourceID,
-			Severity: m.Severity, Summary: m.Summary, ToolSeverity: m.ToolSeverity,
-			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus, AdvisoryURL: advisoryURL(m.SourceID),
-		})
-	}
+	vulns := toVulnViews(vms)
 	refresh, err := s.buildRefreshView(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
@@ -509,7 +535,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	return repoDetail{
 		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
 		Findings:      findings,
-		FindingGroups: groupFindings(findings, rp.UpstreamURL),
+		FindingGroups: groups,
 		Vulns:         vulns,
 		VulnPackages:  pkgs,
 		VulnSummary:   summary,
@@ -767,4 +793,16 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func toVulnViews(vms []core.VulnMatch) []vulnView {
+	vulns := make([]vulnView, 0, len(vms))
+	for _, m := range vms {
+		vulns = append(vulns, vulnView{
+			TriageID: m.TriageID, Ref: m.Ref, PURL: m.PURL, Source: m.Source, SourceID: m.SourceID,
+			Severity: m.Severity, Summary: m.Summary, ToolSeverity: m.ToolSeverity,
+			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus, AdvisoryURL: advisoryURL(m.SourceID),
+		})
+	}
+	return vulns
 }

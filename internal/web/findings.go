@@ -6,6 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
 // Grouped views of the repo page's lists (findings by secret, CVEs by
@@ -37,6 +40,34 @@ type findingGroup struct {
 	Waived bool `json:"waived"`
 	// RepoWaiver is set when a repo-wide waiver covers the group.
 	RepoWaiver *groupRef `json:"repo_waiver,omitempty"`
+	// Ack is set when a reviewer confirmed the secret as real: it stays
+	// blocked but leaves the triage queue (spec §6.6).
+	Ack *ackJSON `json:"ack,omitempty"`
+}
+
+// AckKey is what a waiver or acknowledgement of the group is keyed by.
+func (g findingGroup) AckKey() string {
+	if g.LeakID != "" {
+		return verdict.LeakOverrideKey(g.LeakID)
+	}
+	return g.Fingerprint
+}
+
+// Open reports whether the group still needs a decision: not waived on
+// every ref and not confirmed.
+func (g findingGroup) Open() bool { return !g.Waived && g.Ack == nil }
+
+func attachAcks(gs []findingGroup, acks []core.Ack) {
+	by := make(map[string]core.Ack, len(acks))
+	for _, a := range acks {
+		by[a.Key] = a
+	}
+	for i := range gs {
+		if a, ok := by[gs[i].AckKey()]; ok && gs[i].AckKey() != "" {
+			j := toAckJSON(a)
+			gs[i].Ack = &j
+		}
+	}
 }
 
 // occurrence is one finding of a group: a place (commit, file, line).

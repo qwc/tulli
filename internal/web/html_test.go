@@ -289,7 +289,8 @@ func TestUI_FindingGroupsAndWaiveAllRefs(t *testing.T) {
 	c := browserLogin(t, ts, tok)
 
 	_, body := getBody(t, c, ts.URL+"/repos/1")
-	if strings.Count(body, `name="fingerprint" value="fp-doc"`) != 1 {
+	if strings.Count(body, `action="/repos/1/overrides"`) != 1 || strings.Count(body, `action="/repos/1/acks"`) != 1 ||
+		strings.Count(body, `name="fingerprint" value="fp-doc"`) != 2 {
 		t.Errorf("want one waiver form for the secret (grouped), page:\n%s", body)
 	}
 	for _, want := range []string{"refs/heads/dev", "refs/tags/v1", "ghp_•••••••• (masked)", "&lt;script&gt;",

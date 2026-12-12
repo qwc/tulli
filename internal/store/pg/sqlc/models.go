@@ -145,6 +145,15 @@ type Scan struct {
 	Status     string
 }
 
+type SecretAck struct {
+	ID        int64
+	RepoID    int64
+	Key       string
+	Reason    string
+	Actor     string
+	CreatedAt pgtype.Timestamptz
+}
+
 type SshKey struct {
 	ID          int64
 	UserID      int64

@@ -316,6 +316,20 @@ auto-block** (§6.6) — they go to triage, never the gate.
   leak (`occurrences`, `paths`), `?group=path` regroups by file, and the
   hidden refs expand with their open-finding count. Mutation-checked: the
   empty-leak guard, the prefix, the smuggling check.
+- **Triage queue (spec §6.6).** `internal/web/triage.go`: `buildTriage`
+  walks every repo (`findingGroups`, shared with the repo page; pending
+  `VulnMatchesForRepo` grouped by `groupVulns`; held updates), applies
+  `triageFilter` (`q` all words over repo/ref/path/rule/package/advisory,
+  `kind`, minimum `severity`, `repo`; unknown values = no filter) and sorts
+  repos worst first. `GET /api/triage`, `POST /api/triage/{id}`
+  (`applyTriageDecision`, shared with the form). Secret acknowledgements:
+  `secret_acks` (migration 00014, unique per repo+key), `core.Ack`,
+  `internal/web/acks.go` (CRUD by ID, validated like overrides, audited
+  `secret-confirm`/`-undo`); `findingGroup.Ack` and `Open()` (not waived,
+  not confirmed). Acks never reach the verdict. Forms return to the
+  filtered queue (`safeReturn`). Tests: store contract (Mem + PG), filters,
+  CRUD and validation, an ack keeps the ref hidden, the decision API, the
+  page; mutation-checked (`Open` ignoring acks).
 - **Rescan (#59).** `core.ScanRequest.Rescan`: `Worker.Rescan` queues one per
   repo (`rescans` map, also marks `full`; `RescanPending` for the page and
   `rescan_pending` in the repo API). `process` collects all attributed
