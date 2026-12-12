@@ -428,8 +428,9 @@ does depends on the format.
   `formatted_body`. `txnId` is derived from event ID + webhook ID, so the
   homeserver drops a retry it has already accepted. **Unencrypted rooms only**:
   posting into an E2EE room would need a full crypto client; out of scope.
-- `ntfy`: `POST {url}/{target}` with the text as body and headers `Title`,
-  `Tags`, `Click` (link to the repo page), `Markdown: yes` and `Priority`:
+- `ntfy`: `POST {url}/{target}` with plain text as body (no Markdown: ref
+  names come from upstream and could smuggle links) and headers `Title`,
+  `Tags`, `Click` (link to the repo page) and `Priority`:
   `high` for `quarantine`, `default` for `triage.pending`, `low` for `audit`.
   An optional secret is sent as `Authorization: Bearer` (an ntfy `tk_…` token)
   for a protected topic. ntfy does not deduplicate, so a retry may show twice.
