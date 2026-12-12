@@ -23,6 +23,7 @@
 //	tullictl triage-decide <triageID> <accept|dismiss|quarantine> [note...]   (reviewer; a CVE match)
 //	tullictl confirm  <repoID> <leak_id|fingerprint> <reason...>   (reviewer; a real secret, stays blocked)
 //	tullictl confirm-undo <repoID> <ackID>            (reviewer)
+//	tullictl triage-bulk <decision> <reason...> < items.json   (reviewer; spec §6.6 bulk)
 //	tullictl overrides <repoID>                       (viewer; the repo's waivers)
 //	tullictl override-rm <repoID> <overrideID>        (reviewer; the findings block again)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
@@ -114,6 +115,14 @@ func main() {
 	case "triage-decide":
 		err = needN(args, 2, "triage-decide <triageID> <accept|dismiss|quarantine> [note...]", func() error {
 			return c.post("/api/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
+		})
+	case "triage-bulk":
+		err = needN(args, 1, "triage-bulk <waive|confirm|accept|dismiss|quarantine> [reason...] < items.json", func() error {
+			var items []map[string]any
+			if err := json.NewDecoder(os.Stdin).Decode(&items); err != nil {
+				return fmt.Errorf("items on stdin: a JSON array like [{\"kind\":\"secret\",\"repo_id\":1,\"leak_id\":\"…\"},{\"kind\":\"cve\",\"id\":7}]: %w", err)
+			}
+			return c.post("/api/triage/bulk", map[string]any{"decision": args[0], "reason": strings.Join(args[1:], " "), "items": items})
 		})
 	case "confirm":
 		err = needN(args, 3, "confirm <repoID> <leak_id|fingerprint> <reason...>", func() error {
@@ -278,6 +287,7 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   triage-decide <triageID> <accept|dismiss|quarantine> [note...]
   confirm       <repoID> <leak_id|fingerprint> <reason...>   (a real secret: stays blocked, leaves the queue)
   confirm-undo  <repoID> <ackID>
+  triage-bulk   <decision> [reason...] < items.json   (one decision for many; items as a JSON array)
   overrides     <repoID>                         (list the repo's waivers)
   override-rm   <repoID> <overrideID>            (remove a waiver: the findings block again)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)

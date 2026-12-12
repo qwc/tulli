@@ -330,6 +330,18 @@ auto-block** (§6.6) — they go to triage, never the gate.
   filtered queue (`safeReturn`). Tests: store contract (Mem + PG), filters,
   CRUD and validation, an ack keeps the ref hidden, the decision API, the
   page; mutation-checked (`Open` ignoring acks).
+- **Bulk decisions (spec §6.6, Stage 2).** `internal/web/triage_bulk.go`:
+  `applyBulk` validates every item first (decision matches the kind; the
+  secret is an open group of its repo via `findingGroups`, the CVE is in
+  `ListPendingTriage`; ≤ 500; duplicates collapse) and refuses the whole
+  request with per-item reasons; then calls `applyOverride` (repo-wide) /
+  `applyAck` / `applyTriageDecision` per item (each audited) and audits one
+  `triage-bulk` (`failure` with the count if a write stops it midway).
+  `POST /api/triage/bulk`, `POST /triage/bulk` (checkboxes outside the form
+  via `form="bulk"`, values `s:<repo>:<key>` / `c:<id>`), `tullictl
+  triage-bulk`. Tests: across repos, explicit selection (an unticked leak
+  stays open), all-or-nothing validation, confirm keeps the block, bulk
+  quarantine blocks, CSRF, audit counts; mutation-checked.
 - **Categories (spec §6.6, Stage 1).** `internal/web/categories.go`:
   `refClass(ref, defaultRef)` (staged refs count as served; HEAD from
   `Server.WithDefaultBranch`, main passes `git.DefaultBranch`; unknown →

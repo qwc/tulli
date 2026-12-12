@@ -1,0 +1,286 @@
+package web
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+
+	"codeberg.org/qwc/tulli/internal/auth"
+)
+
+// Bulk decisions (spec §6.6, Stage 2): one decision with one reason for an
+// explicit selection of open items. The server never re-runs a filter, so
+// nothing that arrived after the reviewer looked is decided by accident.
+// Validation is all or nothing; each item is then recorded and audited as if
+// decided singly, plus one triage-bulk audit event.
+
+const maxBulkItems = 500
+
+type bulkItem struct {
+	Kind        string `json:"kind"` // secret, cve
+	RepoID      int64  `json:"repo_id,omitempty"`
+	LeakID      string `json:"leak_id,omitempty"`
+	Fingerprint string `json:"fingerprint,omitempty"`
+	ID          int64  `json:"id,omitempty"` // CVE triage item
+}
+
+type bulkReq struct {
+	Decision string     `json:"decision"`
+	Reason   string     `json:"reason"`
+	Items    []bulkItem `json:"items"`
+}
+
+type bulkInvalid struct {
+	Index int    `json:"index"`
+	Error string `json:"error"`
+}
+
+type bulkCVE struct {
+	ID     int64  `json:"id"`
+	Status string `json:"status"`
+}
+
+type bulkResult struct {
+	Decision  string         `json:"decision"`
+	Count     int            `json:"count"`
+	Overrides []overrideJSON `json:"overrides,omitempty"`
+	Acks      []ackJSON      `json:"acks,omitempty"`
+	CVEs      []bulkCVE      `json:"cves,omitempty"`
+}
+
+type bulkError struct {
+	code    int
+	msg     string
+	invalid []bulkInvalid
+}
+
+func (e *bulkError) text() string {
+	if len(e.invalid) == 0 {
+		return e.msg
+	}
+	parts := make([]string, 0, len(e.invalid))
+	for _, iv := range e.invalid {
+		parts = append(parts, fmt.Sprintf("item %d: %s", iv.Index+1, iv.Error))
+	}
+	return e.msg + ": " + strings.Join(parts, "; ")
+}
+
+func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulkResult, *bulkError) {
+	ctx := r.Context()
+	decision := strings.ToLower(strings.TrimSpace(req.Decision))
+	reason := strings.TrimSpace(req.Reason)
+	var kind string
+	switch decision {
+	case "waive", "confirm":
+		kind = "secret"
+		if reason == "" {
+			return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: decision + " needs a reason"}
+		}
+	case "accept", "dismiss", "quarantine":
+		kind = "cve"
+	default:
+		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "decision must be waive or confirm (secrets), or accept, dismiss or quarantine (CVEs)"}
+	}
+	if len(req.Items) == 0 {
+		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "nothing selected"}
+	}
+	if len(req.Items) > maxBulkItems {
+		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: fmt.Sprintf("at most %d items per request", maxBulkItems)}
+	}
+
+	// Validate everything before writing anything.
+	var invalid []bulkInvalid
+	bad := func(i int, msg string) { invalid = append(invalid, bulkInvalid{i, msg}) }
+	openKeys := map[int64]map[string]bool{} // repo → open secret keys, loaded once per repo
+	var pending map[int64]bool
+	type secretItem struct {
+		repo                int64
+		leakID, fingerprint string
+	}
+	var secrets []secretItem
+	var cves []int64
+	seen := map[string]bool{}
+	for i, it := range req.Items {
+		if strings.ToLower(it.Kind) != kind {
+			bad(i, fmt.Sprintf("a %s item cannot be decided with %q", it.Kind, decision))
+			continue
+		}
+		switch kind {
+		case "secret":
+			key, ie := ackKey(strings.TrimSpace(it.LeakID), strings.TrimSpace(it.Fingerprint))
+			if ie != nil {
+				bad(i, ie.msg)
+				continue
+			}
+			keys, ok := openKeys[it.RepoID]
+			if !ok {
+				rp, found, err := s.store.RepoByID(ctx, it.RepoID)
+				if err != nil {
+					return bulkResult{}, &bulkError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
+				}
+				keys = map[string]bool{}
+				if found {
+					_, groups, err := s.findingGroups(ctx, rp, s.defaultRef(ctx, rp.MirrorPath))
+					if err != nil {
+						return bulkResult{}, &bulkError{code: http.StatusInternalServerError, msg: "reading findings failed"}
+					}
+					for _, g := range groups {
+						if g.Open() {
+							keys[g.AckKey()] = true
+						}
+					}
+				}
+				openKeys[it.RepoID] = keys
+			}
+			if !keys[key] {
+				bad(i, "not an open secret of repo "+strconv.FormatInt(it.RepoID, 10)+" (already decided, or gone)")
+				continue
+			}
+			if d := fmt.Sprintf("s%d\x00%s", it.RepoID, key); !seen[d] {
+				seen[d] = true
+				secrets = append(secrets, secretItem{it.RepoID, strings.TrimSpace(it.LeakID), strings.TrimSpace(it.Fingerprint)})
+			}
+		case "cve":
+			if pending == nil {
+				items, err := s.store.ListPendingTriage(ctx)
+				if err != nil {
+					return bulkResult{}, &bulkError{code: http.StatusInternalServerError, msg: "triage lookup failed"}
+				}
+				pending = map[int64]bool{}
+				for _, p := range items {
+					pending[p.TriageID] = true
+				}
+			}
+			if !pending[it.ID] {
+				bad(i, "not a pending CVE match (already decided, or gone)")
+				continue
+			}
+			if d := fmt.Sprintf("c%d", it.ID); !seen[d] {
+				seen[d] = true
+				cves = append(cves, it.ID)
+			}
+		}
+	}
+	if len(invalid) > 0 {
+		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "nothing was decided", invalid: invalid}
+	}
+
+	res := bulkResult{Decision: decision}
+	for _, it := range secrets {
+		switch decision {
+		case "waive":
+			o, ie := s.applyOverride(ctx, it.repo, "", it.fingerprint, it.leakID, reason, me.Login)
+			if ie != nil {
+				return res, s.bulkStopped(r, me, reason, res, len(secrets)+len(cves), ie)
+			}
+			res.Overrides = append(res.Overrides, toOverrideJSON(o))
+		case "confirm":
+			a, ie := s.applyAck(ctx, it.repo, ackReq{LeakID: it.leakID, Fingerprint: it.fingerprint, Reason: reason}, me.Login)
+			if ie != nil {
+				return res, s.bulkStopped(r, me, reason, res, len(secrets)+len(cves), ie)
+			}
+			res.Acks = append(res.Acks, toAckJSON(a))
+		}
+		res.Count++
+	}
+	for _, id := range cves {
+		status, ie := s.applyTriageDecision(ctx, r, id, decision, reason, me)
+		if ie != nil {
+			return res, s.bulkStopped(r, me, reason, res, len(secrets)+len(cves), ie)
+		}
+		res.CVEs = append(res.CVEs, bulkCVE{id, status})
+		res.Count++
+	}
+	s.audit(r, "triage-bulk", "success", me.Login, me.UserID, "tulli.bulk.decision", decision,
+		"tulli.bulk.count", res.Count, "event.reason", reason)
+	return res, nil
+}
+
+// bulkStopped: a write failed after validation passed. What was written
+// stays (each item is complete and audited on its own); the bulk event
+// records the failure and how far it got.
+func (s *Server) bulkStopped(r *http.Request, me auth.Identity, reason string, res bulkResult, total int, ie *intentError) *bulkError {
+	s.audit(r, "triage-bulk", "failure", me.Login, me.UserID, "tulli.bulk.decision", res.Decision,
+		"tulli.bulk.count", res.Count, "tulli.bulk.total", total, "event.reason", reason, "error.message", ie.msg)
+	return &bulkError{code: ie.code, msg: fmt.Sprintf("stopped after %d of %d: %s", res.Count, total, ie.msg)}
+}
+
+func (s *Server) apiTriageBulk(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	var req bulkReq
+	if !decode(w, r, &req) {
+		return
+	}
+	res, be := s.applyBulk(r, req, me)
+	if be != nil {
+		body := map[string]any{"error": be.msg}
+		if be.invalid != nil {
+			body["invalid"] = be.invalid
+		}
+		if res.Count > 0 {
+			body["done"] = res
+		}
+		writeJSON(w, be.code, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// parseBulkItem reads a checkbox value: "s:<repoID>:leak:<id>",
+// "s:<repoID>:<fingerprint>" or "c:<triageID>".
+func parseBulkItem(v string) (bulkItem, bool) {
+	kind, rest, _ := strings.Cut(v, ":")
+	switch kind {
+	case "s":
+		repo, key, ok := strings.Cut(rest, ":")
+		id, err := strconv.ParseInt(repo, 10, 64)
+		if !ok || err != nil || key == "" {
+			return bulkItem{}, false
+		}
+		if leak, isLeak := strings.CutPrefix(key, "leak:"); isLeak {
+			return bulkItem{Kind: "secret", RepoID: id, LeakID: leak}, true
+		}
+		return bulkItem{Kind: "secret", RepoID: id, Fingerprint: key}, true
+	case "c":
+		id, err := strconv.ParseInt(rest, 10, 64)
+		return bulkItem{Kind: "cve", ID: id}, err == nil
+	}
+	return bulkItem{}, false
+}
+
+func (s *Server) htmlTriageBulk(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad form", http.StatusBadRequest)
+		return
+	}
+	req := bulkReq{Decision: r.FormValue("decision"), Reason: r.FormValue("reason")}
+	for _, v := range slices.Compact(slices.Sorted(slices.Values(r.Form["item"]))) {
+		it, ok := parseBulkItem(v)
+		if !ok {
+			http.Error(w, "bad item", http.StatusBadRequest)
+			return
+		}
+		req.Items = append(req.Items, it)
+	}
+	ret := safeReturn(r.FormValue("return"), "/triage")
+	if _, be := s.applyBulk(r, req, me); be != nil {
+		// Show the queue as the reviewer saw it, with the reason.
+		res, err := s.buildTriage(r.Context(), parseTriageFilter(queryOf(ret)))
+		if err != nil {
+			http.Error(w, be.text(), be.code)
+			return
+		}
+		s.render(w, r, be.code, "triage", me, "Triage", triageView{triageResult: res, Return: ret, Error: be.text()})
+		return
+	}
+	http.Redirect(w, r, ret, http.StatusSeeOther)
+}
+
+// queryOf returns the query parameters of a local return path.
+func queryOf(ret string) url.Values {
+	_, q, _ := strings.Cut(ret, "?")
+	v, _ := url.ParseQuery(q)
+	return v
+}

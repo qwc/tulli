@@ -393,6 +393,21 @@ sort and filter, and never waive or unblock anything.
 Secrets in code on the default branch or a release come first. Filter with
 `ref=` and `path=` (the path filter shows secrets only).
 
+**Bulk decisions:** tick items (per item, per repo with the box in its
+header, or *all visible* after filtering), choose one decision and one
+reason, and apply. Only the ticked items are decided: anything that shows up
+in the meantime is not. Each item is recorded and audited as if decided on
+its own (plus one `triage-bulk` audit event), and undo stays per item. If any
+ticked item was decided by someone else meanwhile, nothing is written and
+the page says which. Secrets take *waive* (all refs) or *confirm*; CVE
+matches take *accept*, *dismiss* or *quarantine*; held tag moves stay one by
+one. From the CLI:
+
+```sh
+echo '[{"kind":"secret","repo_id":3,"leak_id":"…"},{"kind":"secret","repo_id":3,"fingerprint":"…"}]' \
+  | tullictl triage-bulk waive test fixtures
+```
+
 `tullictl triage 'kind=secret&q=docs'` prints the queue as JSON
 (`GET /api/triage`). A real secret stays quarantined until the history that
 contains it is rewritten; rotating it is what makes it harmless, so say so in

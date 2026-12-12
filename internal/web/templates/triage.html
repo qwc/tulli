@@ -41,13 +41,39 @@
   <div><button type="submit">Filter</button> {{if .Data.Filter.Active}}<a href="/triage">reset</a>{{end}}</div>
 </form>
 
+{{if .Data.Repos}}
+<form id="bulk" method="post" action="/triage/bulk" class="bulkbar" style="display:flex;gap:.5rem;align-items:end;flex-wrap:wrap;position:sticky;top:0;z-index:1;background:#f7f7fa;border:1px solid var(--line);border-radius:6px;padding:.5rem .8rem;margin-bottom:1rem">
+  <input type="hidden" name="csrf" value="{{.CSRF}}">
+  <input type="hidden" name="return" value="{{$ret}}">
+  <div><label><input type="checkbox" id="bulk-all"> all visible</label>
+    <div class="muted"><span id="bulk-count">0</span> selected</div></div>
+  <div><label for="bulk-decision">Decision</label>
+    <select id="bulk-decision" name="decision" required>
+      <option value="">choose…</option>
+      <optgroup label="Secrets">
+        <option value="waive">False positive: waive (all refs)</option>
+        <option value="confirm">Confirmed: keep blocked</option>
+      </optgroup>
+      <optgroup label="CVE matches">
+        <option value="accept">Accept</option>
+        <option value="dismiss">Dismiss</option>
+        <option value="quarantine">Quarantine</option>
+      </optgroup>
+    </select></div>
+  <div style="flex:1;min-width:14rem"><label for="bulk-reason">Reason</label>
+    <input type="text" id="bulk-reason" name="reason" placeholder="one reason for all, e.g. test fixtures"></div>
+  <div><button type="submit">Apply to selected</button></div>
+  <div class="muted" style="flex-basis:100%">Applies to the ticked items only, each recorded and audited on its own. Items that appear later are not included.</div>
+</form>
+{{end}}
+
 {{if not .Data.Repos}}
 <p class="muted">{{if .Data.Filter.Active}}Nothing matches the filter.{{else}}Nothing waiting. 🎉{{end}}</p>
 {{end}}
 
 {{range .Data.Repos}}{{$repo := .}}
 <details open class="triage-repo" style="margin:1rem 0;background:#fff;border:1px solid var(--line);border-radius:6px;padding:.4rem .8rem">
-  <summary style="cursor:pointer"><span class="sev {{.Worst}}">{{.Worst}}</span>
+  <summary style="cursor:pointer"><input type="checkbox" class="bulk-repo" title="select this repo's items" aria-label="select all of {{.Repo}}"> <span class="sev {{.Worst}}">{{.Worst}}</span>
     <a class="mono" href="/repos/{{.RepoID}}">{{.Repo}}</a>
     <span class="muted">&middot; {{len .Secrets}} secret(s) &middot; {{.PendingCVEs}} CVE(s) &middot; {{len .Held}} held</span></summary>
 
@@ -57,7 +83,7 @@
     <tbody>
     {{range .Secrets}}
       <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{.PathClass}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
-        <td style="width:6rem"><span class="sev {{.Severity}}">{{.Severity}}</span></td>
+        <td style="width:7rem"><input type="checkbox" class="bulk-item" form="bulk" name="item" value="s:{{$repo.RepoID}}:{{.AckKey}}" aria-label="select {{.RuleID}} {{.FilePath}}"> <span class="sev {{.Severity}}">{{.Severity}}</span></td>
         <td><span class="mono">{{.RuleID}}</span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}
           {{template "categories" .}}
           <div class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
@@ -98,7 +124,7 @@
         <td>
           <ul class="refs">
           {{range $a.Refs}}
-            <li><code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code>
+            <li><input type="checkbox" class="bulk-item" form="bulk" name="item" value="c:{{.TriageID}}" aria-label="select {{$a.SourceID}} on {{.Ref}}"> <code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code>
               <form class="inline" method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
                 <input type="hidden" name="return" value="{{$ret}}">
                 <button name="decision" value="accept" type="submit">Accept</button>
@@ -142,6 +168,37 @@
 {{end}}
 
 <script>
+// Bulk selection: per item, per repo, or every visible item.
+(function () {
+  var all = document.getElementById("bulk-all"), count = document.getElementById("bulk-count");
+  if (!all) return;
+  function visible(el) { return el.offsetParent !== null; }
+  function update() {
+    count.textContent = document.querySelectorAll("input.bulk-item:checked").length;
+  }
+  all.addEventListener("change", function () {
+    document.querySelectorAll("input.bulk-item").forEach(function (c) { c.checked = all.checked && visible(c); });
+    document.querySelectorAll("input.bulk-repo").forEach(function (c) { c.checked = all.checked && visible(c); });
+    update();
+  });
+  document.querySelectorAll("input.bulk-repo").forEach(function (rc) {
+    rc.addEventListener("click", function (e) { e.stopPropagation(); });
+    rc.addEventListener("change", function () {
+      rc.closest("details").querySelectorAll("input.bulk-item").forEach(function (c) {
+        c.checked = rc.checked && (visible(c) || !rc.closest("details").open);
+      });
+      update();
+    });
+  });
+  document.addEventListener("change", function (e) { if (e.target.classList.contains("bulk-item")) update(); });
+  document.getElementById("bulk").addEventListener("submit", function (e) {
+    var n = document.querySelectorAll("input.bulk-item:checked").length;
+    if (!n) { e.preventDefault(); alert("Nothing selected."); return; }
+    var d = document.getElementById("bulk-decision");
+    if (!confirm("Apply \"" + d.options[d.selectedIndex].text + "\" to " + n + " item(s)?")) e.preventDefault();
+  });
+})();
+
 // Live filter while typing; the form still filters on the server.
 (function () {
   var q = document.getElementById("q");
