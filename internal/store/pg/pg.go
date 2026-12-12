@@ -175,12 +175,16 @@ func (s *Store) InsertScan(ctx context.Context, repoID int64, scanner, scopeKind
 }
 
 func (s *Store) InsertFinding(ctx context.Context, scanID, repoID int64, ref string, f verdict.Finding) error {
+	return s.q.InsertFinding(ctx, findingParams(scanID, repoID, ref, f))
+}
+
+func findingParams(scanID, repoID int64, ref string, f verdict.Finding) sqlc.InsertFindingParams {
 	var line *int32
 	if f.Line != 0 {
 		l := int32(f.Line)
 		line = &l
 	}
-	return s.q.InsertFinding(ctx, sqlc.InsertFindingParams{
+	return sqlc.InsertFindingParams{
 		ScanID:      scanID,
 		RepoID:      &repoID,
 		Ref:         ptr(ref),
@@ -194,7 +198,27 @@ func (s *Store) InsertFinding(ctx context.Context, scanID, repoID int64, ref str
 		Description: ptr(f.Description),
 		Snippet:     ptr(f.Snippet),
 		LeakID:      ptr(f.LeakID),
-	})
+	}
+}
+
+// ReplaceFindings swaps the repo's findings of scanner in one transaction
+// (#59): readers see the old set or the new one, never none.
+func (s *Store) ReplaceFindings(ctx context.Context, repoID, scanID int64, scanner string, fs []verdict.RefFinding) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	if err := q.DeleteScannerFindings(ctx, sqlc.DeleteScannerFindingsParams{RepoID: &repoID, Scanner: scanner}); err != nil {
+		return err
+	}
+	for _, rf := range fs {
+		if err := q.InsertFinding(ctx, findingParams(scanID, repoID, rf.Ref, rf.Finding)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (s *Store) FindingsForRef(ctx context.Context, repoID int64, ref string) ([]verdict.Finding, error) {

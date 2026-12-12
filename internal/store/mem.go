@@ -354,6 +354,23 @@ func (m *Mem) InsertFinding(_ context.Context, _, repoID int64, ref string, f ve
 	return nil
 }
 
+// ReplaceFindings swaps the repo's findings of scanner under one lock (#59).
+func (m *Mem) ReplaceFindings(_ context.Context, repoID, _ int64, scanner string, fs []verdict.RefFinding) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	kept := m.findings[repoID][:0:0]
+	for _, mf := range m.findings[repoID] {
+		if mf.f.Scanner != scanner {
+			kept = append(kept, mf)
+		}
+	}
+	for _, rf := range fs {
+		kept = append(kept, memFinding{ref: rf.Ref, f: rf.Finding})
+	}
+	m.findings[repoID] = kept
+	return nil
+}
+
 func (m *Mem) FindingsForRef(_ context.Context, repoID int64, ref string) ([]verdict.Finding, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

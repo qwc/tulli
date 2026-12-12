@@ -18,6 +18,7 @@
 //	tullictl token-create <userID> <name> <scopes> [days]
 //	tullictl tokens | token-new <name> <scopes> [days] | token-revoke <id>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
+//	tullictl rescan   <repoID>                        (reviewer; rescan full history, #59)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
 //	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
 //	tullictl update-promote-now <repoID> <updateID> <reason...>   (admin; skip the cooldown)
@@ -98,6 +99,8 @@ func main() {
 		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/tokens/" + args[0]) })
 	case "refresh":
 		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/refresh", nil) })
+	case "rescan":
+		err = needN(args, 1, "rescan <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/rescan", nil) })
 	case "update-approve", "update-reject", "update-promote-now":
 		err = updateCmd(c, args, strings.TrimPrefix(os.Args[1], "update-"))
 	case "cooldown":
@@ -230,6 +233,7 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   token-revoke  <tokenID>
   token-create  <userID> <name> <scopes> [days]  (admin; e.g. a robot's git token)
   refresh       <repoID>                         (update now; changes are staged, not served)
+  rescan        <repoID>                         (scan full history again; replaces the findings)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>
   update-promote-now <repoID> <updateID> <reason...>   (admin; skips the cooldown, not the scan)

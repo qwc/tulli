@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -16,6 +17,10 @@ type Store interface {
 	verdict.Store
 	InsertScan(ctx context.Context, repoID int64, scanner, scopeKind, scopeExpr string) (int64, error)
 	InsertFinding(ctx context.Context, scanID, repoID int64, ref string, f verdict.Finding) error
+	// ReplaceFindings atomically swaps every finding of scanner on repoID for
+	// fs (#59): no reader ever sees the repo without its findings, so a
+	// concurrent verdict recompute cannot unhide a ref mid-rescan.
+	ReplaceFindings(ctx context.Context, repoID, scanID int64, scanner string, fs []verdict.RefFinding) error
 	// SetRefUpdateScanState records a staged update's scan result (spec §8.9).
 	SetRefUpdateScanState(ctx context.Context, id int64, state string) error
 }
@@ -47,6 +52,9 @@ type Worker struct {
 	// this process, so the first-fetch scan and the backfill (#37) never scan a
 	// repo twice. A failed scan clears its mark: the next backfill retries it.
 	full map[int64]bool
+	// rescans marks repos with a rescan (#59) queued or running, so repeated
+	// requests queue one, and the page can say it is running.
+	rescans map[int64]bool
 }
 
 func NewWorker(scanner Scanner, store Store, attr Attributor, rec Reconciler, log *slog.Logger) *Worker {
@@ -58,6 +66,7 @@ func NewWorker(scanner Scanner, store Store, attr Attributor, rec Reconciler, lo
 		log:        log,
 		jobs:       make(chan core.ScanRequest, 128),
 		full:       map[int64]bool{},
+		rescans:    map[int64]bool{},
 	}
 }
 
@@ -66,7 +75,32 @@ func (w *Worker) ScannerName() string { return w.scanner.Name() }
 
 // isFullScan reports whether req scans the whole history (the fail-open-once
 // first scan, or its backfill), as opposed to a staged-refresh range.
-func isFullScan(req core.ScanRequest) bool { return req.Range == "" && len(req.Updates) == 0 }
+func isFullScan(req core.ScanRequest) bool {
+	return req.Range == "" && len(req.Updates) == 0 && !req.Rescan
+}
+
+// Rescan queues a whole-history scan of the repo whose result replaces its
+// findings (#59). A rescan already queued or running absorbs the request.
+// It reports whether a new one was queued.
+func (w *Worker) Rescan(repoID int64, repoPath string) bool {
+	w.mu.Lock()
+	if w.rescans[repoID] {
+		w.mu.Unlock()
+		return false
+	}
+	w.rescans[repoID] = true
+	w.full[repoID] = true // it is also the repo's full scan
+	w.mu.Unlock()
+	w.Enqueue(core.ScanRequest{RepoID: repoID, RepoPath: repoPath, Rescan: true})
+	return true
+}
+
+// RescanPending reports whether a rescan of the repo is queued or running.
+func (w *Worker) RescanPending(repoID int64) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.rescans[repoID]
+}
 
 // Enqueue implements core.Enqueuer. Never blocks the request path: a full queue
 // spills onto a goroutine rather than stalling the fetch.
@@ -97,13 +131,19 @@ func (w *Worker) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case req := <-w.jobs:
-			if err := w.process(ctx, req); err != nil {
-				w.log.Error("scan job failed", "repo_id", req.RepoID, "err", err)
+			err := w.process(ctx, req)
+			if err != nil {
+				w.log.Error("scan job failed", "repo_id", req.RepoID, "rescan", req.Rescan, "err", err)
 				if isFullScan(req) {
 					w.mu.Lock()
 					delete(w.full, req.RepoID)
 					w.mu.Unlock()
 				}
+			}
+			if req.Rescan {
+				w.mu.Lock()
+				delete(w.rescans, req.RepoID)
+				w.mu.Unlock()
 			}
 		}
 	}
@@ -123,26 +163,56 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 	}
 
 	findingRefs := map[string]bool{}
+	var replaced []verdict.RefFinding // a rescan writes all at once
 	for _, f := range res.Findings {
 		if f.Commit == "" {
 			continue // unattributable without a commit; skip (gitleaks always has one)
 		}
 		refs, err := w.attribute(ctx, req.RepoPath, f.Commit)
 		if err != nil {
+			if req.Rescan {
+				// A dropped finding would replace a blocking one with nothing.
+				return fmt.Errorf("rescan aborted, old findings kept: attribute %s: %w", f.Commit, err)
+			}
 			w.log.Error("attribute finding failed", "commit", f.Commit, "err", err)
 			continue
 		}
 		for _, ref := range refs {
+			findingRefs[ref] = true
+			if req.Rescan {
+				replaced = append(replaced, verdict.RefFinding{Ref: ref, Finding: f})
+				continue
+			}
 			if err := w.store.InsertFinding(ctx, scanID, req.RepoID, ref, f); err != nil {
 				return err
 			}
-			findingRefs[ref] = true
 		}
+	}
+	var before []string // refs with findings before a rescan
+	if req.Rescan {
+		if before, err = w.store.AffectedRefs(ctx, req.RepoID); err != nil {
+			return err
+		}
+		// Fail closed: only a completed scan replaces anything (an error
+		// returned above leaves the old findings in place).
+		if err := w.store.ReplaceFindings(ctx, req.RepoID, scanID, w.scanner.Name(), replaced); err != nil {
+			return err
+		}
+		w.log.Info("rescan complete", "repo_id", req.RepoID, "scanner", w.scanner.Name(), "findings", len(replaced))
 	}
 
 	// Recompute every affected ref (+ a CLEAN baseline if none) then apply.
 	if err := verdict.RecomputeRepo(ctx, w.store, req.RepoID); err != nil {
 		return err
+	}
+	// RecomputeRepo visits refs that have findings now; a ref the rescan
+	// emptied still carries its old verdict until it is recomputed too.
+	for _, ref := range before {
+		if !findingRefs[ref] {
+			if _, err := verdict.RecomputeRef(ctx, w.store, req.RepoID, ref); err != nil {
+				return err
+			}
+		}
 	}
 	if w.reconciler != nil {
 		if err := w.reconciler.ReconcileRepo(ctx, req.RepoID, req.RepoPath); err != nil {

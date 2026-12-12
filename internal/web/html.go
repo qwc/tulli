@@ -294,6 +294,9 @@ type repoPageView struct {
 	Refresh     refreshView
 	Error       string
 	CanEdit     bool // reviewer+ sees the action forms
+	// Rescan: the button is offered (CanRescan) and a rescan is running.
+	CanRescan     bool
+	RescanPending bool
 }
 
 func (s *Server) repoPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -320,21 +323,23 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		byPath = groupByPath(detail.FindingGroups)
 	}
 	s.render(w, r, status, "repo", me, "Repo", repoPageView{
-		ID:          detail.ID,
-		UpstreamURL: detail.UpstreamURL,
-		Blocked:     detail.Blocked,
-		Reason:      detail.Reason,
-		HiddenRefs:  detail.HiddenRefs,
-		Findings:    detail.Findings,
-		Groups:      detail.FindingGroups,
-		ByPath:      byPath,
-		Hidden:      hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
-		Vulns:       detail.Vulns,
-		Packages:    detail.VulnPackages,
-		Summary:     detail.VulnSummary,
-		Refresh:     detail.Refresh,
-		Error:       formErr,
-		CanEdit:     roleRank(me.Role) >= roleRank(auth.RoleReviewer),
+		ID:            detail.ID,
+		UpstreamURL:   detail.UpstreamURL,
+		Blocked:       detail.Blocked,
+		Reason:        detail.Reason,
+		HiddenRefs:    detail.HiddenRefs,
+		Findings:      detail.Findings,
+		Groups:        detail.FindingGroups,
+		ByPath:        byPath,
+		Hidden:        hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
+		Vulns:         detail.Vulns,
+		Packages:      detail.VulnPackages,
+		Summary:       detail.VulnSummary,
+		Refresh:       detail.Refresh,
+		Error:         formErr,
+		CanEdit:       roleRank(me.Role) >= roleRank(auth.RoleReviewer),
+		CanRescan:     s.rescanner != nil,
+		RescanPending: detail.RescanPending,
 	})
 }
 

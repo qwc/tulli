@@ -27,6 +27,7 @@
 </details>
 {{end}}
 
+{{if .Data.RescanPending}}<div class="banner ok">A full rescan is running. Reload when it is done: the findings below are replaced by its result (waivers stay).</div>{{end}}
 <h2>Findings {{if .Data.Groups}}<span class="muted" style="font-weight:400">({{len .Data.Groups}}: each secret once, with every place and ref it occurs on)</span>{{end}}</h2>
 {{if .Data.Groups}}
 <p>Group by:
@@ -45,6 +46,12 @@
   <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
   <tbody>{{range .Data.Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID)}}{{end}}</tbody>
 </table>
+{{end}}
+{{if and $edit .Data.CanRescan (not .Data.RescanPending)}}
+<form method="post" action="/repos/{{.Data.ID}}/rescan"><input type="hidden" name="csrf" value="{{.CSRF}}">
+  <button type="submit">Rescan full history</button>
+  <span class="muted">Scans every commit again and replaces these findings with the result: older findings get their snippet and are grouped by secret; findings the scanner no longer reports go away. Waivers stay.</span>
+</form>
 {{end}}
 <p class="muted">Waiving a secret covers every finding of that secret in this repo (all refs, or the one you pick), also in commits that copy it later. A different secret on the same line is a new finding. Snippets are masked when the scan runs; tulli never stores the secret.</p>
 {{else}}

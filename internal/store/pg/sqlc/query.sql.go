@@ -377,6 +377,20 @@ func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteScannerFindings = `-- name: DeleteScannerFindings :exec
+DELETE FROM findings WHERE repo_id = $1 AND scanner = $2
+`
+
+type DeleteScannerFindingsParams struct {
+	RepoID  *int64
+	Scanner string
+}
+
+func (q *Queries) DeleteScannerFindings(ctx context.Context, arg DeleteScannerFindingsParams) error {
+	_, err := q.db.Exec(ctx, deleteScannerFindings, arg.RepoID, arg.Scanner)
+	return err
+}
+
 const deleteUnusedAccountLinks = `-- name: DeleteUnusedAccountLinks :exec
 DELETE FROM account_links WHERE user_id = $1 AND used_at IS NULL
 `

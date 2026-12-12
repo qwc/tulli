@@ -95,6 +95,7 @@ type Server struct {
 	trustProxy    bool          // take the client IP from X-Forwarded-For (behind a reverse proxy)
 	mailer        mail.Sender   // nil = no mail; links are copied by hand
 	webhooks      WebhookTester // nil = webhooks can't be tested from here
+	rescanner     Rescanner     // nil = no rescans (#59)
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -150,6 +151,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/overrides", s.guard(auth.RoleReviewer, s.addOverride))
 	mux.HandleFunc("DELETE /api/repos/{id}", s.guard(auth.RoleAdmin, s.deleteRepo))
 	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guard(auth.RoleReviewer, s.apiRefresh))
+	mux.HandleFunc("POST /api/repos/{id}/rescan", s.guard(auth.RoleReviewer, s.apiRescan))
 	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guard(auth.RoleReviewer, s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
@@ -183,6 +185,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/overrides", s.guardHTML(auth.RoleReviewer, s.htmlOverride))
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
+	mux.HandleFunc("POST /repos/{id}/rescan", s.guardHTML(auth.RoleReviewer, s.htmlRescan))
 	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
 	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
@@ -424,6 +427,8 @@ type repoDetail struct {
 	// Refresh is the staged-refresh status (§8.9): cooldown, open updates and
 	// recent history.
 	Refresh refreshView `json:"refresh"`
+	// RescanPending: a full rescan (#59) is queued or running.
+	RescanPending bool `json:"rescan_pending"`
 }
 
 func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -509,6 +514,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		VulnPackages:  pkgs,
 		VulnSummary:   summary,
 		Refresh:       refresh,
+		RescanPending: s.rescanPending(id),
 	}, nil
 }
 

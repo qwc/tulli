@@ -26,3 +26,7 @@ func TestMem_TokensContract(t *testing.T) { storetest.Tokens(t, NewMem()) }
 var _ storetest.WebhookStore = (*Mem)(nil)
 
 func TestMem_WebhooksContract(t *testing.T) { storetest.Webhooks(t, NewMem()) }
+
+var _ storetest.FindingStore = (*Mem)(nil)
+
+func TestMem_ReplaceFindingsContract(t *testing.T) { storetest.ReplaceFindings(t, NewMem()) }

@@ -363,6 +363,28 @@ Operational contract:
 | Restarts | Scan queues live in memory. On start, and every `TULLI_SCAN_BACKFILL`, tulli re-enqueues whatever a restart dropped (#37), so a repo cloned just before an update is still scanned. Until then it is served unscanned, as on its first fetch |
 | Trivy DB | Refreshed at start and every `TULLI_TRIVY_DB_REFRESH`. A failed download keeps the previous DB |
 
+## Rescanning a repo
+
+Secret scans are incremental: after a repo's first full scan, only new
+commits are scanned. A **rescan** scans the whole history again and replaces
+the repo's secret findings with the result. Use it after an upgrade that
+improves findings (snippets and grouping by secret only exist for findings
+from newer scans), after changing the gitleaks configuration, or with a newer
+gitleaks.
+
+| Who | UI | CLI | API |
+|---|---|---|---|
+| reviewer | *Rescan full history* on the repo page | `tullictl rescan <repo>` | `POST /api/repos/{id}/rescan` |
+
+- Waivers stay: they are keyed by the finding or the secret, both stable.
+- A finding the scanner no longer reports goes away, and so does the block it
+  caused, unless something else (another finding, a manual block) still
+  blocks the ref.
+- Fail closed: if the scan fails, the old findings stay untouched. The swap
+  is atomic, so a ref is never served unscanned in between.
+- Requests while a rescan runs join it. It runs in the scan queue and can
+  take a while on a large history; the repo page says when it is running.
+
 ## Upstream updates: staged, scanned, cooled down
 
 After the first clone, tulli never serves upstream changes directly (spec §8.9).

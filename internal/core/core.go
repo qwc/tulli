@@ -119,6 +119,9 @@ type ScanRequest struct {
 	// finding was attributed to its StagingRef, else CLEAN. Empty for the
 	// fail-open-once first scan.
 	Updates []StagedRef
+	// Rescan replaces the repo's findings of this scanner with the result of a
+	// whole-history scan (#59), instead of adding to them.
+	Rescan bool
 }
 
 // StagedRef names one staged ref update for the scan worker: the ref_updates id

@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/git"
+	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -162,5 +165,50 @@ func writeFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// #59 end to end with the real gitleaks and git: a finding recorded before
+// snippets and leak IDs existed gets both from a rescan, the key never lands
+// in the store, and the ref stays quarantined throughout.
+func TestRescan_RealGitleaks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (real gitleaks); skipped under -short")
+	}
+	if _, err := exec.LookPath("gitleaks"); err != nil {
+		t.Skip("gitleaks not installed")
+	}
+	const awsKey = "AKIAZ7X4QF2NLW8RTV3D"
+	bare := buildTaintedBareMirror(t, awsKey)
+	ctx := context.Background()
+	st := store.NewMem()
+	id, _ := st.UpsertRepo(ctx, "https://h/o/widget", bare)
+
+	// The old state: what a scan before #60/#61 stored.
+	old := NewWorker(&Gitleaks{runFn: runGitleaks}, st, git.RefsContaining, nil, discardLogger())
+	if err := old.process(ctx, core.ScanRequest{RepoID: id, RepoPath: bare}); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := st.FindingsForRef(ctx, id, "refs/tags/v1-leak")
+	if len(before) != 1 || before[0].Snippet != "" || before[0].LeakID != "" {
+		t.Fatalf("old findings = %+v", before)
+	}
+
+	w := NewWorker(NewGitleaks().WithLeakKey([]byte(strings.Repeat("k", 32))), st, git.RefsContaining, nil, discardLogger())
+	if err := w.process(ctx, core.ScanRequest{RepoID: id, RepoPath: bare, Rescan: true}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.FindingsForRef(ctx, id, "refs/tags/v1-leak")
+	if len(after) != 1 || after[0].LeakID == "" || !strings.Contains(after[0].Snippet, "AWS_ACCESS_KEY_ID") ||
+		after[0].Fingerprint != before[0].Fingerprint {
+		t.Fatalf("after rescan = %+v (want snippet + leak ID, same fingerprint so waivers keep matching)", after)
+	}
+	for _, f := range after {
+		if strings.Contains(f.Snippet+f.Description+f.LeakID, awsKey) {
+			t.Fatal("the key reached the store")
+		}
+	}
+	if v, _ := st.ResolveVerdict(ctx, id); len(v.HiddenRefs) != 1 {
+		t.Errorf("hidden = %v, want the tag still hidden", v.HiddenRefs)
 	}
 }

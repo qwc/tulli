@@ -42,6 +42,12 @@ type Finding struct {
 	LeakID string
 }
 
+// RefFinding is a finding attributed to a ref, as written by a full rescan.
+type RefFinding struct {
+	Ref string
+	Finding
+}
+
 // LeakOverridePrefix marks an override keyed by a leak instead of a finding
 // fingerprint (spec §6.6). gitleaks fingerprints start with a commit SHA, so
 // the namespaces cannot collide.

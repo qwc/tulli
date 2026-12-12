@@ -228,6 +228,9 @@ VALUES ($1, $2, $3, $4, $5, sqlc.narg('rule_id'), sqlc.narg('file_path'),
         sqlc.narg('line_number'), sqlc.narg('commit_sha'), sqlc.narg('fingerprint'), sqlc.narg('description'),
         sqlc.narg('snippet'), sqlc.narg('leak_id'));
 
+-- name: DeleteScannerFindings :exec
+DELETE FROM findings WHERE repo_id = $1 AND scanner = $2;
+
 -- name: FindingsForRef :many
 SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id
 FROM findings WHERE repo_id = $1 AND ref = $2;

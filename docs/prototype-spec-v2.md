@@ -638,7 +638,7 @@ reviewer what they need to decide at a glance:
   itself is never stored**, in the database or anywhere else; only the masked
   text is. No snippet for binary, non-UTF-8 or files over 1 MiB. Findings from
   before this change have none: scans are incremental, so an old commit is not
-  scanned again until a full rescan exists (#59).
+  scanned again until a full rescan (#59) runs.
 - **Upstream link.** The file and line link to the commit on the upstream forge
   when its URL scheme is known (GitHub, GitLab, Codeberg/Forgejo/Gitea,
   Bitbucket); otherwise plain text.
@@ -685,8 +685,13 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
 - **Next:** open leaks join `/triage` next to CVEs, grouped by repo, with the
   decisions "false positive → waive" and "confirmed → stays blocked"
   (acknowledged, e.g. rotated; a secret block lifts only by rewriting history,
-  §6.7). Then the full rescan (#59) gives old findings their leak ID and
-  snippet.
+  §6.7).
+- **Full rescan (#59, decided 2026-12-12).** A reviewer can rescan a repo's
+  whole history; the result atomically replaces that scanner's findings of
+  the repo (waivers stay, being keyed by fingerprint or leak). A finding the
+  new scan no longer reports is gone, and with it its block (§6.7: the cause
+  is provably gone by the scanner's current judgement); a failed scan or
+  attribution changes nothing.
 
 ### 6.7 Lifting a block: what persists, what waives
 

@@ -316,6 +316,19 @@ auto-block** (§6.6) — they go to triage, never the gate.
   leak (`occurrences`, `paths`), `?group=path` regroups by file, and the
   hidden refs expand with their open-finding count. Mutation-checked: the
   empty-leak guard, the prefix, the smuggling check.
+- **Rescan (#59).** `core.ScanRequest.Rescan`: `Worker.Rescan` queues one per
+  repo (`rescans` map, also marks `full`; `RescanPending` for the page and
+  `rescan_pending` in the repo API). `process` collects all attributed
+  findings and calls `ReplaceFindings` (PG: one transaction; Mem: one lock),
+  so no recompute ever sees the repo without findings. Fail closed: a scan
+  error or an attribution error aborts before anything is replaced. Refs
+  that had findings before and none after are recomputed explicitly
+  (`RecomputeRepo` only visits refs with findings; without this an emptied
+  ref kept its stale QUARANTINED). API `POST /api/repos/{id}/rescan`
+  (reviewer, audited `repo-rescan`), button, `tullictl rescan`. Tests: the
+  storetest contract (Mem + PG), replace/keep-other-scanner/waivers, both
+  failure paths, dedupe, the real-gitleaks rescan (old finding gains snippet
+  and leak ID, same fingerprint, key never stored), API/UI.
 - **Demo packaging.** Trivy binary + a **pre-warmed vuln DB baked into the Docker
   image** so the live demo is fast/offline (decided over runtime download).
 - **Tests.** Parser unit test from a Trivy JSON fixture; DeepWorker pipeline with

@@ -335,7 +335,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithCooldown(cfg.cooldown).
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
-			WithWebhooks(hooks)
+			WithWebhooks(hooks).
+			WithRescanner(worker)
 		if mailer != nil {
 			websrv.WithMailer(mailer)
 		}
