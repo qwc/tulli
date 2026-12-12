@@ -428,6 +428,14 @@ the refresher (this entry), and the API/UI/CLI surface (#22).
   FAST_FORWARD, FORCE, TAG_MOVE, DELETE). `PromoteRef` is a compare-and-swap
   `update-ref`. `refs/tulli/` is written first into `uploadpack.hideRefs` by
   every `SetHiddenRefs`, so no quarantine reconcile can un-hide staging.
+  `SetHiddenRefs` is a no-op when the set is unchanged, and otherwise one
+  atomic swap: it takes git's own `config.lock` (stale after 2 min), edits a
+  temp copy and renames it into place, under a per-mirror mutex shared with
+  `ensureStagingHidden`. (Before, it cleared and re-added with separate
+  `git config` runs, so a fetch in between saw no hideRefs at all; found by
+  the real-stack e2e under load, pinned by
+  `TestSetHiddenRefs_NeverUnhidesWhileRewriting`, which fails on the old code
+  at the second read.)
 - **Refresher** (`internal/mirror/refresher.go`), its own loop in the
   mirror-owning process (default tick 1 m). Each tick it does two things:
   - It refreshes due repos: every 24 h plus a stable per-repo jitter of up to

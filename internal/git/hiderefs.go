@@ -3,10 +3,16 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
+	"time"
 )
 
 // SetHiddenRefs makes the bare mirror at repoPath hide exactly refs from
@@ -27,29 +33,163 @@ func SetHiddenRefs(ctx context.Context, repoPath string, refs []string) error {
 	if !isBareRepo(repoPath) {
 		return fmt.Errorf("hideRefs: %s is not a bare mirror", repoPath)
 	}
-	// Clear our existing entries first. `--unset-all` exits 5 when the key is
-	// absent; that is a no-op success for us, not an error.
-	if err := gitConfig(ctx, repoPath, "--unset-all", "uploadpack.hideRefs"); err != nil {
-		if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 {
-			return err
+	want := []string{StagingNamespace}
+	for _, ref := range refs {
+		if strings.HasPrefix(ref, StagingNamespace) || slices.Contains(want, ref) {
+			continue // already covered by the namespace entry, or listed
 		}
+		want = append(want, ref)
 	}
-	if err := gitConfig(ctx, repoPath, "--add", "uploadpack.hideRefs", StagingNamespace); err != nil {
+	mu := configLock(repoPath)
+	mu.Lock()
+	defer mu.Unlock()
+	cur, err := hiddenRefs(ctx, repoPath)
+	if err != nil {
 		return err
 	}
-	for _, ref := range refs {
-		if strings.HasPrefix(ref, StagingNamespace) {
-			continue // already covered by the namespace entry
+	if slices.Equal(cur, want) {
+		return nil // the common case: every sweep, nothing changed
+	}
+	// One atomic swap, never "clear, then add": between those two steps a
+	// fetch would see no hideRefs at all and get every quarantined and staged
+	// ref advertised.
+	return rewriteConfig(ctx, repoPath, func(file string) error {
+		if err := gitConfigFile(ctx, file, "--unset-all", "uploadpack.hideRefs"); err != nil {
+			if ee, ok := err.(*exec.ExitError); !ok || ee.ExitCode() != 5 { // 5 = key absent
+				return err
+			}
 		}
-		if err := gitConfig(ctx, repoPath, "--add", "uploadpack.hideRefs", ref); err != nil {
-			return err
+		for _, ref := range want {
+			if err := gitConfigFile(ctx, file, "--add", "uploadpack.hideRefs", ref); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// configLocks serialises tulli's own writes to one mirror's config.
+var configLocks sync.Map // repoPath → *sync.Mutex
+
+func configLock(repoPath string) *sync.Mutex {
+	mu, _ := configLocks.LoadOrStore(repoPath, &sync.Mutex{})
+	return mu.(*sync.Mutex)
+}
+
+// hiddenRefs reads uploadpack.hideRefs in file order.
+func hiddenRefs(ctx context.Context, repoPath string) ([]string, error) {
+	out, err := exec.CommandContext(ctx, "git", "config", "--file", repoPath+"/config",
+		"--get-all", "uploadpack.hideRefs").Output()
+	if err != nil {
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 { // 1 = key absent
+			return nil, fmt.Errorf("read hideRefs: %w", err)
 		}
 	}
+	var refs []string
+	for _, l := range strings.Split(string(out), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			refs = append(refs, l)
+		}
+	}
+	return refs, nil
+}
+
+const (
+	lockWait  = 5 * time.Second
+	lockStale = 2 * time.Minute
+)
+
+// rewriteConfig edits a copy of the mirror's config and swaps it in with one
+// rename, under git's own lock file (config.lock), so git's writers and ours
+// never interleave and a reader sees the old file or the new one.
+func rewriteConfig(ctx context.Context, repoPath string, edit func(file string) error) error {
+	cfg := filepath.Join(repoPath, "config")
+	lock := cfg + ".lock"
+	var lf *os.File
+	deadline := time.Now().Add(lockWait)
+	for {
+		f, err := os.OpenFile(lock, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			lf = f
+			break
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return fmt.Errorf("lock %s: %w", lock, err)
+		}
+		// A lock left by a crashed writer would block every reconcile, and
+		// with it any new quarantine; git's writers hold it for milliseconds.
+		if st, serr := os.Stat(lock); serr == nil && time.Since(st.ModTime()) > lockStale {
+			_ = os.Remove(lock)
+			continue
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("lock %s: still held after %s", lock, lockWait)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	locked := true
+	defer func() {
+		if locked {
+			_ = os.Remove(lock)
+		}
+	}()
+
+	orig, err := os.ReadFile(cfg)
+	if err != nil {
+		lf.Close()
+		return err
+	}
+	tmp, err := os.CreateTemp(repoPath, "config.tulli-*")
+	if err != nil {
+		lf.Close()
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, werr := tmp.Write(orig)
+	if cerr := tmp.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		lf.Close()
+		return werr
+	}
+	if err := edit(tmp.Name()); err != nil {
+		lf.Close()
+		return err
+	}
+	next, err := os.ReadFile(tmp.Name())
+	if err != nil {
+		lf.Close()
+		return err
+	}
+	_, werr = lf.Write(next)
+	if serr := lf.Sync(); werr == nil {
+		werr = serr
+	}
+	if cerr := lf.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		return werr
+	}
+	if err := os.Rename(lock, cfg); err != nil {
+		return err
+	}
+	locked = false
 	return nil
 }
 
 func gitConfig(ctx context.Context, repoPath string, args ...string) error {
-	full := append([]string{"config", "--file", repoPath + "/config"}, args...)
+	return gitConfigFile(ctx, repoPath+"/config", args...)
+}
+
+func gitConfigFile(ctx context.Context, file string, args ...string) error {
+	full := append([]string{"config", "--file", file}, args...)
 	cmd := exec.CommandContext(ctx, "git", full...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr

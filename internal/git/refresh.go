@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -89,19 +90,17 @@ func FetchIncoming(ctx context.Context, repoPath, upstream string) error {
 // ensureStagingHidden adds StagingNamespace to uploadpack.hideRefs if it is
 // missing, leaving any quarantine entries alone.
 func ensureStagingHidden(ctx context.Context, repoPath string) error {
-	out, err := exec.CommandContext(ctx, "git", "config", "--file", repoPath+"/config",
-		"--get-all", "uploadpack.hideRefs").Output()
+	mu := configLock(repoPath)
+	mu.Lock()
+	defer mu.Unlock()
+	cur, err := hiddenRefs(ctx, repoPath)
 	if err != nil {
-		var ee *exec.ExitError
-		if !errors.As(err, &ee) || ee.ExitCode() != 1 { // 1 = key absent
-			return fmt.Errorf("read hideRefs: %w", err)
-		}
+		return err
 	}
-	for _, l := range strings.Split(string(out), "\n") {
-		if strings.TrimSpace(l) == StagingNamespace {
-			return nil
-		}
+	if slices.Contains(cur, StagingNamespace) {
+		return nil
 	}
+	// git config --add is itself a lock + rename: atomic.
 	return gitConfig(ctx, repoPath, "--add", "uploadpack.hideRefs", StagingNamespace)
 }
 
