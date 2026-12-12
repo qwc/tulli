@@ -125,7 +125,11 @@ func runGitleaks(ctx context.Context, scope ScanScope) ([]byte, error) {
 	report.Close()
 	defer os.Remove(report.Name())
 
-	args := []string{"detect", "--source", scope.RepoPath, "--no-banner",
+	// --ignore-gitleaks-allow: an inline "gitleaks:allow" comment is written
+	// by whoever commits the secret, i.e. upstream; it must not hide a secret
+	// from tulli (#57). Waivers are tulli's, made by a reviewer. (An upstream
+	// .gitleaks.toml is not read: a bare mirror has no worktree.)
+	args := []string{"detect", "--source", scope.RepoPath, "--no-banner", "--ignore-gitleaks-allow",
 		"--report-format", "json", "--report-path", report.Name()}
 	if scope.Range != "" {
 		args = append(args, "--log-opts", scope.Range)

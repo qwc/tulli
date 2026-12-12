@@ -212,3 +212,47 @@ func TestRescan_RealGitleaks(t *testing.T) {
 		t.Errorf("hidden = %v, want the tag still hidden", v.HiddenRefs)
 	}
 }
+
+// Upstream cannot hide a secret from tulli (#57): neither an inline
+// "gitleaks:allow" comment nor a .gitleaks.toml allowlist in the repo
+// suppresses a finding. Only tulli's own waivers do.
+func TestGitleaks_UpstreamCannotSuppress(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (real gitleaks); skipped under -short")
+	}
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	if _, err := exec.LookPath("gitleaks"); err != nil {
+		t.Skip("gitleaks not installed")
+	}
+	src := filepath.Join(t.TempDir(), "src")
+	mustInit(t, src)
+	writeFile(t, filepath.Join(src, "inline.py"), `KEY = "AKIAQ3W8RT5YU2IO7PLK"  # gitleaks:allow`+"\n")
+	writeFile(t, filepath.Join(src, "listed.py"), `KEY = "AKIAM9N8B7V6C5X4Z3LQ"`+"\n")
+	writeFile(t, filepath.Join(src, ".gitleaks.toml"), "[allowlist]\npaths = ['''listed\\.py''']\n")
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", "suppressed?"}} {
+		full := append([]string{"-C", src, "-c", "user.email=demo@tulli", "-c", "user.name=demo"}, args...)
+		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	bare := filepath.Join(t.TempDir(), "s.git")
+	if out, err := exec.Command("git", "clone", "-q", "--mirror", src, bare).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	res, err := NewGitleaks().Scan(context.Background(), ScanScope{RepoPath: bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]bool{}
+	for _, f := range res.Findings {
+		files[f.FilePath] = true
+	}
+	if !files["inline.py"] {
+		t.Error("an inline gitleaks:allow comment hid a secret from tulli")
+	}
+	if !files["listed.py"] {
+		t.Error("an upstream .gitleaks.toml allowlist hid a secret from tulli")
+	}
+}

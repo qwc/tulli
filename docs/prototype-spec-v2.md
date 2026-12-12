@@ -601,6 +601,11 @@ verdict:
 
 - **Secrets (gitleaks HIGH)** are deterministic and low-false-positive — a live
   AWS key is a live AWS key. These **auto-quarantine** the ref (§7).
+  **Upstream cannot suppress them** (#57): gitleaks runs with
+  `--ignore-gitleaks-allow`, so an inline `gitleaks:allow` comment (written by
+  whoever committed the secret) hides nothing, and a repo's own
+  `.gitleaks.toml` is never read (a bare mirror has no worktree). Only tulli's
+  waivers, made by a reviewer, clear a finding.
 - **CVEs (Trivy / any vuln scanner)** are the *normal state of every FOSS repo*.
   A HIGH CVE in a transitive dependency is routine; auto-quarantining on it
   would block nearly every clone the proxy ever serves — it would break the
