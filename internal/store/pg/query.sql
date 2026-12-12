@@ -223,12 +223,13 @@ RETURNING id;
 
 -- name: InsertFinding :exec
 INSERT INTO findings
-    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description)
+    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet)
 VALUES ($1, $2, $3, $4, $5, sqlc.narg('rule_id'), sqlc.narg('file_path'),
-        sqlc.narg('line_number'), sqlc.narg('commit_sha'), sqlc.narg('fingerprint'), sqlc.narg('description'));
+        sqlc.narg('line_number'), sqlc.narg('commit_sha'), sqlc.narg('fingerprint'), sqlc.narg('description'),
+        sqlc.narg('snippet'));
 
 -- name: FindingsForRef :many
-SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description
+SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet
 FROM findings WHERE repo_id = $1 AND ref = $2;
 
 -- name: AffectedRefs :many

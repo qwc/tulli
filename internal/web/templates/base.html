@@ -26,6 +26,18 @@
   .badge.clean { background: #e7f7ee; color: #0a6; }
   .badge.bad { background: #fde8e8; color: var(--bad); }
   .badge.role { background: #eef; color: #338; }
+  .sev { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 600; background: #f1f1f1; color: #555; }
+  .sev.CRITICAL { background: var(--bad); color: #fff; }
+  .sev.HIGH { background: #fde8e8; color: var(--bad); }
+  .sev.MEDIUM, .sev.MODERATE { background: #fff4de; color: #8a5a00; }
+  .sev.LOW { background: #eef; color: #338; }
+  pre.snippet { background: #f6f6f6; border: 1px solid var(--line); border-radius: 4px; padding: .5rem .6rem;
+                margin: .4rem 0; overflow-x: auto; font-size: .8rem; line-height: 1.4; }
+  tr.group td { border-bottom: none; padding-bottom: .1rem; }
+  tr.waived td { color: var(--muted); }
+  ul.refs { list-style: none; margin: .2rem 0; padding: 0; }
+  ul.refs li { margin: .1rem 0; }
+  .summary span { margin-right: .4rem; }
   form.inline { display: inline; }
   fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 1rem 0; padding: 1rem; background: #fff; }
   legend { font-weight: 600; padding: 0 .4rem; }

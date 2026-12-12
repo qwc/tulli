@@ -20,9 +20,12 @@ type Gitleaks struct {
 	// runFn executes gitleaks over scope and returns its JSON report. Injectable
 	// so the parser and worker are tested without the binary (absent in dev).
 	runFn func(ctx context.Context, scope ScanScope) ([]byte, error)
+	// blobFn reads a file at a commit, for the masked snippet. nil = no
+	// snippets (tests that don't care).
+	blobFn BlobReader
 }
 
-func NewGitleaks() *Gitleaks { return &Gitleaks{runFn: runGitleaks} }
+func NewGitleaks() *Gitleaks { return &Gitleaks{runFn: runGitleaks, blobFn: gitBlob} }
 
 func (g *Gitleaks) Name() string { return "gitleaks" }
 
@@ -35,7 +38,19 @@ func (g *Gitleaks) Scan(ctx context.Context, scope ScanScope) (ScanResult, error
 	if err != nil {
 		return ScanResult{}, err
 	}
-	return parseGitleaks(out)
+	rows, err := parseGitleaksRows(out)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	res := findingsOf(rows)
+	// The masked snippet is built here, while the report (which holds the
+	// secret) is in memory; only the masked text is kept (spec §6.6).
+	if g.blobFn != nil {
+		for i, r := range rows {
+			res.Findings[i].Snippet = buildSnippet(ctx, g.blobFn, scope.RepoPath, r)
+		}
+	}
+	return res, nil
 }
 
 // gitleaksReport is the subset of gitleaks' JSON report we consume.
@@ -46,16 +61,31 @@ type gitleaksReport struct {
 	Commit      string `json:"Commit"`
 	RuleID      string `json:"RuleID"`
 	Fingerprint string `json:"Fingerprint"`
+	EndLine     int    `json:"EndLine"`
+	Secret      string `json:"Secret"` // never stored; only used to mask the snippet
+	Match       string `json:"Match"`
 }
 
 func parseGitleaks(data []byte) (ScanResult, error) {
+	rows, err := parseGitleaksRows(data)
+	if err != nil {
+		return ScanResult{}, err
+	}
+	return findingsOf(rows), nil
+}
+
+func parseGitleaksRows(data []byte) ([]gitleaksReport, error) {
 	if len(data) == 0 {
-		return ScanResult{}, nil // no report file / empty = no leaks
+		return nil, nil // no report file / empty = no leaks
 	}
 	var rows []gitleaksReport
 	if err := json.Unmarshal(data, &rows); err != nil {
-		return ScanResult{}, fmt.Errorf("parse gitleaks report: %w", err)
+		return nil, fmt.Errorf("parse gitleaks report: %w", err)
 	}
+	return rows, nil
+}
+
+func findingsOf(rows []gitleaksReport) ScanResult {
 	res := ScanResult{Findings: make([]verdict.Finding, 0, len(rows))}
 	for _, r := range rows {
 		res.Findings = append(res.Findings, verdict.Finding{
@@ -69,7 +99,7 @@ func parseGitleaks(data []byte) (ScanResult, error) {
 			Description: r.Description,
 		})
 	}
-	return res, nil
+	return res
 }
 
 // runGitleaks is the production runner. gitleaks exits 1 when it finds leaks

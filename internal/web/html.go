@@ -285,7 +285,10 @@ type repoPageView struct {
 	Reason      string
 	HiddenRefs  []string
 	Findings    []findingView
+	Groups      []findingGroup
 	Vulns       []vulnView
+	Packages    []vulnPackage
+	Summary     []severityCount
 	Refresh     refreshView
 	Error       string
 	CanEdit     bool // reviewer+ sees the action forms
@@ -317,7 +320,10 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		Reason:      detail.Reason,
 		HiddenRefs:  detail.HiddenRefs,
 		Findings:    detail.Findings,
+		Groups:      detail.FindingGroups,
 		Vulns:       detail.Vulns,
+		Packages:    detail.VulnPackages,
+		Summary:     detail.VulnSummary,
 		Refresh:     detail.Refresh,
 		Error:       formErr,
 		CanEdit:     roleRank(me.Role) >= roleRank(auth.RoleReviewer),

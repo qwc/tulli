@@ -62,6 +62,7 @@ type Finding struct {
 	Raw         []byte
 	RepoID      *int64
 	Ref         *string
+	Snippet     *string
 }
 
 type ManualBlock struct {

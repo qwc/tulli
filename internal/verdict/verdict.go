@@ -34,6 +34,9 @@ type Finding struct {
 	Commit      string
 	Fingerprint string
 	Description string
+	// Snippet is a few lines around a secret finding with the secret masked
+	// (built at scan time; the secret itself is never stored). "" = none.
+	Snippet string
 }
 
 // ManualBlock is a human quarantine decision that is not derived from any

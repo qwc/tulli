@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/verdict"
@@ -56,6 +57,10 @@ func TestGitleaks_ScanBareMirror(t *testing.T) {
 	// both must be populated for the quarantine→override arc to work end to end.
 	if f.Fingerprint == "" {
 		t.Error("fingerprint is empty (overrides key on it)")
+	}
+	// The masked snippet (spec §6.6) shows the line, never the key.
+	if !strings.Contains(f.Snippet, "AWS_ACCESS_KEY_ID") || strings.Contains(f.Snippet, awsKey) {
+		t.Errorf("snippet = %q: want the masked line, never the key", f.Snippet)
 	}
 	if f.Commit == "" {
 		t.Error("commit is empty (worker attributes findings to reaching refs by commit)")

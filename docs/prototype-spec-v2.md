@@ -627,6 +627,31 @@ This is the operational home of thesis 4: continuous monitoring surfaces risk;
 humans adjudicate the ambiguous cases; only the unambiguous (secrets) is
 automatic.
 
+**Making findings judgeable (decided 2026-12-12).** "Low false positive" still
+leaves doc strings, placeholders and test fixtures, so the repo page gives a
+reviewer what they need to decide at a glance:
+- **Masked snippet.** For each secret finding, a few lines around the hit
+  (2 before and after, at most 12 lines of 160 characters), built at scan time
+  from the mirror while gitleaks' report is in memory. Every occurrence of the
+  secret is replaced by its first ≤ 4 characters (never more than a quarter)
+  and `•••••••• (masked)`, enough to recognise a token type. **The secret
+  itself is never stored**, in the database or anywhere else; only the masked
+  text is. No snippet for binary, non-UTF-8 or files over 1 MiB. Findings from
+  before this change have none: scans are incremental, so an old commit is not
+  scanned again until a full rescan exists (#59).
+- **Upstream link.** The file and line link to the commit on the upstream forge
+  when its URL scheme is known (GitHub, GitLab, Codeberg/Forgejo/Gitea,
+  Bitbucket); otherwise plain text.
+- **One row per finding, not per ref.** A secret reachable from 20 refs is one
+  row (one fingerprint) with all 20 refs. The waiver form offers "all refs of
+  this repo" (a repo-wide override, §6.7: it also covers refs that reach the
+  commit later) or a single open ref.
+- **CVEs by package.** Matches are grouped package (without version) →
+  advisory → ref, worst first, with a summary line ("3 CRITICAL, 12 HIGH, …")
+  counting distinct advisories. Triage stays per ref.
+Filters, the triage queue grouped by repo, path/ref categories and bulk
+decisions follow as separate steps.
+
 ### 6.7 Lifting a block: what persists, what waives
 
 One principle: **a block persists until its specific cause is provably gone, or a

@@ -296,6 +296,16 @@ auto-block** (§6.6) — they go to triage, never the gate.
   `CVE-*` → NVD, `GHSA-*` → GitHub Advisory Database, anything else → osv.dev.
   The repo API carries it as `advisory_url`. Storing Trivy's own `PrimaryURL` /
   `References` is #52.
+- **Judgeable findings (spec §6.6).** `internal/scan/snippet.go` builds the
+  masked snippet in `Gitleaks.Scan` (blobs via `git cat-file`, size-capped);
+  `findings.snippet` (migration 00012) holds it. `internal/web/findings.go`
+  groups findings by fingerprint (`finding_groups` in the repo API, next to the
+  flat `findings`), links file:line upstream (`sourceURL`, refuses `..`
+  segments and non-SHA commits), and groups CVE matches by package
+  (`vulnerable_packages`, `vulnerability_summary`). Tests: masking (also
+  multi-line keys; mutation-checked), bounds, no snippet for binary/missing,
+  real `git` blob read, grouping/order, purl parsing, the page escaping the
+  snippet, and the "all refs" waiver writing a repo-wide override.
 - **Demo packaging.** Trivy binary + a **pre-warmed vuln DB baked into the Docker
   image** so the live demo is fast/offline (decided over runtime download).
 - **Tests.** Parser unit test from a Trivy JSON fixture; DeepWorker pipeline with

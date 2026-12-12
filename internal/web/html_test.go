@@ -2,6 +2,7 @@ package web_test
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/store"
+	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
 // noRedirect is an http.Client that captures a redirect response instead of
@@ -263,4 +265,71 @@ func postForm(t *testing.T, c *http.Client, ts *httptest.Server, path string, v 
 	}
 	v.Set("csrf", csrfOf(t, c, ts))
 	return c.PostForm(ts.URL+path, v)
+}
+
+// The findings list shows a secret once with all its refs and the masked
+// snippet (escaped: it is upstream content); "all refs" writes a repo-wide
+// waiver that covers every ref.
+func TestUI_FindingGroupsAndWaiveAllRefs(t *testing.T) {
+	ts, mem := newAPI(t)
+	ctx := context.Background()
+	id, _ := mem.UpsertRepo(ctx, "https://github.com/o/r.git", "/m/r.git")
+	commit := "0123456789abcdef0123456789abcdef01234567"
+	for _, ref := range []string{"refs/heads/main", "refs/heads/dev", "refs/tags/v1"} {
+		scanID, _ := mem.InsertScan(ctx, id, "gitleaks", ref, "state")
+		if err := mem.InsertFinding(ctx, scanID, id, ref, verdict.Finding{
+			Scanner: "gitleaks", Severity: "HIGH", RuleID: "github-pat", Description: "GitHub token",
+			FilePath: "docs/setup.md", Line: 12, Commit: commit, Fingerprint: "fp-doc",
+			Snippet: ">12  token: ghp_•••••••• (masked) <script>alert(1)</script>",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, tok := mkUser(t, ts, "rev", "reviewer", "human")
+	c := browserLogin(t, ts, tok)
+
+	_, body := getBody(t, c, ts.URL+"/repos/1")
+	if strings.Count(body, `name="fingerprint" value="fp-doc"`) != 1 {
+		t.Errorf("want one waiver form for the secret (grouped), page:\n%s", body)
+	}
+	for _, want := range []string{"refs/heads/dev", "refs/tags/v1", "ghp_•••••••• (masked)", "&lt;script&gt;",
+		`https://github.com/o/r/blob/` + commit + `/docs/setup.md#L12`, "GitHub token", "all refs of this repo"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, "<script>alert(1)") {
+		t.Error("snippet rendered unescaped")
+	}
+
+	resp, err := postForm(t, c, ts, "/repos/1/overrides", url.Values{"ref": {""}, "fingerprint": {"fp-doc"}, "reason": {"doc example"}})
+	if err != nil || resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("waive = %v %v", resp, err)
+	}
+	resp.Body.Close()
+	ovs, _ := mem.OverridesForRepo(ctx, id)
+	if len(ovs) != 1 || ovs[0].Ref != "" || ovs[0].Fingerprint != "fp-doc" {
+		t.Fatalf("overrides = %+v, want one repo-wide", ovs)
+	}
+	_, raw := req(t, ts, "GET", "/api/repos/1", tok, nil)
+	var detail struct {
+		Findings []struct {
+			RepoWide bool   `json:"waiver_repo_wide"`
+			Snippet  string `json:"snippet"`
+		} `json:"findings"`
+		Groups []struct {
+			Waived     bool              `json:"waived"`
+			Refs       []json.RawMessage `json:"refs"`
+			RepoWaiver *struct{}         `json:"repo_waiver"`
+			SourceURL  string            `json:"source_url"`
+		} `json:"finding_groups"`
+	}
+	mustJSON(t, raw, &detail)
+	if len(detail.Groups) != 1 || !detail.Groups[0].Waived || len(detail.Groups[0].Refs) != 3 ||
+		detail.Groups[0].RepoWaiver == nil || detail.Groups[0].SourceURL == "" {
+		t.Errorf("groups after waiver = %s", raw)
+	}
+	if len(detail.Findings) != 3 || !detail.Findings[2].RepoWide || detail.Findings[0].Snippet == "" {
+		t.Errorf("flat findings = %s", raw)
+	}
 }

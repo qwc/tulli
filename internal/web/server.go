@@ -381,12 +381,17 @@ type findingView struct {
 	Severity    string `json:"severity"`
 	RuleID      string `json:"rule_id"`
 	FilePath    string `json:"file_path"`
+	Line        int    `json:"line,omitempty"`
 	Commit      string `json:"commit"`
 	Fingerprint string `json:"fingerprint"`
+	Description string `json:"description,omitempty"`
+	// Snippet: masked lines around a secret (spec §6.6); never the secret.
+	Snippet string `json:"snippet,omitempty"`
 	// Waived + WaiverReason/WaivedBy are set when an override covers this finding (#21).
-	Waived       bool   `json:"waived"`
-	WaiverReason string `json:"waiver_reason,omitempty"`
-	WaivedBy     string `json:"waived_by,omitempty"`
+	Waived         bool   `json:"waived"`
+	WaiverReason   string `json:"waiver_reason,omitempty"`
+	WaivedBy       string `json:"waived_by,omitempty"`
+	WaiverRepoWide bool   `json:"waiver_repo_wide,omitempty"`
 }
 
 // vulnView is one CVE match on the repo page — informational, never gating.
@@ -407,7 +412,12 @@ type vulnView struct {
 type repoDetail struct {
 	repoView
 	Findings []findingView `json:"findings"`
-	Vulns    []vulnView    `json:"vulnerabilities"`
+	// FindingGroups: the findings once per fingerprint, with every ref.
+	FindingGroups []findingGroup `json:"finding_groups"`
+	Vulns         []vulnView     `json:"vulnerabilities"`
+	// VulnPackages: the matches by package → advisory → ref, worst first.
+	VulnPackages []vulnPackage   `json:"vulnerable_packages"`
+	VulnSummary  []severityCount `json:"vulnerability_summary"`
 	// Refresh is the staged-refresh status (§8.9): cooldown, open updates and
 	// recent history.
 	Refresh refreshView `json:"refresh"`
@@ -454,14 +464,18 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		for _, f := range fs {
 			fv := findingView{
 				Ref: ref, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
-				FilePath: f.FilePath, Commit: f.Commit, Fingerprint: f.Fingerprint,
+				FilePath: f.FilePath, Line: f.Line, Commit: f.Commit, Fingerprint: f.Fingerprint,
+				Description: f.Description, Snippet: f.Snippet,
 			}
 			// A waiver covers this finding if its fingerprint matches and the
 			// override is repo-wide (ref "") or scoped to this ref (spec §6.7).
+			// A ref-scoped waiver is shown in preference to a repo-wide one.
 			for _, o := range overrides {
 				if o.Fingerprint == f.Fingerprint && (o.Ref == "" || o.Ref == ref) {
-					fv.Waived, fv.WaiverReason, fv.WaivedBy = true, o.Reason, o.Actor
-					break
+					if fv.Waived && o.Ref == "" {
+						continue
+					}
+					fv.Waived, fv.WaiverReason, fv.WaivedBy, fv.WaiverRepoWide = true, o.Reason, o.Actor, o.Ref == ""
 				}
 			}
 			findings = append(findings, fv)
@@ -483,11 +497,15 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	if err != nil {
 		return repoDetail{}, err
 	}
+	pkgs, summary := groupVulns(vulns)
 	return repoDetail{
-		repoView: repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
-		Findings: findings,
-		Vulns:    vulns,
-		Refresh:  refresh,
+		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
+		Findings:      findings,
+		FindingGroups: groupFindings(findings, rp.UpstreamURL),
+		Vulns:         vulns,
+		VulnPackages:  pkgs,
+		VulnSummary:   summary,
+		Refresh:       refresh,
 	}, nil
 }
 

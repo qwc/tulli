@@ -192,6 +192,7 @@ func (s *Store) InsertFinding(ctx context.Context, scanID, repoID int64, ref str
 		CommitSha:   ptr(f.Commit),
 		Fingerprint: ptr(f.Fingerprint),
 		Description: ptr(f.Description),
+		Snippet:     ptr(f.Snippet),
 	})
 }
 
@@ -210,6 +211,7 @@ func (s *Store) FindingsForRef(ctx context.Context, repoID int64, ref string) ([
 			Scanner: r.Scanner, Severity: r.Severity, RuleID: str(r.RuleID),
 			FilePath: str(r.FilePath), Line: line, Commit: str(r.CommitSha),
 			Fingerprint: str(r.Fingerprint), Description: str(r.Description),
+			Snippet: str(r.Snippet),
 		}
 	}
 	return out, nil

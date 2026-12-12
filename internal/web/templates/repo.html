@@ -20,73 +20,87 @@
 <p class="muted">Hidden refs: {{range .Data.HiddenRefs}}<code>{{.}}</code> {{end}}</p>
 {{end}}
 
-<h2>Findings</h2>
-{{if .Data.Findings}}
+<h2>Findings {{if .Data.Groups}}<span class="muted" style="font-weight:400">({{len .Data.Groups}}, each listed once with every ref that reaches it)</span>{{end}}</h2>
+{{if .Data.Groups}}
 <table>
-  <thead><tr><th>Ref</th><th>Scanner</th><th>Severity</th><th>Rule</th><th>File</th><th>Commit</th><th>Waiver</th>{{if $edit}}<th>Action</th>{{end}}</tr></thead>
+  <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
   <tbody>
-  {{range .Data.Findings}}
-    <tr>
-      <td class="mono">{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</td>
-      <td>{{.Scanner}}</td>
-      <td>{{if .Waived}}<span class="muted">{{.Severity}}</span>{{else if eq .Severity "HIGH"}}<span class="badge bad">{{.Severity}}</span>{{else}}{{.Severity}}{{end}}</td>
-      <td class="mono">{{.RuleID}}</td>
-      <td class="mono">{{.FilePath}}</td>
-      <td class="mono">{{short .Commit}}</td>
+  {{range .Data.Groups}}
+    <tr class="group{{if .Waived}} waived{{end}}">
+      <td>{{if .Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{.Severity}}">{{.Severity}}</span>{{end}}</td>
+      <td><span class="mono">{{.RuleID}}</span> <span class="muted">{{.Scanner}}</span>
+        {{if .Description}}<div class="muted">{{.Description}}</div>{{end}}</td>
+      <td class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
+        <div class="muted">commit {{short .Commit}}</div></td>
       <td>
-        {{if .Waived}}
-          <span class="badge role">WAIVED</span>
-          <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>
-        {{else}}&mdash;{{end}}
+        <ul class="refs">
+        {{range .Refs}}
+          <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>
+            {{if .Waived}}<span class="badge role">waived</span> <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
+        {{end}}
+        </ul>
       </td>
-      {{if $edit}}
-      <td>
-        {{if .Waived}}
-          <span class="muted">waived</span>
-        {{else}}
+    </tr>
+    <tr{{if .Waived}} class="waived"{{end}}>
+      <td></td>
+      <td colspan="3">
+        {{if .Snippet}}<pre class="snippet">{{.Snippet}}</pre>{{else if eq .Scanner "gitleaks"}}<div class="muted">No snippet: found before snippets existed, or the file is binary or too large.</div>{{end}}
+        {{if and $edit (not .Waived)}}
         <form method="post" action="/repos/{{$.Data.ID}}/overrides"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="ref" value="{{.Ref}}">
           <input type="hidden" name="fingerprint" value="{{.Fingerprint}}">
-          <input type="text" name="reason" placeholder="waiver reason" required>
-          <button type="submit">Override</button>
+          <select name="ref" style="width:auto">
+            <option value="">all refs of this repo</option>
+            {{range .OpenRefs}}<option value="{{.}}">only {{.}}</option>{{end}}
+          </select>
+          <input type="text" name="reason" placeholder="waiver reason" required style="width:16rem">
+          <button type="submit">Waive</button>
         </form>
         {{end}}
       </td>
-      {{end}}
     </tr>
   {{end}}
   </tbody>
 </table>
+<p class="muted">Waiving on all refs covers this exact finding (same fingerprint) wherever it is reachable in this repo, also on refs that reach it later. Snippets are masked when the scan runs; tulli never stores the secret.</p>
 {{else}}
 <p class="muted">No findings recorded.</p>
 {{end}}
 
-<h2>Vulnerabilities <span class="muted" style="font-weight:400">(informational — these do not block; triage arrives in a later stage)</span></h2>
-{{if .Data.Vulns}}
+<h2>Vulnerabilities <span class="muted" style="font-weight:400">(they do not block by themselves; decide in triage)</span></h2>
+{{if .Data.Packages}}
+<p class="summary">{{range .Data.Summary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}
+  <span class="muted">advisories in {{len .Data.Packages}} package(s)</span></p>
 <table>
-  <thead><tr><th>Ref</th><th>Package</th><th>Advisory</th><th>Severity</th><th>Fixed in</th><th>Triage</th>{{if $edit}}<th>Decide</th>{{end}}</tr></thead>
+  <thead><tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fixed in</th><th>Refs &amp; triage</th></tr></thead>
   <tbody>
-  {{range .Data.Vulns}}
+  {{range .Data.Packages}}
+    {{$pkg := .}}
+    {{range $i, $a := .Advisories}}
     <tr>
-      <td class="mono">{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</td>
-      <td class="mono">{{.PURL}}</td>
-      <td class="mono" title="{{.Summary}}">{{if .AdvisoryURL}}<a href="{{.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{.SourceID}}</a>{{else}}{{.SourceID}}{{end}}</td>
-      <td>{{if eq .Severity "HIGH"}}<span class="badge bad">{{.Severity}}</span>{{else}}{{.Severity}}{{end}}</td>
-      <td class="mono">{{if .FixedVersion}}{{.FixedVersion}}{{else}}—{{end}}</td>
-      <td><span class="badge role">{{.TriageStatus}}</span></td>
-      {{if $edit}}
+      {{if eq $i 0}}<td class="mono" rowspan="{{len $pkg.Advisories}}">{{$pkg.Package}}
+        {{if $pkg.Versions}}<div class="muted">{{range $pkg.Versions}}{{.}} {{end}}</div>{{end}}
+        {{if $pkg.Pending}}<div><span class="badge role">{{$pkg.Pending}} pending</span></div>{{end}}</td>{{end}}
+      <td class="mono">{{if $a.AdvisoryURL}}<a href="{{$a.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{$a.SourceID}}</a>{{else}}{{$a.SourceID}}{{end}}
+        {{if $a.Summary}}<div class="muted" style="font-family:inherit">{{$a.Summary}}</div>{{end}}</td>
+      <td><span class="sev {{$a.Severity}}">{{$a.Severity}}</span></td>
+      <td class="mono">{{if $a.FixedVersion}}{{$a.FixedVersion}}{{else}}—{{end}}</td>
       <td>
-        {{if and .TriageID (eq .TriageStatus "PENDING")}}
-        <form method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <input type="hidden" name="return" value="/repos/{{$.Data.ID}}">
-          <button name="decision" value="accept" type="submit">Accept</button>
-          <button name="decision" value="dismiss" type="submit">Dismiss</button>
-          <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
-        </form>
-        {{else}}—{{end}}
+        <ul class="refs">
+        {{range $a.Refs}}
+          <li><code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code> <span class="badge role">{{.TriageStatus}}</span>
+          {{if and $edit .TriageID (eq .TriageStatus "PENDING")}}
+            <form class="inline" method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+              <input type="hidden" name="return" value="/repos/{{$.Data.ID}}">
+              <button name="decision" value="accept" type="submit">Accept</button>
+              <button name="decision" value="dismiss" type="submit">Dismiss</button>
+              <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
+            </form>
+          {{end}}</li>
+        {{end}}
+        </ul>
       </td>
-      {{end}}
     </tr>
+    {{end}}
   {{end}}
   </tbody>
 </table>
