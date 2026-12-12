@@ -633,7 +633,8 @@ text/plain UTF-8 quoted-printable with a Q-encoded subject, `Message-ID`,
   injection; the notifier's per-recipient behaviour; web: mailed link equals
   the shown one and works, a failing relay still shows the link, admin-only
   test mail.
-- Still open in #5: the webhook sink, payload files, digest cadence.
+- Still open in #5: the webhook sink and payload files (designed in spec
+  §5.2), digest cadence.
 
 **Logging (spec §5.1).** `internal/logging`: `New(w, Config)` builds a text or
 ECS-JSON slog handler (ReplaceAttr renames time/level/msg/err to

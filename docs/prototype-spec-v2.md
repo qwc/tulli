@@ -338,8 +338,8 @@ hostname). Without it, a copied link uses the host the admin's browser used.
   link issued and used, password changed, token created and revoked, blocks,
   waivers, triage decisions, promotions.
 - ELK and similar systems collect stdout through Filebeat, Fluent Bit or Vector;
-  tulli does not talk to Elasticsearch itself. A pushed audit sink (syslog or
-  webhook) may come later with #5.
+  tulli does not talk to Elasticsearch itself. A pushed audit sink is the
+  `audit` webhook event (§5.2); syslog is not planned.
 - Until then, the account PRs log audit events through `slog` with an
   `event.action` attribute, so the logging PR only changes the format.
 
@@ -373,6 +373,157 @@ ALTER TABLE tokens
     ADD COLUMN last_used_at  TIMESTAMPTZ,
     ADD COLUMN expires_at    TIMESTAMPTZ,
     ADD COLUMN revoked_at    TIMESTAMPTZ;
+```
+
+### 5.2 Webhook sinks (decided 2026-12-12; #5)
+
+Mail tells the people who fetched a quarantined repo. Webhooks tell systems
+and rooms: a reviewers' Matrix room, a phone through ntfy, or anything that
+takes signed JSON. They sit next to the mail notifier and do not replace it.
+
+**A webhook is a stored object** (IaC guardrail, #50). Each one is a row with a
+stable ID, managed through the API. There is no env-only webhook config.
+
+| Field | Meaning |
+|---|---|
+| `name` | unique label |
+| `format` | `json`, `matrix` or `ntfy` (see below) |
+| `url` | `json`: the endpoint; `matrix`: the homeserver base URL; `ntfy`: the server base URL |
+| `target` | `matrix`: the room ID (`!abc:example.org`); `ntfy`: the topic; `json`: empty |
+| `events` | which event types it receives (non-empty subset) |
+| `secret_ref` | where the secret lives (below); `matrix` requires one |
+| `enabled` | a disabled webhook gets no new deliveries; its pending ones are cancelled |
+
+API (admin only), all idempotent, returning what they accept:
+`GET/POST /api/webhooks`, `GET/PUT/DELETE /api/webhooks/{id}` (404 once gone),
+`POST /api/webhooks/{id}/test` (sends a `test` event now), `GET
+/api/webhooks/{id}/deliveries`, `POST /api/webhooks/{id}/deliveries/{did}/redeliver`.
+The admin UI is a client of this API.
+
+**Secrets stay out of the database.** `secret_ref` is a reference, not the
+secret, so it is readable through the API and safe in Terraform state:
+
+- `env:TULLI_WEBHOOK_SECRET_<NAME>`: only env vars with this prefix, so a
+  webhook cannot be pointed at `TULLI_SESSION_SECRET` or the SMTP password
+  and send it to a URL of the admin's choice.
+- `file:<name>`: a file directly inside `TULLI_WEBHOOK_SECRETS_DIR`
+  (default `/run/secrets`); no path separators, no `..`.
+
+The reference is resolved at send time. A missing or unreadable secret fails
+that delivery with a clear error; it never blocks startup. What the secret
+does depends on the format.
+
+**Formats.**
+
+- `json`: `POST url` with `{"type", "id", "timestamp", "data"}`, signed per
+  [Standard Webhooks](https://www.standardwebhooks.com/): headers
+  `webhook-id`, `webhook-timestamp`, `webhook-signature: v1,<base64
+  HMAC-SHA256 of "id.timestamp.body">`. The secret is the HMAC key; without
+  one the request goes unsigned (receivers should insist on one).
+- `matrix`: a Matrix room has no incoming webhook, so tulli posts as a bot
+  account through the client-server API: `PUT
+  {url}/_matrix/client/v3/rooms/{target}/send/m.room.message/{txnId}` with
+  `Authorization: Bearer <secret>` (the bot's access token). The message is an
+  `m.notice` (bots don't react to notices) with a plain `body` and an HTML
+  `formatted_body`. `txnId` is derived from event ID + webhook ID, so the
+  homeserver drops a retry it has already accepted. **Unencrypted rooms only**:
+  posting into an E2EE room would need a full crypto client; out of scope.
+- `ntfy`: `POST {url}/{target}` with the text as body and headers `Title`,
+  `Tags`, `Click` (link to the repo page), `Markdown: yes` and `Priority`:
+  `high` for `quarantine`, `default` for `triage.pending`, `low` for `audit`.
+  An optional secret is sent as `Authorization: Bearer` (an ntfy `tk_…` token)
+  for a protected topic. ntfy does not deduplicate, so a retry may show twice.
+
+Slack-compatible (`{"text"}`, also Mattermost / Rocket.Chat / Discord) and
+Teams are later formats if someone asks.
+
+**Events.** Every event has a UUID, a type, a timestamp and a `data` object;
+the text formats render a one-line summary plus a link to the web UI
+(`TULLI_PUBLIC_WEB_URL`, omitted when unset).
+
+- `quarantine`: the notice the reconciler already produces (§6d): `repo_id`,
+  `repo`, `repo_wide`, `refs`, `reason`, `recipients` as `{user_id, login}`.
+  **No email addresses**: a webhook hands data to another system, and the
+  people concerned are mailed anyway. A per-webhook opt-in can add them later.
+- `triage.pending`: something waits for a human. One event per scan that adds
+  new findings to the review queue (counts by severity, not one event per
+  CVE; Trivy can report hundreds), and one per moved tag held for triage
+  (§8.9).
+- `audit`: the audit stream (§5.1, *Logging*) pushed out, one event per record,
+  `data` = the ECS fields. Opt-in per webhook; it is noisy in a chat room.
+- `test`: sent only by the test endpoint.
+
+New types are added as needed; promotions, scan completions and the like are
+left out until someone wants them.
+
+**Delivery: a durable outbox, at least once.** The homelab instance restarts on
+every push to main, so retries cannot live in memory.
+
+- When an event fires, one `webhook_deliveries` row per enabled, subscribed
+  webhook is written. For `quarantine` this happens next to the
+  `notifications` row, whose `payload_path` becomes `event:<uuid>` (replacing
+  the `log:` placeholder).
+- A worker claims due rows (`FOR UPDATE SKIP LOCKED`, so a second instance is
+  safe later), sends them, and records status, response code and error.
+- 2xx = delivered. Network errors, 5xx, 408 and 429 are retried with
+  exponential backoff (honouring `Retry-After`) for up to 24 hours; other 4xx
+  fail at once (a bad token or a bot not in the room won't fix itself).
+  After that the row is `failed`, visible in the UI and API, and can be
+  redelivered by hand.
+- Delivered and failed rows are pruned after 30 days.
+- Receivers deduplicate on the event ID (`webhook-id` for `json`).
+
+**Outbound requests.** `http`/`https` only; redirects are not followed; 10 s
+timeout; the response body is read up to 64 KiB and dropped. Private addresses
+are allowed: only an admin can create a webhook, and homelab targets (a LAN
+ntfy or homeserver) are private. Values from upstream (ref names, reasons) are
+escaped in the Matrix HTML and kept to one line in ntfy headers.
+
+**Cadence (§11.6).** One delivery per event for now. A digest would be another
+consumer of the same events; the outbox does not preclude it.
+
+**Order of PRs.** (1) this section; (2) webhooks CRUD, the outbox and worker,
+signing, the three formats, `quarantine` + `triage.pending` + `test`; (3) the
+`audit` event type.
+
+**Tests.** The signature against the Standard Webhooks test vector; Matrix
+`txnId` stable across retries; ntfy headers; `secret_ref` refuses names outside
+the prefix and paths outside the directory; retries survive a restart (real
+PG); disabled or deleted webhooks get nothing more; redirects not followed;
+no email in payloads; hostile ref names escaped.
+
+```sql
+CREATE TABLE webhooks (
+    id          BIGSERIAL PRIMARY KEY,
+    name        TEXT NOT NULL UNIQUE,
+    format      TEXT NOT NULL CHECK (format IN ('json','matrix','ntfy')),
+    url         TEXT NOT NULL,
+    target      TEXT NOT NULL DEFAULT '',
+    events      TEXT[] NOT NULL,
+    secret_ref  TEXT NOT NULL DEFAULT '',
+    enabled     BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE webhook_deliveries (
+    id              BIGSERIAL PRIMARY KEY,
+    webhook_id      BIGINT NOT NULL REFERENCES webhooks(id) ON DELETE CASCADE,
+    event_id        UUID NOT NULL,
+    event_type      TEXT NOT NULL,
+    payload         JSONB NOT NULL,          -- the event; rendered per format at send time
+    state           TEXT NOT NULL DEFAULT 'pending'
+                    CHECK (state IN ('pending','delivered','failed','cancelled')),
+    attempts        INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_status     INTEGER,
+    last_error      TEXT,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    delivered_at    TIMESTAMPTZ,
+    UNIQUE (webhook_id, event_id)
+);
+CREATE INDEX webhook_deliveries_due ON webhook_deliveries (next_attempt_at)
+    WHERE state = 'pending';
 ```
 
 ---
@@ -1139,7 +1290,8 @@ CREATE INDEX idx_triage_status ON triage(status, repo_id);
 - External / deep scanners (Black Duck, Semgrep, OSV-Scanner) via the
   Descriptor/lane/scope machinery.
 - Forgejo (or any rich UI) as an *alternate access surface*.
-- OIDC/SSO login; real email/Slack notifications; HA/backup/TLS.
+- OIDC/SSO login; HA/backup/TLS. *(Mail notices are built, §5.1; webhooks
+  to JSON / Matrix / ntfy are decided, §5.2.)*
 - Manifest pre-resolution (pre-mirroring west/Yocto sub-repos ahead of demand).
 - **CVE re-match-without-re-scan** optimization (§8.5): store SBOM + re-join
   against a refreshed vuln DB on a timer. Prototype may just re-run `trivy fs`.
@@ -1189,7 +1341,8 @@ CREATE INDEX idx_triage_status ON triage(status, repo_id);
    contact with a real async, licensed, API-based scanner?
 6. **Triage workflow.** Who is the "responsible owner" per repo (routing of the
    review queue)? Notification cadence for the interval re-match diffs (§8.5) —
-   per-finding, digest, threshold-gated?
+   per-finding, digest, threshold-gated? *(Partly decided, §5.2: one delivery
+   per event for now; a digest stays possible on top of the outbox.)*
 7. **Refresh scheduler tuning** (§8.8). Nightly window + jitter shape and the
    upstream rate-limit/backoff strategy at thousands-of-repos scale. *(Staging,
    cooldown, promotion and the 90-day refresh age-out are decided: §8.9.)*
