@@ -1,0 +1,47 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Webhook {{.Hook.Name}}</h1>
+<p class="muted"><a href="/webhooks">All webhooks</a> · created {{when .Hook.CreatedAt}} · changed {{when .Hook.UpdatedAt}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+
+<form class="inline" method="post" action="/webhooks/{{.Hook.ID}}/test"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button type="submit">Send a test event</button>
+</form>
+
+<fieldset>
+  <legend>Settings</legend>
+  <form method="post" action="/webhooks/{{.Hook.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "webhookfields" (dict "Hook" .Hook "Formats" .Formats "Events" .Events)}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+</fieldset>
+
+<h2>Deliveries</h2>
+<table>
+  <thead><tr><th>Created</th><th>Event</th><th>State</th><th>Attempts</th><th>Last result</th><th></th></tr></thead>
+  <tbody>
+  {{range .Deliveries}}
+    <tr>
+      <td>{{when .CreatedAt}}</td>
+      <td><code>{{.EventType}}</code> <span class="muted">{{.EventID}}</span></td>
+      <td>{{.State}}{{if eq .State "pending"}} <span class="muted">(next {{when .NextAttemptAt}})</span>{{end}}{{if eq .State "delivered"}} <span class="muted">{{when .DeliveredAt}}</span>{{end}}</td>
+      <td>{{.Attempts}}</td>
+      <td>{{if .LastStatus}}HTTP {{.LastStatus}}{{end}} {{.LastError}}</td>
+      <td>{{if ne .State "pending"}}
+        <form method="post" action="/webhooks/{{$.Data.Hook.ID}}/deliveries/{{.ID}}/redeliver"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit">Redeliver</button>
+        </form>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="6" class="muted">Nothing delivered yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<form method="post" action="/webhooks/{{.Hook.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="danger" type="submit">Delete this webhook</button>
+</form>
+{{end}}
+{{end}}

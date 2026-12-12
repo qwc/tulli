@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"sync"
 
 	"codeberg.org/qwc/tulli/internal/core"
@@ -17,7 +18,16 @@ type DeepStore interface {
 	UpsertVulnerability(ctx context.Context, source, sourceID string, aliases []string, kind, severity, cvssVector, summary string) (int64, error)
 	UpsertComponent(ctx context.Context, repoID int64, ref, tip, purl string, scanID int64) (int64, error)
 	UpsertVulnMatch(ctx context.Context, componentID, vulnID, scanID int64, scanner, toolSeverity, fixedVersion string) (int64, error)
-	OpenTriage(ctx context.Context, repoID int64, ref string, matchID int64) error
+	// OpenTriage opens a triage item for a match unless it has one, and
+	// reports whether it opened one.
+	OpenTriage(ctx context.Context, repoID int64, ref string, matchID int64) (bool, error)
+}
+
+// TriageNotifier is told when a deep scan added findings to the review queue
+// (the triage.pending webhook event, spec §5.2), with the new findings counted
+// by severity. Implemented by *webhook.Dispatcher.
+type TriageNotifier interface {
+	TriageFindings(ctx context.Context, repoID int64, ref string, bySeverity map[string]int) error
 }
 
 // Exporter materialises a ref tip's tree into destDir (internal/git.ExportTree).
@@ -42,6 +52,7 @@ type DeepWorker struct {
 	tempDir TempDirer
 	log     *slog.Logger
 	jobs    chan core.ScanRequest
+	triage  TriageNotifier // nil = nobody to tell
 
 	mu sync.Mutex
 	// busy marks repos with a deep scan queued or running. Every deep scan
@@ -56,6 +67,12 @@ func NewDeepWorker(scanner DeepScanner, store DeepStore, export Exporter, branch
 		scanner: scanner, store: store, export: export, branch: branch, tempDir: tempDir,
 		log: log, jobs: make(chan core.ScanRequest, 128), busy: map[int64]bool{},
 	}
+}
+
+// WithTriageNotifier sets who hears about new findings in the review queue.
+func (w *DeepWorker) WithTriageNotifier(n TriageNotifier) *DeepWorker {
+	w.triage = n
+	return w
 }
 
 // ScannerName is the scanner whose tree scans this worker records.
@@ -120,6 +137,7 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 		return err
 	}
 
+	opened := map[string]int{} // new triage items by severity
 	for _, m := range res.Matches {
 		vulnID, err := w.store.UpsertVulnerability(ctx, m.Vuln.Source, m.Vuln.SourceID, m.Vuln.Aliases,
 			m.Vuln.Kind, m.Vuln.Severity, m.Vuln.CVSSVector, m.Vuln.Summary)
@@ -134,8 +152,25 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 		if err != nil {
 			return err
 		}
-		if err := w.store.OpenTriage(ctx, req.RepoID, ref, matchID); err != nil {
+		isNew, err := w.store.OpenTriage(ctx, req.RepoID, ref, matchID)
+		if err != nil {
 			return err
+		}
+		if isNew {
+			sev := m.Vuln.Severity
+			if sev == "" {
+				sev = m.ToolSeverity
+			}
+			if sev == "" {
+				sev = "UNKNOWN"
+			}
+			opened[strings.ToUpper(sev)]++
+		}
+	}
+	// A re-scan of known matches opens nothing and tells nobody.
+	if len(opened) > 0 && w.triage != nil {
+		if err := w.triage.TriageFindings(ctx, req.RepoID, ref, opened); err != nil {
+			w.log.Error("triage notification failed", "repo_id", req.RepoID, "err", err)
 		}
 	}
 	w.log.Info("deep scan complete", "repo_id", req.RepoID, "ref", ref, "matches", len(res.Matches))

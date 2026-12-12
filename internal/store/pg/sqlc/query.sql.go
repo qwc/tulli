@@ -183,6 +183,70 @@ func (q *Queries) BumpSessionEpoch(ctx context.Context, id int64) error {
 	return err
 }
 
+const cancelPendingDeliveries = `-- name: CancelPendingDeliveries :exec
+UPDATE webhook_deliveries SET state = 'cancelled', last_error = 'the webhook was disabled'
+WHERE webhook_id = $1 AND state = 'pending' AND event_type <> 'test'
+`
+
+// A disabled webhook gets no more deliveries; the test event is exempt, so a
+// webhook can be tried out before it is switched on.
+func (q *Queries) CancelPendingDeliveries(ctx context.Context, webhookID int64) error {
+	_, err := q.db.Exec(ctx, cancelPendingDeliveries, webhookID)
+	return err
+}
+
+const claimDueDeliveries = `-- name: ClaimDueDeliveries :many
+UPDATE webhook_deliveries d SET next_attempt_at = $1::timestamptz
+WHERE d.id IN (
+    SELECT id FROM webhook_deliveries
+    WHERE state = 'pending' AND next_attempt_at <= $2::timestamptz
+    ORDER BY next_attempt_at, id
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED)
+RETURNING d.id, d.webhook_id, d.event_id, d.event_type, d.payload, d.state, d.attempts, d.next_attempt_at, d.last_status, d.last_error, d.created_at, d.delivered_at
+`
+
+type ClaimDueDeliveriesParams struct {
+	LeaseUntil pgtype.Timestamptz
+	Now        pgtype.Timestamptz
+	Lim        int32
+}
+
+// Lease due rows: push next_attempt_at past now so neither a concurrent
+// worker nor this one after a crash picks them up before the lease ends.
+func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveriesParams) ([]WebhookDelivery, error) {
+	rows, err := q.db.Query(ctx, claimDueDeliveries, arg.LeaseUntil, arg.Now, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WebhookDelivery
+	for rows.Next() {
+		var i WebhookDelivery
+		if err := rows.Scan(
+			&i.ID,
+			&i.WebhookID,
+			&i.EventID,
+			&i.EventType,
+			&i.Payload,
+			&i.State,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastStatus,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.DeliveredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const consumeAccountLink = `-- name: ConsumeAccountLink :one
 UPDATE account_links SET used_at = $2
 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
@@ -322,6 +386,18 @@ func (q *Queries) DeleteUnusedAccountLinks(ctx context.Context, userID int64) er
 	return err
 }
 
+const deleteWebhook = `-- name: DeleteWebhook :execrows
+DELETE FROM webhooks WHERE id = $1
+`
+
+func (q *Queries) DeleteWebhook(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebhook, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deletedRepos = `-- name: DeletedRepos :many
 SELECT id, upstream_url, mirror_path FROM repos WHERE deleted_at IS NOT NULL ORDER BY id
 `
@@ -378,6 +454,40 @@ func (q *Queries) EnableUser(ctx context.Context, id int64) error {
 	return err
 }
 
+const enqueueDeliveries = `-- name: EnqueueDeliveries :execrows
+INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, payload, next_attempt_at, created_at)
+SELECT w.id, $1::uuid, $2::text, $3::jsonb,
+       $4::timestamptz, $4::timestamptz
+FROM webhooks w
+WHERE ($5::bigint > 0 AND w.id = $5::bigint)
+   OR ($5::bigint = 0 AND w.enabled AND $2::text = ANY (w.events))
+ON CONFLICT (webhook_id, event_id) DO NOTHING
+`
+
+type EnqueueDeliveriesParams struct {
+	EventID   pgtype.UUID
+	EventType string
+	Payload   []byte
+	Now       pgtype.Timestamptz
+	OnlyID    int64
+}
+
+// One pending delivery per enabled webhook subscribed to the event type, or,
+// with only_id > 0, for that webhook alone. Re-enqueueing is a no-op.
+func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, enqueueDeliveries,
+		arg.EventID,
+		arg.EventType,
+		arg.Payload,
+		arg.Now,
+		arg.OnlyID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const findingsForRef = `-- name: FindingsForRef :many
 SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description
 FROM findings WHERE repo_id = $1 AND ref = $2
@@ -426,6 +536,36 @@ func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const finishAttempt = `-- name: FinishAttempt :exec
+UPDATE webhook_deliveries
+SET state = $1::text, attempts = attempts + 1,
+    next_attempt_at = COALESCE($2::timestamptz, next_attempt_at),
+    last_status = $3::int, last_error = $4::text,
+    delivered_at = CASE WHEN $1::text = 'delivered' THEN $5::timestamptz ELSE delivered_at END
+WHERE id = $6::bigint
+`
+
+type FinishAttemptParams struct {
+	State         string
+	NextAttemptAt pgtype.Timestamptz
+	LastStatus    *int32
+	LastError     *string
+	At            pgtype.Timestamptz
+	ID            int64
+}
+
+func (q *Queries) FinishAttempt(ctx context.Context, arg FinishAttemptParams) error {
+	_, err := q.db.Exec(ctx, finishAttempt,
+		arg.State,
+		arg.NextAttemptAt,
+		arg.LastStatus,
+		arg.LastError,
+		arg.At,
+		arg.ID,
+	)
+	return err
 }
 
 const insertAccessEvent = `-- name: InsertAccessEvent :exec
@@ -742,6 +882,48 @@ func (q *Queries) InsertVerdict(ctx context.Context, arg InsertVerdictParams) er
 	return err
 }
 
+const insertWebhook = `-- name: InsertWebhook :one
+INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at
+`
+
+type InsertWebhookParams struct {
+	Name      string
+	Format    string
+	Url       string
+	Target    string
+	Events    []string
+	SecretRef string
+	Enabled   bool
+}
+
+func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) (Webhook, error) {
+	row := q.db.QueryRow(ctx, insertWebhook,
+		arg.Name,
+		arg.Format,
+		arg.Url,
+		arg.Target,
+		arg.Events,
+		arg.SecretRef,
+		arg.Enabled,
+	)
+	var i Webhook
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Format,
+		&i.Url,
+		&i.Target,
+		&i.Events,
+		&i.SecretRef,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const latestClosedRefUpdate = `-- name: LatestClosedRefUpdate :one
 SELECT id, repo_id, ref, old_sha, new_sha, kind, first_seen_at, scan_state, state, promote_now, decided_by, decided_at, reason FROM ref_updates
 WHERE repo_id = $1 AND ref = $2 AND state NOT IN ('STAGED','HELD')
@@ -820,6 +1002,48 @@ type LinkExternalIDParams struct {
 func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) error {
 	_, err := q.db.Exec(ctx, linkExternalID, arg.Provider, arg.Subject, arg.UserID)
 	return err
+}
+
+const listDeliveries = `-- name: ListDeliveries :many
+SELECT id, webhook_id, event_id, event_type, payload, state, attempts, next_attempt_at, last_status, last_error, created_at, delivered_at FROM webhook_deliveries WHERE webhook_id = $1 ORDER BY id DESC LIMIT $2
+`
+
+type ListDeliveriesParams struct {
+	WebhookID int64
+	Limit     int32
+}
+
+func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) ([]WebhookDelivery, error) {
+	rows, err := q.db.Query(ctx, listDeliveries, arg.WebhookID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []WebhookDelivery
+	for rows.Next() {
+		var i WebhookDelivery
+		if err := rows.Scan(
+			&i.ID,
+			&i.WebhookID,
+			&i.EventID,
+			&i.EventType,
+			&i.Payload,
+			&i.State,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastStatus,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.DeliveredAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listExternalUsers = `-- name: ListExternalUsers :many
@@ -1097,6 +1321,43 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 	return items, nil
 }
 
+const listWebhooks = `-- name: ListWebhooks :many
+
+SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at FROM webhooks ORDER BY id
+`
+
+// ── Webhooks (spec §5.2) ──
+func (q *Queries) ListWebhooks(ctx context.Context) ([]Webhook, error) {
+	rows, err := q.db.Query(ctx, listWebhooks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Webhook
+	for rows.Next() {
+		var i Webhook
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Format,
+			&i.Url,
+			&i.Target,
+			&i.Events,
+			&i.SecretRef,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lookupRepo = `-- name: LookupRepo :one
 SELECT id, deleted_at FROM repos WHERE upstream_url = $1
 `
@@ -1240,7 +1501,7 @@ func (q *Queries) OpenRefUpdates(ctx context.Context, repoID int64) ([]RefUpdate
 	return items, nil
 }
 
-const openTriageIfAbsent = `-- name: OpenTriageIfAbsent :exec
+const openTriageIfAbsent = `-- name: OpenTriageIfAbsent :execrows
 INSERT INTO triage (repo_id, ref, match_id, status)
 SELECT $1, $3, $2, 'PENDING'
 WHERE NOT EXISTS (SELECT 1 FROM triage WHERE match_id = $2)
@@ -1254,9 +1515,12 @@ type OpenTriageIfAbsentParams struct {
 
 // Open a PENDING triage item for a match, once. The NOT EXISTS keeps re-scans
 // from piling up duplicate rows for the same match.
-func (q *Queries) OpenTriageIfAbsent(ctx context.Context, arg OpenTriageIfAbsentParams) error {
-	_, err := q.db.Exec(ctx, openTriageIfAbsent, arg.RepoID, arg.MatchID, arg.Ref)
-	return err
+func (q *Queries) OpenTriageIfAbsent(ctx context.Context, arg OpenTriageIfAbsentParams) (int64, error) {
+	result, err := q.db.Exec(ctx, openTriageIfAbsent, arg.RepoID, arg.MatchID, arg.Ref)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const overriddenFingerprints = `-- name: OverriddenFingerprints :many
@@ -1327,6 +1591,18 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 	return items, nil
 }
 
+const pruneDeliveries = `-- name: PruneDeliveries :execrows
+DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < $1
+`
+
+func (q *Queries) PruneDeliveries(ctx context.Context, createdAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, pruneDeliveries, createdAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const recipientsForRepo = `-- name: RecipientsForRepo :many
 SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
@@ -1394,6 +1670,27 @@ func (q *Queries) RecordNotificationForLatestVerdict(ctx context.Context, arg Re
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const redeliver = `-- name: Redeliver :execrows
+UPDATE webhook_deliveries
+SET state = 'pending', next_attempt_at = $1::timestamptz, created_at = $1::timestamptz,
+    last_error = NULL, delivered_at = NULL
+WHERE id = $2::bigint AND webhook_id = $3::bigint
+`
+
+type RedeliverParams struct {
+	Now       pgtype.Timestamptz
+	ID        int64
+	WebhookID int64
+}
+
+func (q *Queries) Redeliver(ctx context.Context, arg RedeliverParams) (int64, error) {
+	result, err := q.db.Exec(ctx, redeliver, arg.Now, arg.ID, arg.WebhookID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const refUpdateByID = `-- name: RefUpdateByID :one
@@ -1798,6 +2095,52 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 	return err
 }
 
+const updateWebhook = `-- name: UpdateWebhook :one
+UPDATE webhooks
+SET name = $2, format = $3, url = $4, target = $5, events = $6, secret_ref = $7,
+    enabled = $8, updated_at = NOW()
+WHERE id = $1
+RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at
+`
+
+type UpdateWebhookParams struct {
+	ID        int64
+	Name      string
+	Format    string
+	Url       string
+	Target    string
+	Events    []string
+	SecretRef string
+	Enabled   bool
+}
+
+func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (Webhook, error) {
+	row := q.db.QueryRow(ctx, updateWebhook,
+		arg.ID,
+		arg.Name,
+		arg.Format,
+		arg.Url,
+		arg.Target,
+		arg.Events,
+		arg.SecretRef,
+		arg.Enabled,
+	)
+	var i Webhook
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Format,
+		&i.Url,
+		&i.Target,
+		&i.Events,
+		&i.SecretRef,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const upsertComponent = `-- name: UpsertComponent :one
 INSERT INTO components (repo_id, ref, tip_sha, purl, scan_id)
 VALUES ($1, $5, $2, $3, $4)
@@ -2070,4 +2413,26 @@ func (q *Queries) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]VulnM
 		return nil, err
 	}
 	return items, nil
+}
+
+const webhookByID = `-- name: WebhookByID :one
+SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at FROM webhooks WHERE id = $1
+`
+
+func (q *Queries) WebhookByID(ctx context.Context, id int64) (Webhook, error) {
+	row := q.db.QueryRow(ctx, webhookByID, id)
+	var i Webhook
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Format,
+		&i.Url,
+		&i.Target,
+		&i.Events,
+		&i.SecretRef,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }

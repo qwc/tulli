@@ -633,8 +633,8 @@ text/plain UTF-8 quoted-printable with a Q-encoded subject, `Message-ID`,
   injection; the notifier's per-recipient behaviour; web: mailed link equals
   the shown one and works, a failing relay still shows the link, admin-only
   test mail.
-- Still open in #5: the webhook sink and payload files (designed in spec
-  §5.2), digest cadence.
+- Webhooks and payload files: see *Webhooks* below. Still open in #5: the
+  `audit` webhook event, digest cadence.
 
 **Logging (spec §5.1).** `internal/logging`: `New(w, Config)` builds a text or
 ECS-JSON slog handler (ReplaceAttr renames time/level/msg/err to
@@ -651,6 +651,52 @@ handler stores the client address there for every request). An optional
   audit file gets only audit records (also via `With`), config defaults; web:
   a failed sign-in through a trusted proxy and an API block produce the
   expected records, and the typed password never reaches the log.
+
+**Webhooks (spec §5.2, #5).** `internal/webhook`:
+- `Webhook` + `Normalize` (validation: format, base URL vs. endpoint, Matrix
+  room ID, ntfy topic, events, `secret_ref` syntax). `SecretResolver` reads
+  `env:TULLI_WEBHOOK_SECRET_*` or `file:<name>` in `TULLI_WEBHOOK_SECRETS_DIR`
+  (default `/run/secrets`) at send time; nothing else can be named.
+- `Event` holds the JSON envelope (`type`, `id`, `timestamp`, `data`) and the
+  human rendering (title, one-line text, link, tags, ntfy priority), built
+  by `QuarantineEvent` / `TriageEvent` / `TestEvent`. The whole event is the
+  stored payload, so a retry sends what the first attempt did.
+- `BuildRequest` renders per format: `json` signed per Standard Webhooks
+  (`Sign`, `whsec_` keys decoded); `matrix` as an `m.notice` PUT with a
+  `txnId` from event + webhook ID, HTML escaped; `ntfy` as plain text with
+  `Title` (RFC 2047 when not ASCII), `Tags`, `Click`, `Priority`.
+- `Dispatcher`: `Emit` writes one outbox row per enabled, subscribed webhook
+  (`EnqueueEvent`, idempotent per event and webhook) and wakes the worker. It
+  is the `notify.Notifier` for quarantine notices (the reconciler now gives
+  every notice an `EventID`, and `notifications.payload_path` records
+  `event:<uuid>`), the deep worker's `TriageNotifier` (new triage items per
+  scan, counted by severity; `OpenTriage` now reports whether it opened one)
+  and the refresher's `HeldNotifier` (a newly held tag move). `SendTest`
+  targets one webhook, enabled or not.
+- Worker (`Run` / `RunOnce`): claims due rows with a 2-minute lease (`FOR
+  UPDATE SKIP LOCKED` in PG), sends them with no redirects and a 10 s
+  timeout, and classifies: 2xx delivered; network, 5xx, 408, 429 and an
+  unresolvable secret retried (30 s doubling to 6 h, `Retry-After` honoured)
+  until 24 h after creation; other statuses fail at once. The secret is
+  scrubbed from `last_error`. Finished rows are pruned after 30 days.
+- Storage: migration 00011 (`webhooks`, `webhook_deliveries`), Mem + PG, one
+  contract (`storetest.Webhooks`). Disabling a webhook cancels its pending
+  deliveries (test events excepted); deleting cascades. Redeliver makes a row
+  pending again with a fresh retry window.
+- Web: `/api/webhooks` CRUD + `test`, `deliveries`, `redeliver` (admin);
+  admin pages `/webhooks` and `/webhooks/{id}` call the same functions.
+  Audit actions `webhook-create|update|delete|test|redeliver`.
+- Tests: validation; secret references refused outside their prefix or
+  directory; the Standard Webhooks test vector; each format's request (HTML
+  escaping, one-line ntfy body, no Markdown, Matrix `txnId` stable across
+  attempts); the dispatcher against a fake receiver (signed delivery with the
+  notice's event ID and no email, 503 then 429 with `Retry-After`, 401 / 404 /
+  redirect fail at once and the redirect target is never hit, give-up after
+  24 h, disabled and deleted webhooks, missing secret, echoed secret
+  scrubbed, triage events); delivery surviving a restart and a crashed claim
+  on real PG; API CRUD, 404 after delete, 409, admin only, test/redeliver;
+  UI create/edit/test/delete and CSRF on the new forms; deep worker and
+  refresher notify once and not again.
 ---
 
 ## 6. Testing

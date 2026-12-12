@@ -40,6 +40,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/store/pg"
 	"codeberg.org/qwc/tulli/internal/web"
+	"codeberg.org/qwc/tulli/internal/webhook"
 )
 
 // backend is the full persistence surface tulli needs: the audit hallway
@@ -57,6 +58,7 @@ type backend interface {
 	auth.Store
 	web.Store
 	auth.ExternalIdentityStore
+	webhook.Store
 }
 
 func envOr(key, def string) string {
@@ -247,6 +249,14 @@ func run(log *slog.Logger, cfg runConfig) int {
 		notifier = notify.Multi{notifier, notify.NewMailNotifier(ms, opSettings.WebURL)}
 		log.Info("mail enabled", "from", ms.From())
 	}
+	// Webhooks (§5.2, #5): configured through the API and stored; the
+	// dispatcher turns events into outbox rows and sends them. Secrets are
+	// referenced, never stored: env:TULLI_WEBHOOK_SECRET_* or a file here.
+	hooks := webhook.NewDispatcher(st, webhook.SecretResolver{
+		Dir: envOr("TULLI_WEBHOOK_SECRETS_DIR", webhook.DefaultSecretsDir),
+	}, opSettings.WebURL, log)
+	notifier = notify.Multi{notifier, hooks}
+	go hooks.Run(ctx)
 	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m)
 	worker := scan.NewWorker(scan.NewGitleaks(), st, git.RefsContaining, reconciler, log)
 	go worker.Run(ctx)
@@ -256,7 +266,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// of the fast/secret worker so a slow external tool can't starve it; its
 	// output goes to the vuln tables + triage queue and NEVER gates (§6.6).
 	trivy := scan.NewTrivy()
-	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log)
+	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log).
+		WithTriageNotifier(hooks)
 	go deepWorker.Run(ctx)
 	// The image ships a DB pre-warmed at build time; a long-running instance
 	// keeps it current here (#9, #33). Scans themselves stay offline.
@@ -286,7 +297,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	if cfg.refreshEvery > 0 {
 		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
 			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
-		}, log)
+		}, log).WithHeldNotifier(hooks)
 		go refresher.Run(ctx)
 		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", cfg.cooldown.String(),
 			"age_out", cfg.ageOut.String())
@@ -312,7 +323,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log).
 			WithCooldown(cfg.cooldown).
 			WithSettings(opSettings).
-			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true")
+			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
+			WithWebhooks(hooks)
 		if mailer != nil {
 			websrv.WithMailer(mailer)
 		}

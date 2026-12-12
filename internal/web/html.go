@@ -6,6 +6,7 @@ import (
 	"embed"
 	"html/template"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -47,6 +48,14 @@ func parseTemplates() map[string]*template.Template {
 			}
 			return "—"
 		},
+		"has": slices.Contains[[]string],
+		"dict": func(kv ...any) map[string]any { // named arguments for sub-templates
+			m := make(map[string]any, len(kv)/2)
+			for i := 0; i+1 < len(kv); i += 2 {
+				m[kv[i].(string)] = kv[i+1]
+			}
+			return m
+		},
 		"short": func(s string) string { // short commit sha for display
 			if len(s) > 10 {
 				return s[:10]
@@ -54,10 +63,14 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "forbidden"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
-		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, "templates/base.html", "templates/"+p+".html"))
+		files := []string{"templates/base.html", "templates/" + p + ".html"}
+		if p == "webhooks" || p == "webhook" {
+			files = append(files, "templates/webhookform.html") // the shared create/edit fields
+		}
+		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, files...))
 	}
 	return out
 }

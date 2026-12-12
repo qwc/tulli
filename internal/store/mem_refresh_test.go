@@ -22,3 +22,7 @@ func TestMem_AccountsContract(t *testing.T) { storetest.Accounts(t, NewMem()) }
 var _ storetest.TokenStore = (*Mem)(nil)
 
 func TestMem_TokensContract(t *testing.T) { storetest.Tokens(t, NewMem()) }
+
+var _ storetest.WebhookStore = (*Mem)(nil)
+
+func TestMem_WebhooksContract(t *testing.T) { storetest.Webhooks(t, NewMem()) }

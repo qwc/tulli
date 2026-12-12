@@ -156,7 +156,7 @@ ON CONFLICT (component_id, vuln_id) DO UPDATE
   SET last_seen = NOW(), scan_id = EXCLUDED.scan_id, fixed_version = EXCLUDED.fixed_version
 RETURNING id;
 
--- name: OpenTriageIfAbsent :exec
+-- name: OpenTriageIfAbsent :execrows
 -- Open a PENDING triage item for a match, once. The NOT EXISTS keeps re-scans
 -- from piling up duplicate rows for the same match.
 INSERT INTO triage (repo_id, ref, match_id, status)
@@ -418,3 +418,75 @@ SELECT
   (SELECT count(*) FROM tokens t WHERE t.user_id = $1 AND t.revoked_at IS NULL
      AND (t.expires_at IS NULL OR t.expires_at > NOW()))
   + (SELECT count(*) FROM ssh_keys k WHERE k.user_id = $1) AS n;
+
+-- ── Webhooks (spec §5.2) ──
+
+-- name: ListWebhooks :many
+SELECT * FROM webhooks ORDER BY id;
+
+-- name: WebhookByID :one
+SELECT * FROM webhooks WHERE id = $1;
+
+-- name: InsertWebhook :one
+INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+RETURNING *;
+
+-- name: UpdateWebhook :one
+UPDATE webhooks
+SET name = $2, format = $3, url = $4, target = $5, events = $6, secret_ref = $7,
+    enabled = $8, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: CancelPendingDeliveries :exec
+-- A disabled webhook gets no more deliveries; the test event is exempt, so a
+-- webhook can be tried out before it is switched on.
+UPDATE webhook_deliveries SET state = 'cancelled', last_error = 'the webhook was disabled'
+WHERE webhook_id = $1 AND state = 'pending' AND event_type <> 'test';
+
+-- name: DeleteWebhook :execrows
+DELETE FROM webhooks WHERE id = $1;
+
+-- name: EnqueueDeliveries :execrows
+-- One pending delivery per enabled webhook subscribed to the event type, or,
+-- with only_id > 0, for that webhook alone. Re-enqueueing is a no-op.
+INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, payload, next_attempt_at, created_at)
+SELECT w.id, sqlc.arg(event_id)::uuid, sqlc.arg(event_type)::text, sqlc.arg(payload)::jsonb,
+       sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
+FROM webhooks w
+WHERE (sqlc.arg(only_id)::bigint > 0 AND w.id = sqlc.arg(only_id)::bigint)
+   OR (sqlc.arg(only_id)::bigint = 0 AND w.enabled AND sqlc.arg(event_type)::text = ANY (w.events))
+ON CONFLICT (webhook_id, event_id) DO NOTHING;
+
+-- name: ClaimDueDeliveries :many
+-- Lease due rows: push next_attempt_at past now so neither a concurrent
+-- worker nor this one after a crash picks them up before the lease ends.
+UPDATE webhook_deliveries d SET next_attempt_at = sqlc.arg(lease_until)::timestamptz
+WHERE d.id IN (
+    SELECT id FROM webhook_deliveries
+    WHERE state = 'pending' AND next_attempt_at <= sqlc.arg(now)::timestamptz
+    ORDER BY next_attempt_at, id
+    LIMIT sqlc.arg(lim)::int
+    FOR UPDATE SKIP LOCKED)
+RETURNING d.*;
+
+-- name: FinishAttempt :exec
+UPDATE webhook_deliveries
+SET state = sqlc.arg(state)::text, attempts = attempts + 1,
+    next_attempt_at = COALESCE(sqlc.narg(next_attempt_at)::timestamptz, next_attempt_at),
+    last_status = sqlc.narg(last_status)::int, last_error = sqlc.narg(last_error)::text,
+    delivered_at = CASE WHEN sqlc.arg(state)::text = 'delivered' THEN sqlc.arg(at)::timestamptz ELSE delivered_at END
+WHERE id = sqlc.arg(id)::bigint;
+
+-- name: ListDeliveries :many
+SELECT * FROM webhook_deliveries WHERE webhook_id = $1 ORDER BY id DESC LIMIT $2;
+
+-- name: Redeliver :execrows
+UPDATE webhook_deliveries
+SET state = 'pending', next_attempt_at = sqlc.arg(now)::timestamptz, created_at = sqlc.arg(now)::timestamptz,
+    last_error = NULL, delivered_at = NULL
+WHERE id = sqlc.arg(id)::bigint AND webhook_id = sqlc.arg(webhook_id)::bigint;
+
+-- name: PruneDeliveries :execrows
+DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < $1;

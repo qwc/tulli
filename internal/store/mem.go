@@ -60,6 +60,9 @@ type Mem struct {
 	refresh       map[int64]*memRepoRefresh // repo_id -> refresh bookkeeping
 	refUpdates    []core.RefUpdate          // ascending id
 	nextRefUpdate int64
+
+	// Webhooks (spec §5.2), see mem_webhooks.go.
+	webhooks *memWebhooks
 }
 
 // memScan is a completed scan: a RANGE scan has expr (empty = whole history),
@@ -636,16 +639,16 @@ func (m *Mem) UpsertVulnMatch(_ context.Context, componentID, vulnID, _ int64, _
 	return id, nil
 }
 
-func (m *Mem) OpenTriage(_ context.Context, repoID int64, ref string, matchID int64) error {
+func (m *Mem) OpenTriage(_ context.Context, repoID int64, ref string, matchID int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, ok := m.triageByMatch[matchID]; ok {
-		return nil // already opened
+		return false, nil // already opened
 	}
 	m.nextTriage++
 	m.triageByMatch[matchID] = m.nextTriage
 	m.triageByID[m.nextTriage] = memTriage{repoID: repoID, ref: ref, status: "PENDING", matchID: matchID}
-	return nil
+	return true, nil
 }
 
 func (m *Mem) VulnMatchesForRepo(_ context.Context, repoID int64) ([]core.VulnMatch, error) {

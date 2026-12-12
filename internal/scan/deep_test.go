@@ -46,9 +46,16 @@ func TestDeepWorker_PersistsMatchesAndOpensTriage(t *testing.T) {
 	export := func(context.Context, string, string, string) error { return nil }
 	tempDir := func(string) (string, func(), error) { return "/tmp/x", func() {}, nil }
 
-	w := NewDeepWorker(scanner, mem, export, branch, tempDir, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	told := &triageRecorder{}
+	w := NewDeepWorker(scanner, mem, export, branch, tempDir, slog.New(slog.NewTextHandler(io.Discard, nil))).
+		WithTriageNotifier(told)
 	if err := w.process(ctx, core.ScanRequest{RepoID: repoID, RepoPath: "/m/r.git"}); err != nil {
 		t.Fatal(err)
+	}
+	// New findings are reported once, counted by advisory severity (§5.2).
+	if len(told.calls) != 1 || told.calls[0].ref != "refs/heads/main" ||
+		told.calls[0].by["HIGH"] != 1 || told.calls[0].by["MEDIUM"] != 1 || len(told.calls[0].by) != 2 {
+		t.Fatalf("triage notifications = %+v, want one with HIGH 1, MEDIUM 1", told.calls)
 	}
 
 	matches, err := mem.VulnMatchesForRepo(ctx, repoID)
@@ -76,6 +83,22 @@ func TestDeepWorker_PersistsMatchesAndOpensTriage(t *testing.T) {
 	if len(matches2) != 2 {
 		t.Fatalf("after re-scan got %d matches, want 2 (idempotent)", len(matches2))
 	}
+	if len(told.calls) != 1 {
+		t.Errorf("a re-scan with nothing new notified again: %+v", told.calls)
+	}
+}
+
+type triageCall struct {
+	repoID int64
+	ref    string
+	by     map[string]int
+}
+
+type triageRecorder struct{ calls []triageCall }
+
+func (r *triageRecorder) TriageFindings(_ context.Context, repoID int64, ref string, by map[string]int) error {
+	r.calls = append(r.calls, triageCall{repoID, ref, by})
+	return nil
 }
 
 func TestFanOut_EnqueuesToAll(t *testing.T) {

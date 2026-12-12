@@ -1,0 +1,34 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Webhooks</h1>
+<p class="muted">Webhooks tell other systems what tulli does: a quarantine, or something waiting for review.
+   People who fetched a quarantined repo are mailed regardless.</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>Name</th><th>Format</th><th>Target</th><th>Events</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Hooks}}
+    <tr>
+      <td><a href="/webhooks/{{.ID}}">{{.Name}}</a></td>
+      <td>{{.Format}}</td>
+      <td><code>{{.URL}}</code>{{if .Target}} → <code>{{.Target}}</code>{{end}}</td>
+      <td>{{range $i, $e := .Events}}{{if $i}}, {{end}}<code>{{$e}}</code>{{end}}</td>
+      <td>{{if .Enabled}}enabled{{else}}<span class="muted">disabled</span>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5" class="muted">No webhooks yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New webhook</legend>
+  <form method="post" action="/webhooks"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "webhookfields" (dict "Hook" .Form "Formats" .Formats "Events" .Events)}}
+    <p><button class="primary" type="submit">Create webhook</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}

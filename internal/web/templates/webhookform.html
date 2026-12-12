@@ -1,0 +1,24 @@
+{{define "webhookfields"}}
+<div class="grid2">
+  <div><label>Name</label><input type="text" name="name" value="{{.Hook.Name}}" maxlength="100" required placeholder="reviewers room, my phone, ..."></div>
+  <div><label>Format</label>
+    <select name="format">
+      {{range .Formats}}<option value="{{.}}" {{if eq . $.Hook.Format}}selected{{end}}>{{.}}</option>{{end}}
+    </select></div>
+  <div><label>URL</label><input type="url" name="url" value="{{.Hook.URL}}" required placeholder="https://matrix.example.org"></div>
+  <div><label>Target</label><input type="text" name="target" value="{{.Hook.Target}}" placeholder="!roomid:example.org / ntfy topic / empty for json"></div>
+  <div><label>Secret reference</label><input type="text" name="secret_ref" value="{{.Hook.SecretRef}}" placeholder="env:TULLI_WEBHOOK_SECRET_ROOM or file:matrix_token"></div>
+  <div><label>Events</label>
+    {{range .Events}}<label><input type="checkbox" name="event" value="{{.}}" {{if has $.Hook.Events .}}checked{{end}}> <code>{{.}}</code></label>{{end}}
+    <label><input type="checkbox" name="enabled" {{if .Hook.Enabled}}checked{{end}}> enabled</label>
+  </div>
+</div>
+<p class="muted">
+  <strong>matrix</strong>: URL = the homeserver, target = the room ID (room settings, Advanced), secret = the bot account's access token.
+  The bot must be in the room, and the room must not be end-to-end encrypted.<br>
+  <strong>ntfy</strong>: URL = the server, target = the topic, secret (optional) = an access token <code>tk_…</code>.<br>
+  <strong>json</strong>: URL = the endpoint, secret (optional, recommended) = the signing key; requests are signed per Standard Webhooks.<br>
+  Secrets are never stored: <code>env:TULLI_WEBHOOK_SECRET_&lt;NAME&gt;</code> reads that environment variable,
+  <code>file:&lt;name&gt;</code> reads a file in tulli's secrets directory.
+</p>
+{{end}}

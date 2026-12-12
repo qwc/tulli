@@ -228,3 +228,31 @@ type Vulnerability struct {
 	Summary    *string
 	Refs       []byte
 }
+
+type Webhook struct {
+	ID        int64
+	Name      string
+	Format    string
+	Url       string
+	Target    string
+	Events    []string
+	SecretRef string
+	Enabled   bool
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
+type WebhookDelivery struct {
+	ID            int64
+	WebhookID     int64
+	EventID       pgtype.UUID
+	EventType     string
+	Payload       []byte
+	State         string
+	Attempts      int32
+	NextAttemptAt pgtype.Timestamptz
+	LastStatus    *int32
+	LastError     *string
+	CreatedAt     pgtype.Timestamptz
+	DeliveredAt   pgtype.Timestamptz
+}

@@ -198,6 +198,69 @@ A plain-text relay is accepted only without a username, so no password ever
 crosses the network in clear. A notice is recorded once per verdict before
 it is sent; a failed delivery is logged and not retried.
 
+### Webhooks: Matrix, ntfy, JSON
+
+Webhooks tell other systems what tulli does. An admin adds them under
+**Webhooks** in the web UI or through the API (`/api/webhooks`, see below).
+Each one gets the events it subscribes to:
+
+- `quarantine`: tulli quarantined a repository or ref (with who fetched it,
+  by login; email addresses are not sent);
+- `triage.pending`: a scan added findings to the review queue, or upstream
+  moved a tag that now waits for a reviewer.
+
+**Matrix.** Create a bot account, invite it to the room, and get its access
+token (Element: Settings → Help & About → Access token, or a login through
+the client-server API). The room must not be end-to-end encrypted.
+
+```sh
+TULLI_WEBHOOK_SECRET_MATRIX=syt_…            # the bot's access token
+```
+
+Then add a webhook with format `matrix`, URL `https://matrix.example.org`
+(the homeserver), target `!roomid:example.org` (room settings → Advanced) and
+secret reference `env:TULLI_WEBHOOK_SECRET_MATRIX`.
+
+**ntfy.** Format `ntfy`, URL `https://ntfy.example.org`, target the topic.
+For a protected topic, an access token:
+
+```sh
+TULLI_WEBHOOK_SECRET_NTFY=tk_…
+```
+
+with secret reference `env:TULLI_WEBHOOK_SECRET_NTFY`. Quarantines arrive with
+high priority, triage at default priority.
+
+**JSON.** Format `json` and the endpoint URL. Requests are signed per
+[Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`,
+`webhook-timestamp`, `webhook-signature`); give a signing key as secret, e.g.
+`whsec_…` from `openssl rand -base64 32 | sed 's/^/whsec_/'`. Receivers should
+drop duplicates by `webhook-id`.
+
+**Secrets are never stored.** A webhook names where its secret lives:
+`env:TULLI_WEBHOOK_SECRET_<NAME>` (only that prefix) or `file:<name>` for a
+file in `TULLI_WEBHOOK_SECRETS_DIR` (default `/run/secrets`, where Docker
+puts secrets). Adding an env secret needs a restart; a file does not.
+
+**Delivery.** Events go into an outbox in the database and are retried for
+24 hours (network errors, 5xx, 408, 429); other errors, like a bad token or a
+bot that is not in the room, fail at once. The webhook's page lists
+deliveries with their last result and can redeliver one. **Send a test
+event** works before the webhook is enabled.
+
+```sh
+# API: create, read, replace, delete
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/webhooks \
+  -d '{"name":"reviewers","format":"matrix","url":"https://matrix.example.org",
+       "target":"!abc:example.org","events":["quarantine","triage.pending"],
+       "secret_ref":"env:TULLI_WEBHOOK_SECRET_MATRIX"}'
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/webhooks/1
+curl -X PUT …/api/webhooks/1 -d '{…all fields…}'
+curl -X DELETE …/api/webhooks/1
+curl -X POST …/api/webhooks/1/test
+curl …/api/webhooks/1/deliveries
+```
+
 ### LDAP / Active Directory
 
 With `TULLI_LDAP_URL` set, people sign in with their directory account: email,

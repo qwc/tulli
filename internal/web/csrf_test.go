@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/store"
+	"codeberg.org/qwc/tulli/internal/webhook"
 )
 
 // blockAttempt posts the block form for refs/heads/evil with the given extra
@@ -160,12 +161,16 @@ func TestCSRF_EveryFormCarriesToken(t *testing.T) {
 	ts, mem := newAPI(t)
 	seedUpdates(t, mem)
 	seedTriageItem(t, mem)
+	if _, err := mem.CreateWebhook(t.Context(), webhook.Webhook{Name: "room", Format: webhook.FormatNtfy,
+		URL: "https://ntfy.example.org", Target: "t", Events: []string{webhook.TypeQuarantine}, Enabled: true}); err != nil {
+		t.Fatal(err)
+	}
 	c := browserLogin(t, ts, adminTok)
 	tok := csrfOf(t, c, ts)
 
 	formTag := regexp.MustCompile(`(?s)<form\b[^>]*method="post"[^>]*>\s*<input type="hidden" name="csrf" value="([^"]*)">`)
 	anyPost := regexp.MustCompile(`(?s)<form\b[^>]*method="post"`)
-	for _, page := range []string{"/", "/repos/1", "/triage", "/users", "/account"} {
+	for _, page := range []string{"/", "/repos/1", "/triage", "/users", "/account", "/webhooks", "/webhooks/1"} {
 		code, body := getBody(t, c, ts.URL+page)
 		if code != http.StatusOK {
 			t.Fatalf("GET %s = %d", page, code)

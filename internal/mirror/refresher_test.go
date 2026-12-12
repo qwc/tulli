@@ -362,8 +362,17 @@ func TestRefresher_FindingBlocksUntilWaived(t *testing.T) {
 }
 
 // §8.9 rule 3: a moved tag is held for a human, never auto-promoted.
+type heldRecorder struct{ held []core.RefUpdate }
+
+func (h *heldRecorder) TriageHeld(_ context.Context, u core.RefUpdate) error {
+	h.held = append(h.held, u)
+	return nil
+}
+
 func TestRefresher_MovedTagHeldUntilApproved(t *testing.T) {
 	e := newRefreshEnv(t)
+	told := &heldRecorder{}
+	e.r.WithHeldNotifier(told)
 	oldTag := e.served("refs/tags/v1")
 	two := e.commit("two")
 	e.git("tag", "-f", "v1", two)
@@ -372,6 +381,15 @@ func TestRefresher_MovedTagHeldUntilApproved(t *testing.T) {
 	u := e.open("refs/tags/v1")
 	if u.Kind != core.RefTagMove || u.State != core.UpdateHeld {
 		t.Fatalf("tag update = %+v, want HELD TAG_MOVE", u)
+	}
+	// Reviewers hear about the held tag once (triage.pending, §5.2), and not
+	// about the branch update that flows on its own.
+	if len(told.held) != 1 || told.held[0].ID != u.ID {
+		t.Fatalf("held notifications = %+v, want the tag update only", told.held)
+	}
+	e.refresh()
+	if len(told.held) != 1 {
+		t.Errorf("a second refresh notified again: %d", len(told.held))
 	}
 	e.now = e.now.Add(1000 * time.Hour)
 	e.r.Sweep(e.ctx)

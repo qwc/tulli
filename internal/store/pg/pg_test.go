@@ -348,7 +348,7 @@ func TestPG_DeepLaneVulnMatches(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	write := func() {
+	write := func() bool {
 		scanID, err := s.InsertTreeScan(ctx, repoID, "trivy", "refs/heads/main", "abc123")
 		if err != nil {
 			t.Fatal(err)
@@ -365,12 +365,18 @@ func TestPG_DeepLaneVulnMatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID); err != nil {
+		opened, err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return opened
 	}
-	write()
-	write() // second pass must not duplicate
+	if !write() {
+		t.Error("first pass opened no triage item")
+	}
+	if write() { // second pass must not duplicate
+		t.Error("second pass opened a triage item again")
+	}
 
 	matches, err := s.VulnMatchesForRepo(ctx, repoID)
 	if err != nil {
@@ -409,7 +415,7 @@ func TestPG_TriageAndNotify(t *testing.T) {
 	vulnID, _ := s.UpsertVulnerability(ctx, "nvd", "CVE-2023-1111", nil, "CVE", "HIGH", "", "SSRF")
 	compID, _ := s.UpsertComponent(ctx, repoID, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", scanID)
 	matchID, _ := s.UpsertVulnMatch(ctx, compID, vulnID, scanID, "trivy", "CRITICAL", "2.20.0")
-	if err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID); err != nil {
+	if _, err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID); err != nil {
 		t.Fatal(err)
 	}
 

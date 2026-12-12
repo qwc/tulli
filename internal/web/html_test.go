@@ -173,7 +173,7 @@ func seedTriageItem(t *testing.T, mem *store.Mem) (int64, int64) {
 	vulnID, _ := mem.UpsertVulnerability(ctx, "nvd", "CVE-2023-1111", nil, "CVE", "HIGH", "", "SSRF")
 	compID, _ := mem.UpsertComponent(ctx, repoID, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", scanID)
 	matchID, _ := mem.UpsertVulnMatch(ctx, compID, vulnID, scanID, "trivy", "CRITICAL", "2.20.0")
-	_ = mem.OpenTriage(ctx, repoID, "refs/heads/main", matchID)
+	_, _ = mem.OpenTriage(ctx, repoID, "refs/heads/main", matchID)
 	items, _ := mem.ListPendingTriage(ctx)
 	if len(items) != 1 {
 		t.Fatalf("seed: got %d pending items, want 1", len(items))

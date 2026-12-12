@@ -34,6 +34,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
+	"codeberg.org/qwc/tulli/internal/webhook"
 )
 
 // sessionTTL is how long a browser session cookie stays valid. Role/kind are
@@ -74,6 +75,8 @@ type Store interface {
 	auth.AccountStore
 	// Scoped tokens (§5.1), see tokens.go.
 	auth.TokenStore
+	// Webhooks (§5.2), see webhooks.go.
+	webhook.Store
 }
 
 type Server struct {
@@ -88,8 +91,9 @@ type Server struct {
 	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
 	passwords     auth.Chain        // password sign-in providers, in order (local first)
 	limiter       *loginLimiter
-	trustProxy    bool        // take the client IP from X-Forwarded-For (behind a reverse proxy)
-	mailer        mail.Sender // nil = no mail; links are copied by hand
+	trustProxy    bool          // take the client IP from X-Forwarded-For (behind a reverse proxy)
+	mailer        mail.Sender   // nil = no mail; links are copied by hand
+	webhooks      WebhookTester // nil = webhooks can't be tested from here
 }
 
 // New builds the web server. sessionSecret signs browser session cookies (a
@@ -158,6 +162,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 	mux.HandleFunc("POST /api/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
 	mux.HandleFunc("POST /api/users/{id}/enable", s.guard(auth.RoleAdmin, s.apiSetDisabled(false)))
+	mux.HandleFunc("GET /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhooksList))
+	mux.HandleFunc("POST /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhookCreate))
+	mux.HandleFunc("GET /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookGet))
+	mux.HandleFunc("PUT /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookPut))
+	mux.HandleFunc("DELETE /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookDelete))
+	mux.HandleFunc("POST /api/webhooks/{id}/test", s.guard(auth.RoleAdmin, s.apiWebhookTest))
+	mux.HandleFunc("GET /api/webhooks/{id}/deliveries", s.guard(auth.RoleAdmin, s.apiWebhookDeliveries))
+	mux.HandleFunc("POST /api/webhooks/{id}/deliveries/{did}/redeliver", s.guard(auth.RoleAdmin, s.apiWebhookRedeliver))
 
 	// Browser UI (6b-ui) — session-cookie auth, server-rendered html/template.
 	mux.HandleFunc("GET /login", s.getLogin)
@@ -197,6 +209,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
+	mux.HandleFunc("GET /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksPage))
+	mux.HandleFunc("POST /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksCreate))
+	mux.HandleFunc("GET /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookPage))
+	mux.HandleFunc("POST /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookUpdate))
+	mux.HandleFunc("POST /webhooks/{id}/delete", s.guardHTML(auth.RoleAdmin, s.webhookDelete))
+	mux.HandleFunc("POST /webhooks/{id}/test", s.guardHTML(auth.RoleAdmin, s.webhookTest))
+	mux.HandleFunc("POST /webhooks/{id}/deliveries/{did}/redeliver", s.guardHTML(auth.RoleAdmin, s.webhookRedeliver))
 	// Every request carries its client address for the audit log.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mux.ServeHTTP(w, r.WithContext(logging.WithSourceIP(r.Context(), s.clientIP(r))))

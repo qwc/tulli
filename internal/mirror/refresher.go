@@ -83,9 +83,10 @@ type Refresher struct {
 	recon interface {
 		ReconcileRepo(ctx context.Context, repoID int64, repoPath string) error
 	}
-	cfg RefreshConfig
-	now func() time.Time
-	log *slog.Logger
+	cfg  RefreshConfig
+	now  func() time.Time
+	log  *slog.Logger
+	held HeldNotifier // nil = nobody to tell
 
 	mu      sync.Mutex
 	backoff map[int64]failure // repo_id -> last refresh failure
@@ -104,6 +105,19 @@ func NewRefresher(st RefreshStore, scans, deep core.Enqueuer, rec *Reconciler, c
 	if rec != nil {
 		r.recon = rec
 	}
+	return r
+}
+
+// HeldNotifier is told when a refresh holds a moved tag for a human (§8.9
+// rule 3; the triage.pending webhook event, §5.2). Implemented by
+// *webhook.Dispatcher.
+type HeldNotifier interface {
+	TriageHeld(ctx context.Context, u core.RefUpdate) error
+}
+
+// WithHeldNotifier sets who hears about held tags.
+func (r *Refresher) WithHeldNotifier(n HeldNotifier) *Refresher {
+	r.held = n
 	return r
 }
 
@@ -235,12 +249,17 @@ func (r *Refresher) RefreshRepo(ctx context.Context, c core.RefreshCandidate) er
 	staged := 0
 	for _, ch := range changes {
 		keep = append(keep, ch.Ref)
-		_, created, err := r.store.StageRefUpdate(ctx, c.ID, ch.Ref, ch.OldSHA, ch.NewSHA, string(ch.Kind), started)
+		u, created, err := r.store.StageRefUpdate(ctx, c.ID, ch.Ref, ch.OldSHA, ch.NewSHA, string(ch.Kind), started)
 		if err != nil {
 			return err
 		}
 		if created {
 			staged++
+			if u.State == core.UpdateHeld && r.held != nil {
+				if err := r.held.TriageHeld(ctx, u); err != nil {
+					r.log.Error("held-tag notification failed", "repo_id", c.ID, "ref", ch.Ref, "err", err)
+				}
+			}
 		}
 	}
 	// Refs that no longer differ (upstream went back to what is served) close.

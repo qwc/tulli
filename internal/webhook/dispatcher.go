@@ -1,0 +1,344 @@
+package webhook
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/notify"
+)
+
+// Delivery tuning.
+const (
+	// RetryWindow is how long a delivery is retried before it fails.
+	RetryWindow = 24 * time.Hour
+	// Retention is how long finished deliveries are kept.
+	Retention = 30 * 24 * time.Hour
+
+	requestTimeout = 10 * time.Second
+	maxResponse    = 64 << 10
+	claimLease     = 2 * time.Minute
+	claimBatch     = 20
+	pollEvery      = 5 * time.Second
+	pruneEvery     = time.Hour
+	maxBackoff     = 6 * time.Hour
+)
+
+// Dispatcher turns tulli's events into deliveries and sends them.
+type Dispatcher struct {
+	store   Store
+	secrets SecretResolver
+	webBase string
+	client  *http.Client
+	log     *slog.Logger
+	now     func() time.Time
+	wake    chan struct{}
+}
+
+// NewDispatcher builds a dispatcher. webBase is the public web UI URL for
+// links in messages ("" = no links).
+func NewDispatcher(store Store, secrets SecretResolver, webBase string, log *slog.Logger) *Dispatcher {
+	return &Dispatcher{
+		store:   store,
+		secrets: secrets,
+		webBase: strings.TrimRight(webBase, "/"),
+		client: &http.Client{
+			Timeout: requestTimeout,
+			// Redirects are not followed (§5.2): a 3xx is a failed attempt.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
+		log:  log,
+		now:  time.Now,
+		wake: make(chan struct{}, 1),
+	}
+}
+
+// WithClient replaces the HTTP client (tests). Redirects stay off.
+func (d *Dispatcher) WithClient(c *http.Client) *Dispatcher {
+	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	d.client = c
+	return d
+}
+
+// WithClock replaces the clock (tests).
+func (d *Dispatcher) WithClock(now func() time.Time) *Dispatcher {
+	d.now = now
+	return d
+}
+
+// Emit enqueues ev for every subscribed, enabled webhook (only > 0: for that
+// one webhook) and wakes the worker.
+func (d *Dispatcher) Emit(ctx context.Context, ev Event, only int64) (int, error) {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return 0, err
+	}
+	n, err := d.store.EnqueueEvent(ctx, ev.ID, ev.Type, payload, only, d.now())
+	if err != nil {
+		return 0, fmt.Errorf("enqueue %s event: %w", ev.Type, err)
+	}
+	if n > 0 {
+		select {
+		case d.wake <- struct{}{}:
+		default:
+		}
+	}
+	return n, nil
+}
+
+// repoName names a repo for messages: its upstream URL without the scheme.
+func (d *Dispatcher) repoName(ctx context.Context, id int64, fallback string) string {
+	if r, ok, err := d.store.RepoByID(ctx, id); err == nil && ok && r.UpstreamURL != "" {
+		u := r.UpstreamURL
+		if _, rest, found := strings.Cut(u, "://"); found {
+			u = rest
+		}
+		return strings.TrimSuffix(u, ".git")
+	}
+	return fallback
+}
+
+// Deliver implements notify.Notifier: a quarantine notice becomes a
+// quarantine event, with the event ID the notifications row records.
+func (d *Dispatcher) Deliver(ctx context.Context, n notify.Notice) error {
+	rec := make([]Recipient, len(n.Recipients))
+	for i, r := range n.Recipients {
+		rec[i] = Recipient{UserID: r.UserID, Login: r.Login}
+	}
+	refs := n.Refs
+	if n.RepoWide {
+		refs = nil
+	}
+	ev := QuarantineEvent(n.EventID, QuarantineData{
+		RepoID: n.RepoID, Repo: d.repoName(ctx, n.RepoID, n.Repo), RepoWide: n.RepoWide,
+		Refs: refs, Reason: n.Reason, Recipients: rec,
+	}, d.webBase, d.now())
+	_, err := d.Emit(ctx, ev, 0)
+	return err
+}
+
+// TriageFindings emits triage.pending for a scan that added findings to the
+// review queue (scan.TriageNotifier).
+func (d *Dispatcher) TriageFindings(ctx context.Context, repoID int64, ref string, bySeverity map[string]int) error {
+	total := 0
+	for _, n := range bySeverity {
+		total += n
+	}
+	if total == 0 {
+		return nil
+	}
+	_, err := d.Emit(ctx, TriageEvent(TriageData{
+		Kind: TriageFindings, RepoID: repoID, Repo: d.repoName(ctx, repoID, "repo "+strconv.FormatInt(repoID, 10)),
+		Ref: ref, NewFindings: total, BySeverity: bySeverity,
+	}, d.webBase, d.now()), 0)
+	return err
+}
+
+// TriageHeld emits triage.pending for a moved tag tulli holds (§8.9;
+// mirror.HeldNotifier).
+func (d *Dispatcher) TriageHeld(ctx context.Context, u core.RefUpdate) error {
+	_, err := d.Emit(ctx, TriageEvent(TriageData{
+		Kind: TriageHeldRef, RepoID: u.RepoID, Repo: d.repoName(ctx, u.RepoID, "repo "+strconv.FormatInt(u.RepoID, 10)),
+		Ref: u.Ref, UpdateID: u.ID, OldSHA: u.OldSHA, NewSHA: u.NewSHA,
+	}, d.webBase, d.now()), 0)
+	return err
+}
+
+// SendTest enqueues a test event for one webhook, whether or not it is
+// enabled, and returns the event ID.
+func (d *Dispatcher) SendTest(ctx context.Context, h Webhook) (string, error) {
+	ev := TestEvent(h, d.webBase, d.now())
+	if _, err := d.Emit(ctx, ev, h.ID); err != nil {
+		return "", err
+	}
+	return ev.ID, nil
+}
+
+// Run sends due deliveries until ctx ends: on every Emit, and every few
+// seconds for retries and for rows another process wrote.
+func (d *Dispatcher) Run(ctx context.Context) {
+	t := time.NewTicker(pollEvery)
+	defer t.Stop()
+	lastPrune := time.Time{}
+	for {
+		if d.now().Sub(lastPrune) >= pruneEvery {
+			lastPrune = d.now()
+			if n, err := d.store.PruneDeliveries(ctx, lastPrune.Add(-Retention)); err != nil {
+				d.log.Error("webhook: prune failed", "err", err)
+			} else if n > 0 {
+				d.log.Info("webhook: pruned old deliveries", "count", n)
+			}
+		}
+		d.RunOnce(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-d.wake:
+		}
+	}
+}
+
+// RunOnce claims and sends every delivery due now, batch by batch.
+func (d *Dispatcher) RunOnce(ctx context.Context) {
+	for ctx.Err() == nil {
+		now := d.now()
+		batch, err := d.store.ClaimDueDeliveries(ctx, now, now.Add(claimLease), claimBatch)
+		if err != nil {
+			d.log.Error("webhook: claim failed", "err", err)
+			return
+		}
+		for _, dl := range batch {
+			d.attempt(ctx, dl)
+		}
+		if len(batch) < claimBatch {
+			return
+		}
+	}
+}
+
+// attempt sends one delivery and records the outcome.
+func (d *Dispatcher) attempt(ctx context.Context, dl Delivery) {
+	res := d.send(ctx, dl)
+	res.At = d.now()
+	if res.State == StatePending {
+		next := res.NextAttemptAt
+		if next.IsZero() {
+			next = res.At.Add(Backoff(dl.Attempts + 1))
+		}
+		if next.Sub(dl.CreatedAt) > RetryWindow {
+			res.State, next = StateFailed, time.Time{}
+			res.Error = "gave up after " + RetryWindow.String() + ": " + res.Error
+		}
+		res.NextAttemptAt = next
+	}
+	if err := d.store.FinishAttempt(ctx, dl.ID, res); err != nil {
+		d.log.Error("webhook: recording attempt failed", "delivery_id", dl.ID, "err", err)
+		return
+	}
+	switch res.State {
+	case StateDelivered:
+		d.log.Debug("webhook: delivered", "webhook_id", dl.WebhookID, "event_id", dl.EventID, "event_type", dl.EventType)
+	case StateFailed:
+		d.log.Warn("webhook: delivery failed", "webhook_id", dl.WebhookID, "event_id", dl.EventID,
+			"event_type", dl.EventType, "http_status", res.Status, "err", res.Error)
+	default:
+		d.log.Info("webhook: delivery will be retried", "webhook_id", dl.WebhookID, "event_id", dl.EventID,
+			"http_status", res.Status, "err", res.Error, "next_attempt", res.NextAttemptAt)
+	}
+}
+
+// send performs the HTTP request and classifies the outcome (§5.2): 2xx is
+// delivered; network errors, 5xx, 408 and 429 are retried; anything else
+// fails at once, since a bad token or a missing room won't fix itself.
+func (d *Dispatcher) send(ctx context.Context, dl Delivery) Result {
+	h, ok, err := d.store.WebhookByID(ctx, dl.WebhookID)
+	if err != nil {
+		return Result{State: StatePending, Error: "load webhook: " + err.Error()}
+	}
+	if !ok {
+		return Result{State: StateCancelled, Error: "the webhook was deleted"}
+	}
+	if !h.Enabled && dl.EventType != TypeTest {
+		return Result{State: StateCancelled, Error: "the webhook is disabled"}
+	}
+	var ev Event
+	if err := json.Unmarshal(dl.Payload, &ev); err != nil {
+		return Result{State: StateFailed, Error: "stored payload unreadable: " + err.Error()}
+	}
+	// A missing secret may be mounted later (a file) or set on restart (env),
+	// so it is retried like a network error.
+	secret, err := d.secrets.Resolve(h.SecretRef)
+	if err != nil {
+		return Result{State: StatePending, Error: err.Error()}
+	}
+	rctx, cancel := context.WithTimeout(ctx, requestTimeout)
+	defer cancel()
+	req, err := BuildRequest(rctx, h, ev, secret, d.now())
+	if err != nil {
+		return Result{State: StateFailed, Error: "build request: " + err.Error()}
+	}
+	resp, err := d.client.Do(req)
+	if err != nil {
+		return Result{State: StatePending, Error: scrub(err.Error(), secret)}
+	}
+	defer resp.Body.Close()
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponse))
+
+	code := resp.StatusCode
+	switch {
+	case code >= 200 && code < 300:
+		return Result{State: StateDelivered, Status: code}
+	case code == http.StatusRequestTimeout || code == http.StatusTooManyRequests || code >= 500:
+		r := Result{State: StatePending, Status: code, Error: describe(resp, snippet, secret)}
+		if wait, ok := retryAfter(resp.Header.Get("Retry-After"), d.now()); ok {
+			r.NextAttemptAt = d.now().Add(wait)
+		}
+		return r
+	default:
+		return Result{State: StateFailed, Status: code, Error: describe(resp, snippet, secret)}
+	}
+}
+
+// Backoff is the wait before attempt n+1 after n failed ones: 30 s doubling
+// to at most 6 h. Within the 24 h retry window that is about a dozen tries.
+func Backoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	d := 30 * time.Second
+	for i := 1; i < n && d < maxBackoff; i++ {
+		d *= 2
+	}
+	return min(d, maxBackoff)
+}
+
+// retryAfter parses a Retry-After header (seconds or an HTTP date), bounded
+// to [1 s, 6 h].
+func retryAfter(v string, now time.Time) (time.Duration, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0, false
+	}
+	var d time.Duration
+	if secs, err := strconv.Atoi(v); err == nil {
+		d = time.Duration(secs) * time.Second
+	} else if t, err := http.ParseTime(v); err == nil {
+		d = t.Sub(now)
+	} else {
+		return 0, false
+	}
+	return min(max(d, time.Second), maxBackoff), true
+}
+
+// describe summarises a failed response for last_error: the status and the
+// start of the body (Matrix and ntfy explain errors there).
+func describe(resp *http.Response, body []byte, secret []byte) string {
+	s := resp.Status
+	if loc := resp.Header.Get("Location"); loc != "" && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		s += " (redirect to " + loc + " not followed)"
+	}
+	if b := strings.TrimSpace(oneLine(string(body))); b != "" {
+		if len(b) > 300 {
+			b = b[:300] + "…"
+		}
+		s += ": " + b
+	}
+	return scrub(s, secret)
+}
+
+// scrub removes the secret from a message, in case a receiver echoes it.
+func scrub(s string, secret []byte) string {
+	if len(secret) < 4 {
+		return s
+	}
+	return strings.ReplaceAll(s, string(secret), "[secret]")
+}

@@ -8,6 +8,8 @@ package notify
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
 	"strings"
 
@@ -25,6 +27,10 @@ type Notice struct {
 	Refs       []string
 	Reason     string
 	Recipients []core.Recipient
+	// EventID identifies the notice everywhere it goes: the notifications row
+	// records it (PayloadDescriptor) and webhooks send it as the event ID, so
+	// a receiver can match the two (spec §5.2). "" = none assigned.
+	EventID string
 }
 
 // Notifier delivers a Notice. Implementations must be safe for concurrent use.
@@ -58,11 +64,26 @@ func (n *LogNotifier) Deliver(_ context.Context, notice Notice) error {
 	return nil
 }
 
-// PayloadDescriptor is a short, stable descriptor stored in notifications.
-// payload_path — a real payload file/URL is a later refinement.
+// PayloadDescriptor is what the notifications row stores in payload_path:
+// "event:<uuid>", the ID webhooks deliver the notice under (spec §5.2). A
+// notice without an event ID falls back to the old log descriptor.
 func PayloadDescriptor(n Notice) string {
+	if n.EventID != "" {
+		return "event:" + n.EventID
+	}
 	if n.RepoWide {
 		return "log:quarantine/" + n.Repo + "/(repo-wide)"
 	}
 	return "log:quarantine/" + n.Repo + "/" + strings.Join(n.Refs, ",")
+}
+
+// NewEventID returns a random (version 4) UUID for Notice.EventID and other
+// events.
+func NewEventID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:]) // never fails (crypto/rand panics instead)
+	b[6] = b[6]&0x0f | 0x40
+	b[8] = b[8]&0x3f | 0x80
+	h := hex.EncodeToString(b[:])
+	return h[0:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:32]
 }

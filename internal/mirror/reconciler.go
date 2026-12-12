@@ -109,7 +109,7 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 	deliver := func(ref string, repoWide bool, refs []string, reason string) {
 		notice := notify.Notice{
 			RepoID: repoID, Repo: repoPath, RepoWide: repoWide, Refs: refs,
-			Reason: reason, Recipients: recipients,
+			Reason: reason, Recipients: recipients, EventID: notify.NewEventID(),
 		}
 		inserted, err := r.store.RecordNotificationForLatestVerdict(ctx, repoID, ref, ids, notify.PayloadDescriptor(notice))
 		if err != nil {

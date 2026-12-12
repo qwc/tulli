@@ -326,10 +326,13 @@ func (s *Store) UpsertVulnMatch(ctx context.Context, componentID, vulnID, scanID
 	})
 }
 
-func (s *Store) OpenTriage(ctx context.Context, repoID int64, ref string, matchID int64) error {
-	return s.q.OpenTriageIfAbsent(ctx, sqlc.OpenTriageIfAbsentParams{
+// OpenTriage opens a PENDING triage item for a match unless it has one, and
+// reports whether it opened one.
+func (s *Store) OpenTriage(ctx context.Context, repoID int64, ref string, matchID int64) (bool, error) {
+	n, err := s.q.OpenTriageIfAbsent(ctx, sqlc.OpenTriageIfAbsentParams{
 		RepoID: repoID, Ref: ptr(ref), MatchID: &matchID,
 	})
+	return n > 0, err
 }
 
 func (s *Store) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]core.VulnMatch, error) {
