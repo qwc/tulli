@@ -719,6 +719,18 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
     triage is web-only any more (#50).
   - Later: path/ref categories (Stage 1 facets) and bulk decisions on a
     filtered view, each decision still recorded one by one.
+- **Waivers are addressable objects (#50, decided 2026-12-12).** An override
+  is identified by repo, scope (`ref`, empty = repo-wide) and key (`leak:<id>`
+  or a fingerprint): one row per triple (migration 00015 merges existing
+  duplicates, keeping the newest reason). `POST /api/repos/{id}/overrides`
+  creates it or, for an existing triple, updates its reason in place (same
+  ID) and returns the override; `GET /api/repos/{id}/overrides` lists them,
+  `GET …/overrides/{overrideID}` reads one, `DELETE …/overrides/{overrideID}`
+  removes it (404 once gone). Removing a waiver is a security-relevant undo:
+  the finding blocks again at the next reconcile sweep (like creating one,
+  ≤ `TULLI_RECONCILE_INTERVAL`), audited `finding-waive-undo`. The repo page
+  lists the waivers with a remove button; tullictl gets `overrides` and
+  `override-rm`.
 - **Full rescan (#59, decided 2026-12-12).** A reviewer can rescan a repo's
   whole history; the result atomically replaces that scanner's findings of
   the repo (waivers stay, being keyed by fingerprint or leak). A finding the
