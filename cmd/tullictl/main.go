@@ -23,6 +23,8 @@
 //	tullictl triage-decide <triageID> <accept|dismiss|quarantine> [note...]   (reviewer; a CVE match)
 //	tullictl confirm  <repoID> <leak_id|fingerprint> <reason...>   (reviewer; a real secret, stays blocked)
 //	tullictl confirm-undo <repoID> <ackID>            (reviewer)
+//	tullictl overrides <repoID>                       (viewer; the repo's waivers)
+//	tullictl override-rm <repoID> <overrideID>        (reviewer; the findings block again)
 //	tullictl update-approve     <repoID> <updateID> <reason...>   (reviewer; release a held tag move)
 //	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
 //	tullictl update-promote-now <repoID> <updateID> <reason...>   (admin; skip the cooldown)
@@ -119,6 +121,10 @@ func main() {
 		})
 	case "confirm-undo":
 		err = needN(args, 2, "confirm-undo <repoID> <ackID>", func() error { return c.del("/api/repos/" + args[0] + "/acks/" + args[1]) })
+	case "overrides":
+		err = needN(args, 1, "overrides <repoID>", func() error { return c.get("/api/repos/" + args[0] + "/overrides") })
+	case "override-rm":
+		err = needN(args, 2, "override-rm <repoID> <overrideID>", func() error { return c.del("/api/repos/" + args[0] + "/overrides/" + args[1]) })
 	case "rescan":
 		err = needN(args, 1, "rescan <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/rescan", nil) })
 	case "update-approve", "update-reject", "update-promote-now":
@@ -272,6 +278,8 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   triage-decide <triageID> <accept|dismiss|quarantine> [note...]
   confirm       <repoID> <leak_id|fingerprint> <reason...>   (a real secret: stays blocked, leaves the queue)
   confirm-undo  <repoID> <ackID>
+  overrides     <repoID>                         (list the repo's waivers)
+  override-rm   <repoID> <overrideID>            (remove a waiver: the findings block again)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>
   update-promote-now <repoID> <updateID> <reason...>   (admin; skips the cooldown, not the scan)

@@ -245,11 +245,22 @@ SELECT fingerprint FROM overrides WHERE repo_id = $1 AND (ref IS NULL OR ref = $
 -- name: OverridesForRepo :many
 -- Every recorded waiver for a repo (all refs), with reason + actor, so the UI
 -- can annotate findings as waived (#21).
-SELECT ref, fingerprint, reason, actor FROM overrides WHERE repo_id = $1;
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 ORDER BY id;
 
--- name: InsertOverride :exec
+-- name: UpsertOverride :one
+-- One waiver per repo, scope and key (migration 00015): posting again updates
+-- the reason in place and keeps the ID.
 INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor)
-VALUES ($1, sqlc.narg('ref'), $2, $3, $4);
+VALUES ($1, sqlc.narg('ref'), $2, $3, $4)
+ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint)
+DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at;
+
+-- name: OverrideByID :one
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 AND id = $2;
+
+-- name: DeleteOverride :execrows
+DELETE FROM overrides WHERE repo_id = $1 AND id = $2;
 
 -- name: InsertManualBlock :exec
 INSERT INTO manual_blocks (repo_id, ref, active, reason, actor)

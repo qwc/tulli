@@ -59,7 +59,9 @@ type Store interface {
 	AckByID(ctx context.Context, repoID, id int64) (core.Ack, bool, error)
 	DeleteAck(ctx context.Context, repoID, id int64) (bool, error)
 	InsertManualBlock(ctx context.Context, repoID int64, ref string, active bool, reason, actor string) error
-	InsertOverride(ctx context.Context, repoID int64, ref, fingerprint, reason, actor string) error
+	PutOverride(ctx context.Context, repoID int64, ref, fingerprint, reason, actor string) (core.Override, error)
+	OverrideByID(ctx context.Context, repoID, id int64) (core.Override, bool, error)
+	DeleteOverride(ctx context.Context, repoID, id int64) (bool, error)
 	// MarkRepoDeleted records removal intent (#24); the reconciler prunes.
 	MarkRepoDeleted(ctx context.Context, repoID int64) error
 	InsertUser(ctx context.Context, name string, role auth.Role, kind auth.Kind) (int64, error)
@@ -154,6 +156,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/repos/{id}/block", s.guard(auth.RoleReviewer, s.blockRef))
 	mux.HandleFunc("POST /api/repos/{id}/unblock", s.guard(auth.RoleReviewer, s.unblockRef))
 	mux.HandleFunc("POST /api/repos/{id}/overrides", s.guard(auth.RoleReviewer, s.addOverride))
+	mux.HandleFunc("GET /api/repos/{id}/overrides", s.guard(auth.RoleViewer, s.apiListOverrides))
+	mux.HandleFunc("GET /api/repos/{id}/overrides/{override}", s.guard(auth.RoleViewer, s.apiGetOverride))
+	mux.HandleFunc("DELETE /api/repos/{id}/overrides/{override}", s.guard(auth.RoleReviewer, s.apiDeleteOverride))
 	mux.HandleFunc("DELETE /api/repos/{id}", s.guard(auth.RoleAdmin, s.deleteRepo))
 	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guard(auth.RoleReviewer, s.apiRefresh))
 	mux.HandleFunc("POST /api/repos/{id}/rescan", s.guard(auth.RoleReviewer, s.apiRescan))
@@ -194,6 +199,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/block", s.guardHTML(auth.RoleReviewer, s.htmlBlock))
 	mux.HandleFunc("POST /repos/{id}/unblock", s.guardHTML(auth.RoleReviewer, s.htmlUnblock))
 	mux.HandleFunc("POST /repos/{id}/overrides", s.guardHTML(auth.RoleReviewer, s.htmlOverride))
+	mux.HandleFunc("POST /repos/{id}/overrides/{override}/delete", s.guardHTML(auth.RoleReviewer, s.htmlDeleteOverride))
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
 	mux.HandleFunc("POST /repos/{id}/rescan", s.guardHTML(auth.RoleReviewer, s.htmlRescan))
@@ -442,6 +448,8 @@ type repoDetail struct {
 	Refresh refreshView `json:"refresh"`
 	// RescanPending: a full rescan (#59) is queued or running.
 	RescanPending bool `json:"rescan_pending"`
+	// Overrides: every waiver of the repo (also at GET /api/repos/{id}/overrides).
+	Overrides []overrideJSON `json:"overrides"`
 }
 
 func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -527,6 +535,14 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		return repoDetail{}, err
 	}
 	vulns := toVulnViews(vms)
+	ovs, err := s.store.OverridesForRepo(ctx, id)
+	if err != nil {
+		return repoDetail{}, err
+	}
+	overrides := make([]overrideJSON, 0, len(ovs))
+	for _, o := range ovs {
+		overrides = append(overrides, toOverrideJSON(o))
+	}
 	refresh, err := s.buildRefreshView(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
@@ -536,6 +552,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
 		Findings:      findings,
 		FindingGroups: groups,
+		Overrides:     overrides,
 		Vulns:         vulns,
 		VulnPackages:  pkgs,
 		VulnSummary:   summary,
@@ -593,11 +610,13 @@ func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Ide
 	if !decode(w, r, &req) {
 		return
 	}
-	if ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.LeakID, req.Reason, id.Login); ie != nil {
+	o, ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.LeakID, req.Reason, id.Login)
+	if ie != nil {
 		writeErr(w, ie.code, ie.msg)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"applied": "pending reconcile"})
+	// 202: the verdict follows at the next reconcile sweep.
+	writeJSON(w, http.StatusAccepted, toOverrideJSON(o))
 }
 
 func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -637,26 +656,34 @@ func (s *Server) applyBlock(ctx context.Context, repoID int64, ref string, activ
 }
 
 // applyOverride validates and records a finding override (VEX waiver).
-func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerprint, leakID, reason, actor string) *intentError {
+// One waiver per repo, scope and key: posting again updates its reason (same ID).
+func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerprint, leakID, reason, actor string) (core.Override, *intentError) {
+	ref, fingerprint, leakID, reason = strings.TrimSpace(ref), strings.TrimSpace(fingerprint), strings.TrimSpace(leakID), strings.TrimSpace(reason)
 	if (fingerprint == "") == (leakID == "") || reason == "" {
-		return &intentError{http.StatusBadRequest, "an override requires a reason and either a fingerprint or a leak_id"}
+		return core.Override{}, &intentError{http.StatusBadRequest, "an override requires a reason and either a fingerprint or a leak_id"}
 	}
 	key, attr, val := fingerprint, "tulli.finding.fingerprint", fingerprint
 	if leakID != "" {
 		if !validLeakID(leakID) {
-			return &intentError{http.StatusBadRequest, "leak_id must be 32 lowercase hex characters"}
+			return core.Override{}, &intentError{http.StatusBadRequest, "leak_id must be 32 lowercase hex characters"}
 		}
 		key, attr, val = verdict.LeakOverrideKey(leakID), "tulli.leak.id", leakID
 	} else if strings.HasPrefix(fingerprint, verdict.LeakOverridePrefix) {
 		// Leak waivers go through leak_id only, so they are validated and audited as such.
-		return &intentError{http.StatusBadRequest, "use leak_id to waive a leak"}
+		return core.Override{}, &intentError{http.StatusBadRequest, "use leak_id to waive a leak"}
 	}
-	if err := s.store.InsertOverride(ctx, repoID, ref, key, reason, actor); err != nil {
-		return &intentError{http.StatusInternalServerError, "write override failed"}
+	if _, found, err := s.store.RepoByID(ctx, repoID); err != nil {
+		return core.Override{}, &intentError{http.StatusInternalServerError, "repo lookup failed"}
+	} else if !found {
+		return core.Override{}, &intentError{http.StatusNotFound, "no such repo"}
+	}
+	o, err := s.store.PutOverride(ctx, repoID, ref, key, reason, actor)
+	if err != nil {
+		return core.Override{}, &intentError{http.StatusInternalServerError, "write override failed"}
 	}
 	logging.Audit(ctx, s.log, "finding-waive", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.ref", ref,
-		attr, val, "event.reason", reason)
-	return nil
+		"tulli.override.id", o.ID, attr, val, "event.reason", reason)
+	return o, nil
 }
 
 func validLeakID(s string) bool {

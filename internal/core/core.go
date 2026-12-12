@@ -73,10 +73,13 @@ type VulnMatch struct {
 // fingerprint that has been overridden repo-wide (Ref == "") or for a specific
 // ref, with the human reason and actor. Used to annotate findings as waived.
 type Override struct {
+	ID          int64
+	RepoID      int64
 	Ref         string // "" = repo-wide
 	Fingerprint string
 	Reason      string
 	Actor       string
+	CreatedAt   time.Time
 }
 
 // Ack is a reviewer's confirmation that a secret finding is real (spec §6.6,

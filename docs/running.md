@@ -376,6 +376,7 @@ search box filters the visible rows right away.
 | Secret is a false positive | waiver: the ref serves again (all refs, or one) | *False positive: waive* | `tullictl override <repo> <ref\|-> <leak_id> <reason>` |
 | Secret is real | stays blocked, leaves the queue; the reason shows on the repo page | *Confirmed: keep blocked* | `tullictl confirm <repo> <leak_id> <reason>` |
 | Undo a confirmation | back into the queue | *Undo confirmation* (repo page) | `tullictl confirm-undo <repo> <ackID>` |
+| Remove a waiver | the findings block again at the next sweep (≤ `TULLI_RECONCILE_INTERVAL`) and return to the queue | *Remove waiver* (repo page, Waivers) | `tullictl overrides <repo>`, then `tullictl override-rm <repo> <overrideID>` |
 | CVE match | accept / dismiss record it; quarantine also blocks the ref | buttons per ref | `tullictl triage-decide <id> <decision> [note]` |
 
 `tullictl triage 'kind=secret&q=docs'` prints the queue as JSON

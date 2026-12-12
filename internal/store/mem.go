@@ -29,7 +29,7 @@ type Mem struct {
 	events    []core.Access
 	verdicts  map[int64][]memVerdict     // repo_id -> verdicts, newest last
 	findings  map[int64][]memFinding     // repo_id -> findings
-	overrides map[int64][]memOverride    // repo_id -> overrides
+	overrides map[int64][]core.Override  // repo_id -> overrides (one per ref+key)
 	blocks    map[int64][]memManualBlock // repo_id -> manual blocks, newest last
 
 	users    map[int64]auth.Account // user_id -> account (identity, email, password)
@@ -65,6 +65,7 @@ type Mem struct {
 	webhooks *memWebhooks
 	acks     []core.Ack // secret acknowledgements (triage)
 	nextAck  int64
+	nextOvr  int64
 }
 
 // memScan is a completed scan: a RANGE scan has expr (empty = whole history),
@@ -106,13 +107,6 @@ type memFinding struct {
 	f   verdict.Finding
 }
 
-type memOverride struct {
-	ref         string // "" = repo-wide
-	fingerprint string
-	reason      string
-	actor       string
-}
-
 // memManualBlock mirrors a manual_blocks row (verdict-provenance Option B). ref
 // "" is a repo-wide block; newest row per ref is the current state.
 type memManualBlock struct {
@@ -128,7 +122,7 @@ func NewMem() *Mem {
 		deleted:       make(map[int64]bool),
 		verdicts:      make(map[int64][]memVerdict),
 		findings:      make(map[int64][]memFinding),
-		overrides:     make(map[int64][]memOverride),
+		overrides:     make(map[int64][]core.Override),
 		blocks:        make(map[int64][]memManualBlock),
 		users:         make(map[int64]auth.Account),
 		links:         make(map[string]memLink),
@@ -405,28 +399,9 @@ func (m *Mem) OverriddenFingerprints(_ context.Context, repoID int64, ref string
 	defer m.mu.Unlock()
 	var out []string
 	for _, o := range m.overrides[repoID] {
-		if o.ref == "" || o.ref == ref { // repo-wide or ref-scoped (spec §6.7)
-			out = append(out, o.fingerprint)
+		if o.Ref == "" || o.Ref == ref { // repo-wide or ref-scoped (spec §6.7)
+			out = append(out, o.Fingerprint)
 		}
-	}
-	return out, nil
-}
-
-func (m *Mem) InsertOverride(_ context.Context, repoID int64, ref, fingerprint, reason, actor string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.overrides[repoID] = append(m.overrides[repoID], memOverride{ref: ref, fingerprint: fingerprint, reason: reason, actor: actor})
-	return nil
-}
-
-// OverridesForRepo returns every recorded waiver for a repo (all refs), with the
-// human reason and actor, so the UI can annotate findings as waived (#21).
-func (m *Mem) OverridesForRepo(_ context.Context, repoID int64) ([]core.Override, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make([]core.Override, 0, len(m.overrides[repoID]))
-	for _, o := range m.overrides[repoID] {
-		out = append(out, core.Override{Ref: o.ref, Fingerprint: o.fingerprint, Reason: o.reason, Actor: o.actor})
 	}
 	return out, nil
 }

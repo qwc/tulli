@@ -33,4 +33,5 @@ func TestMem_ReplaceFindingsContract(t *testing.T) { storetest.ReplaceFindings(t
 
 var _ storetest.AckStore = (*Mem)(nil)
 
-func TestMem_AcksContract(t *testing.T) { storetest.Acks(t, NewMem()) }
+func TestMem_AcksContract(t *testing.T)      { storetest.Acks(t, NewMem()) }
+func TestMem_OverridesContract(t *testing.T) { storetest.Overrides(t, NewMem()) }

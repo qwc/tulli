@@ -330,6 +330,16 @@ auto-block** (§6.6) — they go to triage, never the gate.
   filtered queue (`safeReturn`). Tests: store contract (Mem + PG), filters,
   CRUD and validation, an ack keeps the ref hidden, the decision API, the
   page; mutation-checked (`Open` ignoring acks).
+- **Waivers as objects (#50).** Migration 00015 merges duplicate overrides
+  and adds a unique index on (repo, `COALESCE(ref,'')`, key); `PutOverride`
+  upserts (same ID, new reason), `OverrideByID`, `DeleteOverride`
+  (`InsertOverride` wraps `PutOverride`); contract `storetest.Overrides` on
+  Mem + PG, plus a migration test with duplicates. `internal/web/overrides.go`:
+  `GET /api/repos/{id}/overrides[/{overrideID}]`, `DELETE …/{overrideID}`
+  (audited `finding-waive-undo`); `POST` now returns the override (still 202:
+  the verdict follows at the sweep) and 404s for an unknown repo. Repo page:
+  a Waivers table with *Remove waiver*. Tests: the ref blocks again after
+  removal; mutation-checked (delete not deleting).
 - **Rescan (#59).** `core.ScanRequest.Rescan`: `Worker.Rescan` queues one per
   repo (`rescans` map, also marks `full`; `RescanPending` for the page and
   `rescan_pending` in the repo API). `process` collects all attributed

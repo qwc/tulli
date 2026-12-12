@@ -286,6 +286,7 @@ type repoPageView struct {
 	HiddenRefs  []string
 	Findings    []findingView
 	Groups      []findingGroup
+	Overrides   []overrideJSON
 	ByPath      []pathGroup // set when the page groups by path (?group=path)
 	Hidden      []hiddenRef
 	Vulns       []vulnView
@@ -330,6 +331,7 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		HiddenRefs:    detail.HiddenRefs,
 		Findings:      detail.Findings,
 		Groups:        detail.FindingGroups,
+		Overrides:     detail.Overrides,
 		ByPath:        byPath,
 		Hidden:        hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
 		Vulns:         detail.Vulns,
@@ -375,7 +377,7 @@ func (s *Server) htmlOverride(w http.ResponseWriter, r *http.Request, me auth.Id
 	fingerprint := strings.TrimSpace(r.FormValue("fingerprint"))
 	leakID := strings.TrimSpace(r.FormValue("leak_id"))
 	reason := strings.TrimSpace(r.FormValue("reason"))
-	if ie := s.applyOverride(r.Context(), id, ref, fingerprint, leakID, reason, me.Login); ie != nil {
+	if _, ie := s.applyOverride(r.Context(), id, ref, fingerprint, leakID, reason, me.Login); ie != nil {
 		s.renderRepo(w, r, me, id, ie.msg, ie.code)
 		return
 	}

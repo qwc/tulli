@@ -407,6 +407,23 @@ func (q *Queries) DeleteAck(ctx context.Context, arg DeleteAckParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
+const deleteOverride = `-- name: DeleteOverride :execrows
+DELETE FROM overrides WHERE repo_id = $1 AND id = $2
+`
+
+type DeleteOverrideParams struct {
+	RepoID int64
+	ID     int64
+}
+
+func (q *Queries) DeleteOverride(ctx context.Context, arg DeleteOverrideParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteOverride, arg.RepoID, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteRepo = `-- name: DeleteRepo :exec
 DELETE FROM repos WHERE id = $1
 `
@@ -760,30 +777,6 @@ func (q *Queries) InsertManualBlock(ctx context.Context, arg InsertManualBlockPa
 	_, err := q.db.Exec(ctx, insertManualBlock,
 		arg.RepoID,
 		arg.Active,
-		arg.Reason,
-		arg.Actor,
-		arg.Ref,
-	)
-	return err
-}
-
-const insertOverride = `-- name: InsertOverride :exec
-INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor)
-VALUES ($1, $5, $2, $3, $4)
-`
-
-type InsertOverrideParams struct {
-	RepoID      int64
-	Fingerprint string
-	Reason      string
-	Actor       string
-	Ref         *string
-}
-
-func (q *Queries) InsertOverride(ctx context.Context, arg InsertOverrideParams) error {
-	_, err := q.db.Exec(ctx, insertOverride,
-		arg.RepoID,
-		arg.Fingerprint,
 		arg.Reason,
 		arg.Actor,
 		arg.Ref,
@@ -1647,15 +1640,52 @@ func (q *Queries) OverriddenFingerprints(ctx context.Context, arg OverriddenFing
 	return items, nil
 }
 
-const overridesForRepo = `-- name: OverridesForRepo :many
-SELECT ref, fingerprint, reason, actor FROM overrides WHERE repo_id = $1
+const overrideByID = `-- name: OverrideByID :one
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 AND id = $2
 `
 
-type OverridesForRepoRow struct {
+type OverrideByIDParams struct {
+	RepoID int64
+	ID     int64
+}
+
+type OverrideByIDRow struct {
+	ID          int64
+	RepoID      int64
 	Ref         *string
 	Fingerprint string
 	Reason      string
 	Actor       string
+	CreatedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) OverrideByID(ctx context.Context, arg OverrideByIDParams) (OverrideByIDRow, error) {
+	row := q.db.QueryRow(ctx, overrideByID, arg.RepoID, arg.ID)
+	var i OverrideByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.Fingerprint,
+		&i.Reason,
+		&i.Actor,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const overridesForRepo = `-- name: OverridesForRepo :many
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 ORDER BY id
+`
+
+type OverridesForRepoRow struct {
+	ID          int64
+	RepoID      int64
+	Ref         *string
+	Fingerprint string
+	Reason      string
+	Actor       string
+	CreatedAt   pgtype.Timestamptz
 }
 
 // Every recorded waiver for a repo (all refs), with reason + actor, so the UI
@@ -1670,10 +1700,13 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 	for rows.Next() {
 		var i OverridesForRepoRow
 		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
 			&i.Ref,
 			&i.Fingerprint,
 			&i.Reason,
 			&i.Actor,
+			&i.CreatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2295,6 +2328,55 @@ func (q *Queries) UpsertComponent(ctx context.Context, arg UpsertComponentParams
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const upsertOverride = `-- name: UpsertOverride :one
+INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor)
+VALUES ($1, $5, $2, $3, $4)
+ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint)
+DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at
+`
+
+type UpsertOverrideParams struct {
+	RepoID      int64
+	Fingerprint string
+	Reason      string
+	Actor       string
+	Ref         *string
+}
+
+type UpsertOverrideRow struct {
+	ID          int64
+	RepoID      int64
+	Ref         *string
+	Fingerprint string
+	Reason      string
+	Actor       string
+	CreatedAt   pgtype.Timestamptz
+}
+
+// One waiver per repo, scope and key (migration 00015): posting again updates
+// the reason in place and keeps the ID.
+func (q *Queries) UpsertOverride(ctx context.Context, arg UpsertOverrideParams) (UpsertOverrideRow, error) {
+	row := q.db.QueryRow(ctx, upsertOverride,
+		arg.RepoID,
+		arg.Fingerprint,
+		arg.Reason,
+		arg.Actor,
+		arg.Ref,
+	)
+	var i UpsertOverrideRow
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.Fingerprint,
+		&i.Reason,
+		&i.Actor,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const upsertRepo = `-- name: UpsertRepo :one

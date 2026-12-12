@@ -58,6 +58,27 @@
 <p class="muted">No findings recorded.</p>
 {{end}}
 
+{{if .Data.Overrides}}
+<h2>Waivers <span class="muted" style="font-weight:400">({{len .Data.Overrides}}: findings judged not to block)</span></h2>
+<table>
+  <thead><tr><th>Scope</th><th>Waives</th><th>Reason</th><th>By</th>{{if $edit}}<th></th>{{end}}</tr></thead>
+  <tbody>
+  {{range .Data.Overrides}}
+    <tr>
+      <td class="mono">{{if .Ref}}{{.Ref}}{{else}}all refs{{end}}</td>
+      <td class="mono">{{if .LeakID}}secret <span title="leak {{.LeakID}}">{{short .LeakID}}</span>{{else}}{{.Fingerprint}}{{end}}</td>
+      <td>{{.Reason}}</td>
+      <td class="muted">{{.Actor}}, {{when .CreatedAt}}</td>
+      {{if $edit}}<td>
+        <form method="post" action="/repos/{{$.Data.ID}}/overrides/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="danger" type="submit" title="the findings it covers block again at the next sweep">Remove waiver</button>
+        </form></td>{{end}}
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+
 <h2>Vulnerabilities <span class="muted" style="font-weight:400">(they do not block by themselves; decide in triage)</span></h2>
 {{if .Data.Packages}}
 <p class="summary">{{range .Data.Summary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}
