@@ -652,6 +652,42 @@ reviewer what they need to decide at a glance:
 Filters, the triage queue grouped by repo, path/ref categories and bulk
 decisions follow as separate steps.
 
+**Leaks, not fingerprints (decided 2026-12-12).** A gitleaks fingerprint is
+`commit:file:rule:line`, so one unchanged secret shows up as many findings: in
+every rebased or cherry-picked copy of its commit, after its line moves, or
+when it is added again. On a repo with history that floods the page, and every
+copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
+- **Leak ID.** At scan time, `leak_id = hex(HMAC-SHA256(key, secret))[:32]` is
+  stored with the finding (next to the masked snippet). The key, not a plain
+  hash, keeps a guessable secret from being confirmed by brute force against
+  the database. It is a server secret: `TULLI_LEAK_KEY_FILE`, default
+  `<TULLI_DATA>/leak.key`, generated (32 random bytes, mode 0600) on first
+  start when absent. Losing it changes future leak IDs: grouping splits until
+  a full rescan (#59), and leak waivers stop matching new copies (the
+  fingerprint verdicts they already cleared are not affected; see below).
+  The ID is global, so the same key in two repos has the same ID (useful for
+  triage across repos); waivers stay per repo.
+- **The repo page groups by leak**: one row per leak with its rule, masked
+  snippet and every occurrence (file:line, commit, refs) collapsed under it.
+  A switch groups by **path** instead (leaks under each file). Findings
+  without a leak ID (from before this change, or other scanners) group by
+  fingerprint as before.
+- **A waiver covers the secret.** Waiving a leak writes one override keyed by
+  the leak (`fingerprint = "leak:<id>"`; gitleaks fingerprints start with a
+  commit SHA, so the namespaces cannot collide), repo-wide or for one ref. The
+  resolver treats a finding as waived when its fingerprint *or* its leak is
+  overridden. So the same value, once judged, stays judged in new commits and
+  branches of this repo; a different secret on the same line is a new leak
+  and blocks. Audited as `finding-waive` with `tulli.leak.id`. The API takes
+  `leak_id` instead of `fingerprint` on `POST /api/repos/{id}/overrides`.
+- **Hidden refs** on the repo page become a count that expands to each hidden
+  ref with its reason (N open leaks, or a manual block).
+- **Next:** open leaks join `/triage` next to CVEs, grouped by repo, with the
+  decisions "false positive → waive" and "confirmed → stays blocked"
+  (acknowledged, e.g. rotated; a secret block lifts only by rewriting history,
+  §6.7). Then the full rescan (#59) gives old findings their leak ID and
+  snippet.
+
 ### 6.7 Lifting a block: what persists, what waives
 
 One principle: **a block persists until its specific cause is provably gone, or a
