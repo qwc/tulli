@@ -35,3 +35,7 @@ var _ storetest.AckStore = (*Mem)(nil)
 
 func TestMem_AcksContract(t *testing.T)      { storetest.Acks(t, NewMem()) }
 func TestMem_OverridesContract(t *testing.T) { storetest.Overrides(t, NewMem()) }
+
+var _ storetest.SettingStore = (*Mem)(nil)
+
+func TestMem_SettingsContract(t *testing.T) { storetest.Settings(t, NewMem()) }

@@ -1,0 +1,51 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Settings</h1>
+<p class="muted">Changes apply from the next fetch on, without a restart. A stored value wins over the
+   start value from the environment; <em>reset</em> goes back to the start value.
+   The same settings are under <code>/api/settings</code>.</p>
+
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{if .Error}}<div class="banner err"><code>{{.ErrKey}}</code>: {{.Error}}</div>{{end}}
+{{if not .Enabled}}<div class="banner err">Runtime settings are not enabled in this process.</div>{{end}}
+
+{{if .Confirm}}
+<div class="banner err">
+  {{if .ConfirmReset}}Resetting{{else}}Saving{{end}} <code>{{.ConfirmKey}}</code> stops serving
+  <strong>{{.ConfirmRepos}}</strong> mirrored repo{{if ne .ConfirmRepos 1}}s{{end}}: their host would no longer be allowed.
+  Fetches of them are refused until the host is allowed again.
+  <form method="post" action="/settings/{{.ConfirmKey}}{{if .ConfirmReset}}/reset{{end}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="value" value="{{.ConfirmText}}"><input type="hidden" name="confirm" value="yes">
+    <button class="primary" type="submit">{{if .ConfirmReset}}Reset anyway{{else}}Save anyway{{end}}</button>
+    <a href="/settings">Cancel</a>
+  </form>
+</div>
+{{end}}
+
+{{range .Rows}}
+<fieldset id="{{.Key}}">
+  <legend><code>{{.Key}}</code>
+    <span class="badge role">{{.Source}}</span>{{if .Invalid}} <span class="badge bad">invalid</span>{{end}}</legend>
+  <p class="muted">{{.Help}}</p>
+  {{if .Invalid}}<div class="banner err">The stored value no longer validates and is ignored: {{.Invalid}}</div>{{end}}
+  <form method="post" action="/settings/{{.Key}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{if .Multiline}}
+    <textarea name="value" rows="5" placeholder="github.com&#10;gitlab.com">{{.Text}}</textarea>
+    {{else}}
+    <input type="text" name="value" value="{{.Text}}">
+    {{end}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+  <p class="muted">
+    Start value (<code>{{.Env}}</code>): {{if .EnvValue}}<code>{{.EnvText}}</code>{{else}}not set{{end}}.
+    {{if .UpdatedBy}}Stored by {{.UpdatedBy}}, {{when .UpdatedAt}}.{{end}}
+  </p>
+  {{if eq .Source "stored"}}
+  <form class="inline" method="post" action="/settings/{{.Key}}/reset"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Reset to start value</button>
+  </form>
+  {{end}}
+</fieldset>
+{{end}}
+{{end}}
+{{end}}

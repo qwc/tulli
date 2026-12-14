@@ -520,3 +520,17 @@ SELECT id, repo_id, key, reason, actor, created_at FROM secret_acks WHERE repo_i
 
 -- name: DeleteAck :execrows
 DELETE FROM secret_acks WHERE repo_id = $1 AND id = $2;
+
+-- Runtime settings (spec §5.3).
+
+-- name: ListSettings :many
+SELECT key, value, updated_by, updated_at FROM settings ORDER BY key;
+
+-- name: PutSetting :one
+INSERT INTO settings (key, value, updated_by, updated_at)
+VALUES ($1, $2, $3, NOW())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+RETURNING key, value, updated_by, updated_at;
+
+-- name: DeleteSetting :execrows
+DELETE FROM settings WHERE key = $1;

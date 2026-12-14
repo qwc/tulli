@@ -44,8 +44,17 @@ each user: rewrite rules for every allowed host and every URL form (`https://`,
 straight upstream (tulli is read-only), optional bypass prefixes for the repos
 you develop yourself, and the `git credential approve` step for the token
 (with `http.proactiveAuth = basic`: tulli never answers 401, so git would
-otherwise never send it). Set `TULLI_PUBLIC_GIT_URL` / `TULLI_PUBLIC_SSH` so
-it shows the right address.
+otherwise never send it). Set `public_git_url` / `public_ssh_url` (on the
+**Settings** page, or `TULLI_PUBLIC_GIT_URL` / `TULLI_PUBLIC_SSH`) so it shows
+the right address.
+
+A saved config does not follow later changes. When an admin allows a new
+host, a stale copy has no rule for it, so git fetches that host straight
+upstream, unscanned. The config's first line names its revision, and `/setup`
+shows the current one plus a one-line refresh command. The command reads the
+token from git's credential helper (a `git`-scoped token may download the
+config) and replaces the file only after a complete download. It is safe to
+run from cron.
 
 For Yocto, use `PREMIRRORS` pointing at the same prefix. See
 [design spec §4](prototype-spec-v2.md).
@@ -53,6 +62,19 @@ For Yocto, use `PREMIRRORS` pointing at the same prefix. See
 ## Configuration
 
 Every setting is an environment variable; the main ones also exist as flags.
+
+**Runtime settings** (spec §5.3): the upstream host list, the public URLs and
+the default refresh cooldown can also be changed on a running instance, on
+the admin **Settings** page (`/settings`), through `GET/PUT/DELETE
+/api/settings/{key}`, or with `tullictl setting-set`. The env value is the
+start value; a stored value wins over it, and *reset* goes back to it. A
+change applies from the next fetch on, without a restart. The keys are
+`upstream_hosts`, `public_git_url`, `public_ssh_url`, `public_web_url` and
+`refresh_cooldown`, marked ⚙ below.
+
+Allow the host git talks to, which is not always the one in an import path:
+Go fetches `golang.org/x/...` (with `GOPROXY=direct`) from
+`go.googlesource.com`.
 
 | Env | Flag | Default | Meaning |
 |---|---|---|---|
@@ -62,13 +84,13 @@ Every setting is an environment variable; the main ones also exist as flags.
 | `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
 | `TULLI_LEAK_KEY_FILE` | | `<data>/leak.key` | key for leak IDs (one secret across commits and refs is one finding). Generated on first start (mode 0600); keep it with your backups. Losing it splits the grouping and stops leak waivers from matching new copies of a secret until a full rescan |
 | `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
-| `TULLI_UPSTREAM_HOSTS` | `-upstream-hosts` | *(any)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. Empty or `*` allows any host |
-| `TULLI_PUBLIC_GIT_URL` | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |
-| `TULLI_PUBLIC_SSH` | — | *(unset)* | the git-over-SSH address for `/setup` (`ssh://git@git.tulli.example:2222`) |
-| `TULLI_PUBLIC_WEB_URL` | — | *(request host)* | the web UI's public URL (`https://tulli.example`), used in set-password links |
+| `TULLI_UPSTREAM_HOSTS` ⚙ | `-upstream-hosts` | *(any; none in production)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. `*` allows any host. Unset allows any host, except in production mode, where it allows none |
+| `TULLI_PUBLIC_GIT_URL` ⚙ | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |
+| `TULLI_PUBLIC_SSH` ⚙ | — | *(unset)* | the git-over-SSH address for `/setup` (`ssh://git@git.tulli.example:2222`) |
+| `TULLI_PUBLIC_WEB_URL` ⚙ | — | *(request host)* | the web UI's public URL (`https://tulli.example`), used in set-password links, mails and webhook links |
 | `TULLI_RECONCILE_INTERVAL` | `-reconcile-interval` | `30s` | period of the reconcile safety sweep (DB verdicts → on-disk enforcement) |
 | `TULLI_REFRESH_INTERVAL` | `-refresh-interval` | `24h` | how often each mirror is fetched from upstream into hidden staging refs (plus up to 10% per-repo jitter); `0` disables refresh |
-| `TULLI_REFRESH_COOLDOWN` | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
+| `TULLI_REFRESH_COOLDOWN` ⚙ | `-refresh-cooldown` | `72h` | how long a staged upstream change waits, counted from when tulli first saw it, before it is served; `0` = as soon as it is scanned clean |
 | `TULLI_REFRESH_AGE_OUT` | `-refresh-age-out` | `2160h` (90 days) | mirrors nobody pulled for this long are not refreshed; the next pull re-activates them |
 | `TULLI_REFRESH_TICK` | `-refresh-tick` | `1m` | how often the refresher looks for due refreshes and promotable updates |
 | `TULLI_SCAN_BACKFILL` | `-scan-backfill` | `10m` | at start and then on this interval, enqueue the scans a restart dropped or that failed: repos without a finished first secret scan, and default-branch tips the deep lane hasn't scanned; `0` disables |
@@ -97,11 +119,15 @@ lists every problem at once, unless:
 - with the web UI on, `TULLI_SESSION_SECRET` has at least 32 bytes
   (`openssl rand -hex 32`) and `TULLI_WEB_SECURE_COOKIES=true`, with TLS
   terminating in front, e.g. at nginx;
-- `TULLI_UPSTREAM_HOSTS` is set. Without it, anyone who can reach tulli can
-  make it clone from any host, including services on your internal network.
-  `*` allows any host on purpose;
 - `TULLI_BOOTSTRAP_ADMIN_TOKEN`, if set, has at least 24 characters and is not
   `demo-admin`. Unset it once real admin users exist.
+
+The upstream host list is not required to start. Without one (neither
+`TULLI_UPSTREAM_HOSTS` nor a stored `upstream_hosts`), production mode fails
+closed: no host is mirrored, and admins see a banner until they set the list
+on the Settings page. A tulli that mirrors from any host lets anyone who can
+reach it make it clone from any host, including services on your internal
+network, so `*` must be set on purpose.
 
 ### Users and sign-in
 

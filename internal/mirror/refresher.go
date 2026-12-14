@@ -44,6 +44,10 @@ type RefreshConfig struct {
 	// saw it, before it may be promoted (default 72h; per-repo override in the
 	// store). §8.9 rule 1.
 	Cooldown time.Duration
+	// CooldownFunc, when set, is asked for the instance cooldown on every
+	// promotion pass instead of Cooldown, so an admin's change applies without
+	// a restart (spec §5.3).
+	CooldownFunc func() time.Duration
 	// AgeOut stops refreshing repos nobody pulled for this long (default 90
 	// days, §8.3). A new pull re-activates the repo.
 	AgeOut time.Duration
@@ -342,6 +346,9 @@ func (r *Refresher) PromoteRepo(ctx context.Context, c core.RefreshCandidate) er
 		return nil
 	}
 	cooldown := r.cfg.Cooldown
+	if r.cfg.CooldownFunc != nil {
+		cooldown = max(r.cfg.CooldownFunc(), 0)
+	}
 	if c.Cooldown != nil {
 		cooldown = *c.Cooldown
 	}

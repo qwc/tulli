@@ -68,6 +68,7 @@ services:
       # Real upstreams by default (…/repos/github.com/owner/repo). ./demo.sh
       # overrides this with file:///fixtures for the offline acceptance run.
       TULLI_UPSTREAM_BASE: "${TULLI_UPSTREAM_BASE:-https://}"
+      # Start values; admins can change these at runtime on the Settings page.
       # Upstream hosts to mirror from; empty = any host (fine for local testing).
       TULLI_UPSTREAM_HOSTS: "${TULLI_UPSTREAM_HOSTS:-}"
       # What the /setup page tells users to fetch from (as seen by the client).

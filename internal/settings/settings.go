@@ -1,20 +1,35 @@
 // Package settings holds operator settings that more than one component reads
-// (the gate, the web UI). Today they come from the environment; an admin page
-// will later be able to change them at runtime. Callers read through Provider,
-// so that swap does not touch them.
+// (the gate, the web UI, the refresher). Static holds fixed values; Layered
+// (layered.go) lets admins change them at runtime, with the stored value
+// winning over the env value (spec §5.3). Callers read through Provider.
 package settings
 
 import (
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 )
 
+// HostPolicy is which upstream hosts tulli mirrors from: any host, a list, or
+// none at all (production with nothing configured fails closed, §5.3).
+type HostPolicy struct {
+	Any   bool
+	Hosts []string // lowercase host or host:port; ignored when Any
+}
+
+// Allows reports whether host may be mirrored.
+func (h HostPolicy) Allows(host string) bool {
+	return h.Any || slices.Contains(h.Hosts, strings.ToLower(host))
+}
+
+// None reports whether no host at all is allowed.
+func (h HostPolicy) None() bool { return !h.Any && len(h.Hosts) == 0 }
+
 // Provider is the read side of the operator settings.
 type Provider interface {
-	// UpstreamHosts lists the upstream hosts tulli mirrors from (lowercase,
-	// host or host:port). Nil means any host.
-	UpstreamHosts() []string
+	// UpstreamHosts is which upstream hosts tulli mirrors from.
+	UpstreamHosts() HostPolicy
 	// PublicGitURL is the base URL clients use for git over HTTP(S), such as
 	// "https://git.tulli.example" (no trailing slash; repos live under
 	// /repos/). Empty means not configured.
@@ -29,7 +44,7 @@ type Provider interface {
 	PublicWebURL() string
 }
 
-// Static is a Provider with fixed values (from the environment).
+// Static is a Provider with fixed values. An empty Hosts means any host.
 type Static struct {
 	Hosts  []string
 	GitURL string
@@ -37,10 +52,12 @@ type Static struct {
 	WebURL string
 }
 
-func (s Static) UpstreamHosts() []string { return s.Hosts }
-func (s Static) PublicGitURL() string    { return s.GitURL }
-func (s Static) PublicSSH() string       { return s.SSHURL }
-func (s Static) PublicWebURL() string    { return s.WebURL }
+func (s Static) UpstreamHosts() HostPolicy {
+	return HostPolicy{Any: len(s.Hosts) == 0, Hosts: s.Hosts}
+}
+func (s Static) PublicGitURL() string { return s.GitURL }
+func (s Static) PublicSSH() string    { return s.SSHURL }
+func (s Static) PublicWebURL() string { return s.WebURL }
 
 // ParsePublicGitURL validates TULLI_PUBLIC_GIT_URL: an http(s) URL with a host
 // and nothing after an optional path prefix (a reverse proxy may mount tulli
@@ -77,23 +94,13 @@ func ParsePublicSSH(s string) (string, error) {
 	return strings.TrimRight(s, "/"), nil
 }
 
-// AllowsHost reports whether host may be mirrored under p. A nil provider or
-// an empty list allows any host.
+// AllowsHost reports whether host may be mirrored under p. A nil provider
+// allows any host.
 func AllowsHost(p Provider, host string) bool {
 	if p == nil {
 		return true
 	}
-	hosts := p.UpstreamHosts()
-	if len(hosts) == 0 {
-		return true
-	}
-	host = strings.ToLower(host)
-	for _, h := range hosts {
-		if h == host {
-			return true
-		}
-	}
-	return false
+	return p.UpstreamHosts().Allows(host)
 }
 
 // ParseHosts parses an upstream host list such as

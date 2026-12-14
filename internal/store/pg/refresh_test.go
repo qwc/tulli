@@ -16,6 +16,7 @@ var (
 	_ storetest.FindingStore      = (*Store)(nil)
 	_ storetest.AckStore          = (*Store)(nil)
 	_ storetest.OverrideStore     = (*Store)(nil)
+	_ storetest.SettingStore      = (*Store)(nil)
 )
 
 // The staged-refresh contract (spec §8.9) against a real Postgres: the same
@@ -36,4 +37,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("ReplaceFindings", func(t *testing.T) { storetest.ReplaceFindings(t, s) })
 	t.Run("Acks", func(t *testing.T) { storetest.Acks(t, s) })
 	t.Run("Overrides", func(t *testing.T) { storetest.Overrides(t, s) })
+	t.Run("Settings", func(t *testing.T) { storetest.Settings(t, s) })
 }

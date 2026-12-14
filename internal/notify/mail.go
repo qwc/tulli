@@ -14,15 +14,27 @@ import (
 // address, one message each (recipients don't see each other).
 type MailNotifier struct {
 	sender  mail.Sender
-	webBase string // public web UI URL for the repo link; "" = no link
+	webBase string        // public web UI URL for the repo link; "" = no link
+	baseFn  func() string // when set, read on every notice instead of webBase (§5.3)
 }
 
 func NewMailNotifier(s mail.Sender, webBase string) *MailNotifier {
 	return &MailNotifier{sender: s, webBase: strings.TrimRight(webBase, "/")}
 }
 
+// WithWebBase makes the notifier read the public web URL on every notice, so
+// a runtime change (spec §5.3) applies without a restart.
+func (n *MailNotifier) WithWebBase(fn func() string) *MailNotifier {
+	n.baseFn = fn
+	return n
+}
+
 func (n *MailNotifier) Deliver(ctx context.Context, notice Notice) error {
-	subject, body := renderNotice(notice, n.webBase)
+	base := n.webBase
+	if n.baseFn != nil {
+		base = strings.TrimRight(n.baseFn(), "/")
+	}
+	subject, body := renderNotice(notice, base)
 	var errs []error
 	for _, r := range notice.Recipients {
 		if r.Email == "" {

@@ -59,6 +59,7 @@ type backend interface {
 	web.Store
 	auth.ExternalIdentityStore
 	webhook.Store
+	settings.Store
 }
 
 func envOr(key, def string) string {
@@ -108,7 +109,7 @@ func main() {
 	upstreamBase := flag.String("upstream-base", envOr("TULLI_UPSTREAM_BASE", "https://"),
 		"upstream base: a bare scheme like https:// (default) or a URL prefix for file:// fixtures")
 	upstreamHosts := flag.String("upstream-hosts", envOr("TULLI_UPSTREAM_HOSTS", ""),
-		"upstream hosts tulli mirrors from, comma-separated (e.g. github.com,gitlab.com); empty or * allows any host")
+		"start value of upstream_hosts: hosts tulli mirrors from, comma-separated (e.g. github.com,gitlab.com); * allows any host; empty allows any host, or none in production (spec §5.3)")
 	reconcile := flag.Duration("reconcile-interval", envDuration("TULLI_RECONCILE_INTERVAL", 30*time.Second),
 		"how often the reconcile safety sweep runs (catches out-of-process verdict/override writes)")
 	refreshEvery := flag.Duration("refresh-interval", envDuration("TULLI_REFRESH_INTERVAL", 24*time.Hour),
@@ -137,8 +138,8 @@ func main() {
 	}
 	os.Exit(run(log, runConfig{
 		addr: *addr, sshAddr: *sshAddr, webAddr: *webAddr, data: *data, upstreamBase: *upstreamBase,
-		upstreamHosts: *upstreamHosts,
-		reconcile:     *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
+		upstreamHosts: *upstreamHosts, cooldownSet: flagOrEnvSet("refresh-cooldown", "TULLI_REFRESH_COOLDOWN"),
+		reconcile: *reconcile, refreshEvery: *refreshEvery, cooldown: *cooldown, ageOut: *ageOut,
 		refreshTick: *refreshTick, trivyDB: *trivyDB, shutdownGrace: *shutdownGrace,
 		backfill: *backfill,
 	}))
@@ -148,6 +149,18 @@ type runConfig struct {
 	addr, sshAddr, webAddr, data, upstreamBase, upstreamHosts string
 	reconcile, refreshEvery, cooldown, ageOut, refreshTick    time.Duration
 	trivyDB, shutdownGrace, backfill                          time.Duration
+	cooldownSet                                               bool // -refresh-cooldown or its env var was given
+}
+
+// flagOrEnvSet reports whether the flag was passed or its env variable set, so
+// a setting's start value is told apart from the built-in default (§5.3).
+func flagOrEnvSet(flagName, env string) bool {
+	if os.Getenv(env) != "" {
+		return true
+	}
+	set := false
+	flag.Visit(func(f *flag.Flag) { set = set || f.Name == flagName })
+	return set
 }
 
 // run starts tulli and blocks until SIGTERM/SIGINT or a fatal server error. It
@@ -173,32 +186,19 @@ func run(log *slog.Logger, cfg runConfig) int {
 
 	m := git.NewMirror(mirrorRoot, cfg.upstreamBase, log)
 
-	hosts, err := settings.ParseHosts(cfg.upstreamHosts)
-	if err != nil {
-		log.Error("bad TULLI_UPSTREAM_HOSTS", "err", err)
-		return 1
+	// Runtime settings (spec §5.3): env and flags give the start values; a
+	// value an admin stores through the API wins. Bad start values still stop
+	// tulli here, as before.
+	start := settings.Start{
+		settings.KeyUpstreamHosts: cfg.upstreamHosts,
+		settings.KeyPublicGitURL:  os.Getenv("TULLI_PUBLIC_GIT_URL"),
+		settings.KeyPublicSSH:     os.Getenv("TULLI_PUBLIC_SSH"),
+		settings.KeyPublicWebURL:  os.Getenv("TULLI_PUBLIC_WEB_URL"),
 	}
-	publicGit, err := settings.ParsePublicGitURL(os.Getenv("TULLI_PUBLIC_GIT_URL"))
-	if err != nil {
-		log.Error("bad TULLI_PUBLIC_GIT_URL", "err", err)
-		return 1
+	if cfg.cooldownSet {
+		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
 	}
-	publicSSH, err := settings.ParsePublicSSH(os.Getenv("TULLI_PUBLIC_SSH"))
-	if err != nil {
-		log.Error("bad TULLI_PUBLIC_SSH", "err", err)
-		return 1
-	}
-	publicWeb, err := settings.ParsePublicGitURL(os.Getenv("TULLI_PUBLIC_WEB_URL")) // same shape: http(s)://host[/prefix]
-	if err != nil {
-		log.Error("bad TULLI_PUBLIC_WEB_URL", "err", err)
-		return 1
-	}
-	opSettings := settings.Static{Hosts: hosts, GitURL: publicGit, SSHURL: publicSSH, WebURL: publicWeb}
-	if len(hosts) == 0 {
-		log.Warn("upstream hosts: ANY host is mirrored; set TULLI_UPSTREAM_HOSTS to restrict")
-	} else {
-		log.Info("upstream hosts", "allowed", strings.Join(hosts, ","))
-	}
+	production := strings.EqualFold(os.Getenv("TULLI_ENV"), "production")
 
 	// Store: Postgres when TULLI_DATABASE_URL is set, else in-memory
 	// (non-persistent). Both satisfy the full backend surface.
@@ -217,6 +217,24 @@ func run(log *slog.Logger, cfg runConfig) int {
 		st = store.NewMem()
 	}
 
+	opSettings, err := settings.NewLayered(st, start, production, log)
+	if err != nil {
+		log.Error("bad settings", "err", err)
+		return 1
+	}
+	if err := opSettings.Reload(context.Background()); err != nil {
+		log.Error("cannot read stored settings", "err", err)
+		return 1
+	}
+	switch hp := opSettings.UpstreamHosts(); {
+	case hp.Any:
+		log.Warn("upstream hosts: ANY host is mirrored; set upstream_hosts (TULLI_UPSTREAM_HOSTS or the settings page) to restrict")
+	case hp.None():
+		log.Warn("upstream hosts: none allowed yet, so nothing is mirrored; set upstream_hosts on the settings page or in TULLI_UPSTREAM_HOSTS")
+	default:
+		log.Info("upstream hosts", "allowed", strings.Join(hp.Hosts, ","))
+	}
+
 	// Background work (scans, reconcile, refresh) runs on ctx; it is cancelled
 	// only after the servers drained, so a fetch that is still being served
 	// can finish its audit + scan enqueue.
@@ -227,6 +245,10 @@ func run(log *slog.Logger, cfg runConfig) int {
 	sigCtx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stopSignals()
 	fatal := make(chan error, 3) // a server that dies on its own
+
+	// Pick up settings changed by another replica or directly in the database;
+	// writes through this process apply at once.
+	go opSettings.Run(ctx, time.Minute)
 
 	// Reconciler (mirror-owning process): applies DB verdicts to on-disk hideRefs;
 	// its periodic sweep also recomputes verdicts written out of process (the
@@ -246,7 +268,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			return 1
 		}
 		mailer = ms
-		notifier = notify.Multi{notifier, notify.NewMailNotifier(ms, opSettings.WebURL)}
+		notifier = notify.Multi{notifier, notify.NewMailNotifier(ms, "").WithWebBase(opSettings.PublicWebURL)}
 		log.Info("mail enabled", "from", ms.From())
 	}
 	// Webhooks (§5.2, #5): configured through the API and stored; the
@@ -254,7 +276,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// referenced, never stored: env:TULLI_WEBHOOK_SECRET_* or a file here.
 	hooks := webhook.NewDispatcher(st, webhook.SecretResolver{
 		Dir: envOr("TULLI_WEBHOOK_SECRETS_DIR", webhook.DefaultSecretsDir),
-	}, opSettings.WebURL, log)
+	}, "", log).WithWebBase(opSettings.PublicWebURL)
 	notifier = notify.Multi{notifier, hooks}
 	go hooks.Run(ctx)
 	// Audit records also become audit webhook events (opt-in per webhook).
@@ -307,10 +329,11 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// the new commits on the fast lane, and serve them only after the cooldown.
 	if cfg.refreshEvery > 0 {
 		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
-			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
+			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, CooldownFunc: opSettings.RefreshCooldown,
+			AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
 		}, log).WithHeldNotifier(hooks)
 		go refresher.Run(ctx)
-		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", cfg.cooldown.String(),
+		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", opSettings.RefreshCooldown().String(),
 			"age_out", cfg.ageOut.String())
 	} else {
 		log.Warn("refresh disabled: mirrors stay at their first-clone state")
@@ -332,7 +355,6 @@ func run(log *slog.Logger, cfg runConfig) int {
 		secret := webSessionSecret(log)
 		secureCookies := envOr("TULLI_WEB_SECURE_COOKIES", "") == "true"
 		websrv := web.New(st, authr, os.Getenv("TULLI_BOOTSTRAP_ADMIN_TOKEN"), secret, secureCookies, log).
-			WithCooldown(cfg.cooldown).
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
@@ -371,8 +393,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 				log.Warn("LDAP sync off (TULLI_LDAP_SYNC_INTERVAL=0): people who leave the directory keep their tulli access until an admin disables them")
 			}
 		}
-		if publicGit == "" {
-			log.Warn("TULLI_PUBLIC_GIT_URL unset: the /setup page shows a placeholder git URL")
+		if opSettings.PublicGitURL() == "" {
+			log.Warn("public_git_url unset (TULLI_PUBLIC_GIT_URL or the settings page): the /setup page shows a placeholder git URL")
 		}
 		webSrv = &http.Server{Addr: cfg.webAddr, Handler: websrv.Handler(), ReadHeaderTimeout: 30 * time.Second}
 		go serveHTTP(webSrv, "web", log, fatal)

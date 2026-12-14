@@ -448,6 +448,18 @@ func (q *Queries) DeleteScannerFindings(ctx context.Context, arg DeleteScannerFi
 	return err
 }
 
+const deleteSetting = `-- name: DeleteSetting :execrows
+DELETE FROM settings WHERE key = $1
+`
+
+func (q *Queries) DeleteSetting(ctx context.Context, key string) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSetting, key)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteUnusedAccountLinks = `-- name: DeleteUnusedAccountLinks :exec
 DELETE FROM account_links WHERE user_id = $1 AND used_at IS NULL
 `
@@ -1327,6 +1339,37 @@ func (q *Queries) ListRepos(ctx context.Context) ([]ListReposRow, error) {
 	return items, nil
 }
 
+const listSettings = `-- name: ListSettings :many
+
+SELECT key, value, updated_by, updated_at FROM settings ORDER BY key
+`
+
+// Runtime settings (spec §5.3).
+func (q *Queries) ListSettings(ctx context.Context) ([]Setting, error) {
+	rows, err := q.db.Query(ctx, listSettings)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Setting
+	for rows.Next() {
+		var i Setting
+		if err := rows.Scan(
+			&i.Key,
+			&i.Value,
+			&i.UpdatedBy,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTokens = `-- name: ListTokens :many
 SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at
 FROM tokens WHERE user_id = $1 ORDER BY id
@@ -1728,6 +1771,31 @@ func (q *Queries) PruneDeliveries(ctx context.Context, createdAt pgtype.Timestam
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const putSetting = `-- name: PutSetting :one
+INSERT INTO settings (key, value, updated_by, updated_at)
+VALUES ($1, $2, $3, NOW())
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_by = EXCLUDED.updated_by, updated_at = NOW()
+RETURNING key, value, updated_by, updated_at
+`
+
+type PutSettingParams struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+}
+
+func (q *Queries) PutSetting(ctx context.Context, arg PutSettingParams) (Setting, error) {
+	row := q.db.QueryRow(ctx, putSetting, arg.Key, arg.Value, arg.UpdatedBy)
+	var i Setting
+	err := row.Scan(
+		&i.Key,
+		&i.Value,
+		&i.UpdatedBy,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const recipientsForRepo = `-- name: RecipientsForRepo :many

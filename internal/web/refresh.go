@@ -83,6 +83,9 @@ func timePtr(t time.Time) *time.Time {
 }
 
 func (s *Server) defaultCooldown() time.Duration {
+	if c, ok := s.settings.(interface{ RefreshCooldown() time.Duration }); ok {
+		return c.RefreshCooldown() // runtime setting (§5.3)
+	}
 	if s.cooldown == 0 {
 		return DefaultCooldown
 	}

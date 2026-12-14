@@ -1,6 +1,8 @@
 package web
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"net/url"
 	"strings"
@@ -22,8 +24,10 @@ type setupView struct {
 	BypassText string
 	Problems   []string
 
-	Config        string // the .gitconfig fragment
+	Config        string // the .gitconfig fragment, starting with its revision marker
+	Revision      string // short content hash of the fragment (§5.3)
 	DownloadQuery string // query string reproducing this fragment
+	RefreshCmd    string // shell one-liner that re-downloads the fragment (§5.3)
 
 	// HTTPS credential step.
 	CredProtocol, CredHost, CredUser string
@@ -34,6 +38,7 @@ type setupView struct {
 
 	Hosts        []string
 	AnyHost      bool // operator allows any host; Hosts is commonHosts
+	NoHosts      bool // no host is allowed at all (production, unset); no config
 	BaseMissing  bool // the needed public URL is not configured; Config uses a placeholder
 	IsAdmin      bool
 	ExampleClone string
@@ -57,10 +62,16 @@ func (s *Server) buildSetup(r *http.Request, me auth.Identity) setupView {
 	if s.settings != nil {
 		p = s.settings
 	}
-	v.Hosts = p.UpstreamHosts()
-	if len(v.Hosts) == 0 {
+	policy := p.UpstreamHosts()
+	switch {
+	case policy.Any:
 		v.AnyHost = true
 		v.Hosts = commonHosts
+	case policy.None():
+		v.NoHosts = true
+		return v
+	default:
+		v.Hosts = policy.Hosts
 	}
 
 	base := p.PublicGitURL()
@@ -77,7 +88,9 @@ func (s *Server) buildSetup(r *http.Request, me auth.Identity) setupView {
 
 	bypass, problems := parseBypass(v.BypassText, v.Hosts)
 	v.Problems = problems
-	v.Config = renderGitConfig(gitConfigOpts{SSH: v.SSH, Base: base, Hosts: v.Hosts, Bypass: bypass})
+	body := renderGitConfig(gitConfigOpts{SSH: v.SSH, Base: base, Hosts: v.Hosts, Bypass: bypass})
+	v.Revision = configRevision(body)
+	v.Config = revisionMarker(v.Revision, v.Hosts, v.AnyHost) + body
 	if !v.SSH {
 		v.CredProtocol, v.CredHost = credentialHost(base)
 	}
@@ -91,7 +104,73 @@ func (s *Server) buildSetup(r *http.Request, me auth.Identity) setupView {
 	}
 	v.DownloadQuery = dq.Encode()
 	v.ExampleClone = "https://" + v.Hosts[0] + "/"
+	v.RefreshCmd = refreshCommand(s.webBase(r), v.DownloadQuery, v.SSH, v.CredProtocol, v.CredHost)
 	return v
+}
+
+// configRevision is the first 12 hex digits of the SHA-256 of the fragment
+// (without its marker line): the same inputs give the same revision, so it
+// needs no storage, and any change to hosts, addresses or bypasses shows.
+func configRevision(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return hex.EncodeToString(sum[:])[:12]
+}
+
+// revisionMarker is the fragment's first line, for comparing a saved copy with
+// the setup page.
+func revisionMarker(rev string, hosts []string, anyHost bool) string {
+	list := strings.Join(hosts, ", ")
+	if anyHost {
+		list = "any host (covering " + list + ")"
+	}
+	return "# tulli.gitconfig revision " + rev + "; hosts: " + list + "\n"
+}
+
+// refreshCommand re-downloads the fragment over the saved copy. It reads the
+// token from git's credential helper (where the HTTPS step put it); over SSH
+// there is none, so it takes $TULLI_TOKEN, a token with the git scope. curl
+// -f fails on a refused token, and the copy is replaced only after a complete
+// download.
+func refreshCommand(webBase, query string, ssh bool, credProtocol, credHost string) string {
+	token := `$TULLI_TOKEN`
+	if !ssh && credHost != "" {
+		token = `$(printf 'url=` + credProtocol + `://` + credHost + `\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill | sed -n 's/^password=//p')`
+	}
+	u := webBase + "/setup/tulli.gitconfig"
+	if query != "" {
+		u += "?" + query
+	}
+	return `f="$HOME/.config/git/tulli.gitconfig"; curl -fsS -H "Authorization: Bearer ` + token + `" \` + "\n" +
+		`  '` + u + `' -o "$f.new" && mv "$f.new" "$f"`
+}
+
+// guardGitConfig guards the fragment download. Besides a session or an
+// api:read token, a git-scoped token may read it (§5.3): it holds no secret,
+// and a token that may fetch through tulli may read where to fetch. A request
+// with an Authorization header that does not authenticate gets a 401, never
+// the login redirect, so a scripted refresh cannot save a login page over the
+// config.
+func (s *Server) guardGitConfig(h handlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, ok := s.authenticate(r)
+		if !ok {
+			if r.Header.Get("Authorization") != "" {
+				http.Error(w, "this token is not valid", http.StatusUnauthorized)
+				return
+			}
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		if roleRank(id.Role) < roleRank(auth.RoleViewer) {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		if !id.Allows(auth.ScopeAPIRead) && !id.Allows(auth.ScopeGit) {
+			http.Error(w, "this token lacks the git or api:read scope", http.StatusForbidden)
+			return
+		}
+		h(w, r, id)
+	}
 }
 
 // setupToken creates a git-only token for this machine and shows the page
@@ -130,6 +209,10 @@ func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, me auth.Ident
 // ~/.config/git/tulli.gitconfig.
 func (s *Server) setupDownload(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	v := s.buildSetup(r, me)
+	if v.NoHosts {
+		http.Error(w, "no upstream host is allowed on this tulli instance yet", http.StatusServiceUnavailable)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Content-Disposition", `attachment; filename="tulli.gitconfig"`)
 	w.Header().Set("X-Content-Type-Options", "nosniff")

@@ -14,6 +14,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -66,6 +67,8 @@ type Mem struct {
 	acks     []core.Ack // secret acknowledgements (triage)
 	nextAck  int64
 	nextOvr  int64
+
+	settings map[string]settings.Row // runtime settings (§5.3), see mem_settings.go
 }
 
 // memScan is a completed scan: a RANGE scan has expr (empty = whole history),

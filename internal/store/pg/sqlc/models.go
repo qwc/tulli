@@ -154,6 +154,13 @@ type SecretAck struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type Setting struct {
+	Key       string
+	Value     []byte
+	UpdatedBy string
+	UpdatedAt pgtype.Timestamptz
+}
+
 type SshKey struct {
 	ID          int64
 	UserID      int64

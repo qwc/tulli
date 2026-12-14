@@ -19,9 +19,12 @@ import (
 //   - TULLI_LDAP_INSECURE (plain ldap:// without StartTLS) is refused.
 //   - TULLI_BOOTSTRAP_ADMIN_TOKEN, if set, is at least 24 characters and not
 //     the compose demo value.
-//   - TULLI_UPSTREAM_HOSTS is set: an instance that mirrors from any host lets
-//     every client make it clone from internal services. "*" opts out
-//     explicitly.
+//
+// Not required: TULLI_UPSTREAM_HOSTS. Without it (and without a stored value)
+// production fails closed instead: no host is mirrored until an admin sets
+// upstream_hosts on the settings page (spec §5.3). An instance that mirrors
+// from any host would let every client make it clone from internal services,
+// so "*" stays the explicit opt-out.
 const (
 	minSessionSecret  = 32
 	minBootstrapToken = 24
@@ -43,9 +46,6 @@ func checkProductionConfig(getenv func(string) string) error {
 		if getenv("TULLI_WEB_SECURE_COOKIES") != "true" {
 			errs = append(errs, errors.New("TULLI_WEB_SECURE_COOKIES=true is required in production (serve the web UI behind TLS)"))
 		}
-	}
-	if strings.TrimSpace(getenv("TULLI_UPSTREAM_HOSTS")) == "" {
-		errs = append(errs, errors.New("TULLI_UPSTREAM_HOSTS is required in production (e.g. github.com,gitlab.com,codeberg.org; * allows any host)"))
 	}
 	if getenv("TULLI_LDAP_INSECURE") == "true" {
 		errs = append(errs, errors.New("TULLI_LDAP_INSECURE is not allowed in production (use ldaps:// or TULLI_LDAP_STARTTLS=true): directory passwords would cross the network in clear text"))

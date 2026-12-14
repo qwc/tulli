@@ -8,10 +8,14 @@
 <div class="banner err">
   {{if .SSH}}The public SSH address of this tulli instance is not configured, so the config below uses a placeholder.
   {{else}}The public git URL of this tulli instance is not configured, so the config below uses a placeholder.{{end}}
-  {{if .IsAdmin}}Set <code>{{if .SSH}}TULLI_PUBLIC_SSH{{else}}TULLI_PUBLIC_GIT_URL{{end}}</code> and restart tulli.
+  {{if .IsAdmin}}Set <a href="/settings#{{if .SSH}}public_ssh_url{{else}}public_git_url{{end}}"><code>{{if .SSH}}public_ssh_url{{else}}public_git_url{{end}}</code></a> in the settings.
   {{else}}Ask an admin to set it, or replace the placeholder yourself.{{end}}
 </div>
 {{end}}
+{{if .NoHosts}}
+<div class="banner err">This tulli instance does not mirror from any host yet, so there is nothing to set up.
+  {{if .IsAdmin}}Allow hosts in the <a href="/settings#upstream_hosts">settings</a>.{{else}}Ask an admin to allow the hosts you fetch from.{{end}}</div>
+{{else}}
 {{if .AnyHost}}
 <p class="muted">This instance mirrors from any host. The config covers common hosts ({{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}});
    copy a block and change the host name to add others.</p>
@@ -42,6 +46,12 @@
   <button type="button" data-copy="incl">Copy</button>
   <pre class="snippet" id="cfg">{{.Config}}</pre>
   <button type="button" data-copy="cfg">Copy</button>
+  <p>The current revision is <code>{{.Revision}}</code>. Your saved copy names its revision in its first line;
+     when the allowed hosts change here, a stale copy sends fetches from new hosts straight upstream, unscanned.
+     This refreshes it (safe to rerun, also from cron):</p>
+  <pre class="snippet" id="refresh">{{.RefreshCmd}}</pre>
+  <button type="button" data-copy="refresh">Copy</button>
+  {{if .SSH}}<p class="muted">Set <code>TULLI_TOKEN</code> to a token with the <code>git</code> scope first.</p>{{end}}
 </fieldset>
 
 {{if not .SSH}}
@@ -80,6 +90,7 @@ EOF</pre>
   <pre class="snippet" id="check">git remote -v</pre>
   <button type="button" data-copy="check">Copy</button>
 </fieldset>
+{{end}}
 {{end}}
 
 <style>

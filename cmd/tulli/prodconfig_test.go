@@ -37,7 +37,7 @@ func TestCheckProductionConfig(t *testing.T) {
 		{"bootstrap token unset is fine", "TULLI_BOOTSTRAP_ADMIN_TOKEN", "", ""},
 		{"web disabled: no secret needed", "TULLI_WEB_ADDR", "", ""},
 		{"case-insensitive switch", "TULLI_ENV", "Production", ""},
-		{"no upstream host list", "TULLI_UPSTREAM_HOSTS", "", "TULLI_UPSTREAM_HOSTS"},
+		{"no upstream host list: starts, fails closed (§5.3)", "TULLI_UPSTREAM_HOSTS", "", ""},
 		{"explicitly any host", "TULLI_UPSTREAM_HOSTS", "*", ""},
 		{"plain-text LDAP", "TULLI_LDAP_INSECURE", "true", "TULLI_LDAP_INSECURE"},
 	}

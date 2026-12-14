@@ -535,10 +535,10 @@ a row when a scan completes:
 **Upstream host allowlist.** `TULLI_UPSTREAM_HOSTS` lists the hosts tulli
 mirrors from. The gate checks it first, before the tombstone lookup, the store
 and the clone, so an unlisted host never reaches the network, the disk or the
-`repos` table. Both doors share the gate. Production mode requires the setting
-(`*` opts out on purpose). It lives in `internal/settings` behind `Provider`, so
-an admin page can override it at runtime later, and the #20 setup page builds
-its `insteadOf` lines from it.
+`repos` table. Both doors share the gate. It lives in `internal/settings`
+behind `Provider` and is a runtime setting (§5.3, below): production mode with
+no value fails closed (`*` opts out on purpose). The #20 setup page builds its
+`insteadOf` lines from it.
 - Known gap: removing a host from the list stops serving its mirrors, but the
   refresher keeps fetching them until they are removed (#24). The host was
   allowed when the mirror was created, so this is not a client-driven fetch.
@@ -588,10 +588,10 @@ GET only, nothing stored. The fragment is built in `internal/web/gitconfig.go`:
   anonymous fetches and never answers 401, so git would otherwise never ask
   its credential helper. The token goes in with `git credential approve`,
   never into the config.
-- **Addresses:** `TULLI_PUBLIC_GIT_URL` and `TULLI_PUBLIC_SSH` (git may live
-  on a different hostname than the web UI). They are read through
-  `settings.Provider`; unset shows a placeholder and tells admins which
-  variable to set.
+- **Addresses:** `public_git_url` and `public_ssh_url` (git may live on a
+  different hostname than the web UI). They are runtime settings read through
+  `settings.Provider`; unset shows a placeholder and links admins to the
+  settings page.
 - **Not done:** login does not redirect to `/setup`. Today every user signs
   in with the token git uses, so "no token yet" cannot happen; this becomes
   useful with scoped `git` tokens, which will also fill in the token here.
@@ -791,6 +791,57 @@ handler stores the client address there for every request). An optional
   on real PG; API CRUD, 404 after delete, 409, admin only, test/redeliver;
   UI create/edit/test/delete and CSRF on the new forms; deep worker and
   refresher notify once and not again.
+
+**Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
+default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
+`public_web_url` and `refresh_cooldown`.
+- `settings.Layered` (`internal/settings/layered.go`) is the Provider main
+  wires everywhere: a fixed registry of typed keys, each with its env name,
+  text parser (env, flag, form, tullictl), JSON parser (API) and default.
+  Reads come from an immutable snapshot behind an `atomic.Pointer`, so the
+  gate does no database read per fetch. `Put`/`Reset` write through the store
+  and swap the snapshot before returning; `Run` reloads every minute for
+  writes from another replica or SQL. Storing the value already stored writes
+  nothing. A stored value that no longer validates is skipped (start value
+  applies), logged once, and shown as `invalid`.
+- `HostPolicy{Any, Hosts}` replaces "nil list = any host": production with
+  nothing set is `None()`, and the gate refuses every host. An empty list is
+  refused as a value (`*` or reset instead). `checkProductionConfig` no longer
+  requires `TULLI_UPSTREAM_HOSTS`.
+- Consumers read at use time: the gate and `/setup` through the Provider, the
+  refresher through `RefreshConfig.CooldownFunc` on every promotion pass, the
+  web UI's displayed default cooldown, and mail and webhook links through
+  `WithWebBase(opSettings.PublicWebURL)`.
+- Storage: migration 00016 (`settings`: key, JSONB value, updated_by,
+  updated_at), Mem + PG, contract `storetest.Settings`. Compared as compacted
+  JSON, since PG returns JSONB with its own spacing.
+- Web: `GET /api/settings`, `GET/PUT/DELETE /api/settings/{key}` (admin; PUT
+  takes `{"value": …}` and returns the view; DELETE is idempotent, 204, and the
+  key still reads afterwards with `source: env|default`). The `/settings`
+  page posts through the same functions; changing or resetting
+  `upstream_hosts` asks first when it would stop serving mirrored repos (count
+  from `ListRepos`). Admins see a banner on every page while no host is
+  allowed. Audit actions `setting-update` / `setting-reset` with
+  `tulli.setting.key|old|new`, only on a real change.
+- `/setup`: the fragment starts with `# tulli.gitconfig revision <12 hex of
+  SHA-256 of the rest>; hosts: …`; the page shows the revision and a refresh
+  one-liner (token from `git credential fill` with `GIT_TERMINAL_PROMPT=0`,
+  `$TULLI_TOKEN` over SSH; `curl -f … -o f.new && mv`). The download accepts a
+  `git`-scoped token; a request with an Authorization header that does not
+  authenticate gets 401, never the login redirect. With no host allowed the
+  page says so and the download is 503.
+- `tullictl settings | setting <key> | setting-set <key> <value...> |
+  setting-reset <key>`; a JSON array or string is sent as is, other words are
+  joined by commas.
+- Tests: precedence, reset, no-op writes, validation, invalid stored value,
+  production fail-closed and reload (unit, on Mem); store contract on Mem and
+  real PG; API CRUD, errors, admin only, read-only Static, audit; the page's
+  confirm and reset; git-token download, 401s, revision change. E2E: a host
+  removed through the API refuses the next clone and fetch with no restart (it
+  fails when `Put` does not swap the snapshot); production with no hosts
+  mirrors nothing; the page's refresh command, run with `sh`, replaces a stale
+  config, git then clones the new host through tulli, and a refused token
+  leaves the saved copy alone.
 ---
 
 ## 6. Testing

@@ -67,7 +67,7 @@
     {{if canReview .Me.Role}}<a href="/triage">Triage</a>{{end}}
     <a href="/setup">Setup</a>
     <a href="/account">Account</a>
-    {{if canAdmin .Me.Role}}<a href="/users">Users</a> <a href="/webhooks">Webhooks</a>{{end}}
+    {{if canAdmin .Me.Role}}<a href="/users">Users</a> <a href="/webhooks">Webhooks</a> <a href="/settings">Settings</a>{{end}}
   </nav>
   <span class="spacer"></span>
   <span class="muted">{{.Me.Login}} <span class="badge role">{{.Me.Role}}</span></span>
@@ -75,6 +75,8 @@
   {{end}}
 </header>
 <main>
+{{if and .NoHosts (canAdmin .Me.Role)}}<div class="banner err">No upstream host is allowed yet, so tulli mirrors nothing.
+  Set <a href="/settings#upstream_hosts"><code>upstream_hosts</code></a>.</div>{{end}}
 {{template "content" .}}
 </main>
 </body>

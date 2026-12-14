@@ -37,6 +37,7 @@ type Dispatcher struct {
 	store   Store
 	secrets SecretResolver
 	webBase string
+	baseFn  func() string // when set, read on every event instead of webBase (§5.3)
 	client  *http.Client
 	log     *slog.Logger
 	now     func() time.Time
@@ -47,6 +48,20 @@ type Dispatcher struct {
 
 // auditQueue bounds the audit records waiting to be written to the outbox.
 const auditQueue = 1000
+
+// WithWebBase makes the dispatcher read the public web URL on every event, so
+// a runtime change (spec §5.3) applies without a restart.
+func (d *Dispatcher) WithWebBase(fn func() string) *Dispatcher {
+	d.baseFn = fn
+	return d
+}
+
+func (d *Dispatcher) base() string {
+	if d.baseFn != nil {
+		return strings.TrimRight(d.baseFn(), "/")
+	}
+	return d.webBase
+}
 
 // NewDispatcher builds a dispatcher. webBase is the public web UI URL for
 // links in messages ("" = no links).
@@ -88,7 +103,7 @@ func (d *Dispatcher) drainAudit(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case f := <-d.audit:
-			if _, err := d.Emit(ctx, AuditEvent(f, d.webBase, d.now()), 0); err != nil {
+			if _, err := d.Emit(ctx, AuditEvent(f, d.base(), d.now()), 0); err != nil {
 				d.log.Error("webhook: audit event not queued", "err", err)
 			}
 			if n := d.dropped.Swap(0); n > 0 {
@@ -157,7 +172,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, n notify.Notice) error {
 	ev := QuarantineEvent(n.EventID, QuarantineData{
 		RepoID: n.RepoID, Repo: d.repoName(ctx, n.RepoID, n.Repo), RepoWide: n.RepoWide,
 		Refs: refs, Reason: n.Reason, Recipients: rec,
-	}, d.webBase, d.now())
+	}, d.base(), d.now())
 	_, err := d.Emit(ctx, ev, 0)
 	return err
 }
@@ -175,7 +190,7 @@ func (d *Dispatcher) TriageFindings(ctx context.Context, repoID int64, ref strin
 	_, err := d.Emit(ctx, TriageEvent(TriageData{
 		Kind: TriageFindings, RepoID: repoID, Repo: d.repoName(ctx, repoID, "repo "+strconv.FormatInt(repoID, 10)),
 		Ref: ref, NewFindings: total, BySeverity: bySeverity,
-	}, d.webBase, d.now()), 0)
+	}, d.base(), d.now()), 0)
 	return err
 }
 
@@ -185,14 +200,14 @@ func (d *Dispatcher) TriageHeld(ctx context.Context, u core.RefUpdate) error {
 	_, err := d.Emit(ctx, TriageEvent(TriageData{
 		Kind: TriageHeldRef, RepoID: u.RepoID, Repo: d.repoName(ctx, u.RepoID, "repo "+strconv.FormatInt(u.RepoID, 10)),
 		Ref: u.Ref, UpdateID: u.ID, OldSHA: u.OldSHA, NewSHA: u.NewSHA,
-	}, d.webBase, d.now()), 0)
+	}, d.base(), d.now()), 0)
 	return err
 }
 
 // SendTest enqueues a test event for one webhook, whether or not it is
 // enabled, and returns the event ID.
 func (d *Dispatcher) SendTest(ctx context.Context, h Webhook) (string, error) {
-	ev := TestEvent(h, d.webBase, d.now())
+	ev := TestEvent(h, d.base(), d.now())
 	if _, err := d.Emit(ctx, ev, h.ID); err != nil {
 		return "", err
 	}

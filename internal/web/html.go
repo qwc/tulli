@@ -63,7 +63,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "forbidden"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
@@ -87,6 +87,9 @@ type page struct {
 	// CSRF is the session's form token; every POST form carries it as a hidden
 	// "csrf" field (see csrf.go). Empty before login.
 	CSRF string
+	// NoHosts: no upstream host is allowed at all (production with nothing
+	// configured fails closed, §5.3). Admins see a banner.
+	NoHosts bool
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, me auth.Identity, title string, data any) {
@@ -99,7 +102,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	// Render into a buffer first so a template error yields a clean 500 rather
 	// than a half-written 200.
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r)}); err != nil {
+	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset()}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return

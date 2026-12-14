@@ -30,6 +30,10 @@
 //	tullictl update-reject      <repoID> <updateID> <reason...>   (reviewer)
 //	tullictl update-promote-now <repoID> <updateID> <reason...>   (admin; skip the cooldown)
 //	tullictl cooldown <repoID> <duration|default>     (admin; e.g. 24h, 0)
+//	tullictl settings                                 (admin; runtime settings, spec §5.3)
+//	tullictl setting <key>                            (admin)
+//	tullictl setting-set <key> <value...>             (admin; e.g. upstream_hosts github.com go.googlesource.com)
+//	tullictl setting-reset <key>                      (admin; back to the env value)
 package main
 
 import (
@@ -38,6 +42,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -142,6 +147,18 @@ func main() {
 		err = needN(args, 2, "cooldown <repoID> <duration|default>", func() error {
 			return c.do(http.MethodPut, "/api/repos/"+args[0]+"/cooldown", map[string]any{"cooldown": args[1]})
 		})
+	case "settings":
+		err = c.get("/api/settings")
+	case "setting":
+		err = needN(args, 1, "setting <key>", func() error { return c.get("/api/settings/" + url.PathEscape(args[0])) })
+	case "setting-set":
+		if len(args) < 2 {
+			err = fmt.Errorf("setting-set <key> <value...>")
+			break
+		}
+		err = c.do(http.MethodPut, "/api/settings/"+url.PathEscape(args[0]), map[string]any{"value": settingValue(args[1:])})
+	case "setting-reset":
+		err = needN(args, 1, "setting-reset <key>", func() error { return c.del("/api/settings/" + url.PathEscape(args[0])) })
 	default:
 		usage()
 		os.Exit(2)
@@ -150,6 +167,22 @@ func main() {
 		fmt.Fprintln(os.Stderr, "tullictl:", err)
 		os.Exit(1)
 	}
+}
+
+// settingValue is the API value for setting-set: a JSON array or string is
+// sent as is; anything else is text (several words joined by commas, so
+// "upstream_hosts github.com gitlab.com" works), which every setting accepts.
+func settingValue(args []string) json.RawMessage {
+	if len(args) == 1 {
+		a := strings.TrimSpace(args[0])
+		if strings.HasPrefix(a, "[") || strings.HasPrefix(a, `"`) {
+			if json.Valid([]byte(a)) {
+				return json.RawMessage(a)
+			}
+		}
+	}
+	b, _ := json.Marshal(strings.Join(args, ","))
+	return b
 }
 
 // blockCmd handles both block and unblock: <repoID> <ref|-> <reason...>.
@@ -294,6 +327,10 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   update-reject      <repoID> <updateID> <reason...>
   update-promote-now <repoID> <updateID> <reason...>   (admin; skips the cooldown, not the scan)
   cooldown      <repoID> <duration|default>      (admin; e.g. 24h, 0 = as soon as scanned)
+  settings                                       (admin; runtime settings)
+  setting       <key>                            (admin)
+  setting-set   <key> <value...>                 (admin; e.g. upstream_hosts github.com go.googlesource.com)
+  setting-reset <key>                            (admin; back to the env value)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

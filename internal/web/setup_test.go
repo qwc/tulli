@@ -121,7 +121,7 @@ func TestSetup_UnconfiguredShowsPlaceholderAndCommonHosts(t *testing.T) {
 	for _, want := range []string{
 		"https://tulli-git.example/repos/github.com/",
 		"https://tulli-git.example/repos/codeberg.org/",
-		"TULLI_PUBLIC_GIT_URL", // admin gets told which knob
+		"/settings#public_git_url", // admin gets told which knob
 		"mirrors from any host",
 	} {
 		if !strings.Contains(body, want) {
