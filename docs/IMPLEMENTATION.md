@@ -842,6 +842,32 @@ default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
   mirrors nothing; the page's refresh command, run with `sh`, replaces a stale
   config, git then clones the new host through tulli, and a refused token
   leaves the saved copy alone.
+
+**Sign-in providers, objects only (spec §5.4, PR 1 of 5).** Nobody can sign in
+through them yet; this PR stores and validates them.
+- `internal/oidc`: `Provider`, `Normalize` (type defaults: entra issuer from
+  the tenant GUID and claim `roles`, google issuer fixed, github API base,
+  oidc claim `groups`; google needs allowed hosted domains, github allowed
+  orgs/teams; google has no role_map; http issuers only on loopback; lists
+  trimmed, deduped, sorted), `Store`.
+- `internal/secretref`: the webhook secret reference code, now shared with a
+  per-use env prefix (`TULLI_OIDC_SECRET_` here). An empty prefix refuses
+  `env:` instead of reading any variable.
+- Storage: migration 00017 (`oidc_providers`, window in seconds), Mem + PG,
+  contract `storetest.OIDCProviders`. Delete is one statement that only
+  deletes when no `user_identities` row has `provider = 'oidc:' || slug`;
+  otherwise `ErrInUse` (409). Update never touches slug or type.
+- Web: `/api/oidc-providers` CRUD (admin); reads add `callback_url`,
+  `secret_status` (resolves or why not; never the secret) and
+  `linked_accounts`. Changing slug or type is a 400; omitting them keeps them.
+  Pages `/oidc-providers` and `/oidc-providers/{id}` (nav "Sign-in") use the
+  same functions. Audit `oidc-provider-create|update|delete`. tullictl
+  `oidc-providers`, `oidc-provider`, `oidc-provider-create`, `-set`, `-rm`.
+- Tests: validation per type and refusals; secretref parsing and the
+  empty-prefix guard (mutation-checked); store contract on Mem and real PG;
+  API CRUD with defaults, immutability, 409 with a linked account, admin only,
+  secret never in a response, audit; the pages create, refuse a bad edit and
+  delete.
 ---
 
 ## 6. Testing

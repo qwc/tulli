@@ -34,6 +34,11 @@
 //	tullictl setting <key>                            (admin)
 //	tullictl setting-set <key> <value...>             (admin; e.g. upstream_hosts github.com go.googlesource.com)
 //	tullictl setting-reset <key>                      (admin; back to the env value)
+//	tullictl oidc-providers                           (admin; sign-in providers, spec §5.4)
+//	tullictl oidc-provider <id>                       (admin)
+//	tullictl oidc-provider-create <file.json>         (admin; - reads stdin)
+//	tullictl oidc-provider-set <id> <file.json>       (admin; replaces it; slug and type stay)
+//	tullictl oidc-provider-rm <id>                    (admin; refused while accounts are linked)
 package main
 
 import (
@@ -159,6 +164,28 @@ func main() {
 		err = c.do(http.MethodPut, "/api/settings/"+url.PathEscape(args[0]), map[string]any{"value": settingValue(args[1:])})
 	case "setting-reset":
 		err = needN(args, 1, "setting-reset <key>", func() error { return c.del("/api/settings/" + url.PathEscape(args[0])) })
+	case "oidc-providers":
+		err = c.get("/api/oidc-providers")
+	case "oidc-provider":
+		err = needN(args, 1, "oidc-provider <id>", func() error { return c.get("/api/oidc-providers/" + url.PathEscape(args[0])) })
+	case "oidc-provider-create":
+		err = needN(args, 1, "oidc-provider-create <file.json|->", func() error {
+			body, err := readJSONArg(args[0])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/oidc-providers", body)
+		})
+	case "oidc-provider-set":
+		err = needN(args, 2, "oidc-provider-set <id> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, "/api/oidc-providers/"+url.PathEscape(args[0]), body)
+		})
+	case "oidc-provider-rm":
+		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
 		usage()
 		os.Exit(2)
@@ -167,6 +194,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "tullictl:", err)
 		os.Exit(1)
 	}
+}
+
+// readJSONArg reads a JSON document from a file, or stdin for "-".
+func readJSONArg(path string) (json.RawMessage, error) {
+	var b []byte
+	var err error
+	if path == "-" {
+		b, err = io.ReadAll(os.Stdin)
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !json.Valid(b) {
+		return nil, fmt.Errorf("%s is not valid JSON", path)
+	}
+	return b, nil
 }
 
 // settingValue is the API value for setting-set: a JSON array or string is
@@ -331,6 +376,11 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   setting       <key>                            (admin)
   setting-set   <key> <value...>                 (admin; e.g. upstream_hosts github.com go.googlesource.com)
   setting-reset <key>                            (admin; back to the env value)
+  oidc-providers                                 (admin; sign-in providers)
+  oidc-provider <id>                             (admin)
+  oidc-provider-create <file.json|->             (admin)
+  oidc-provider-set <id> <file.json|->           (admin; slug and type stay)
+  oidc-provider-rm <id>                          (admin; refused while accounts are linked)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

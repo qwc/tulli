@@ -39,3 +39,7 @@ func TestMem_OverridesContract(t *testing.T) { storetest.Overrides(t, NewMem()) 
 var _ storetest.SettingStore = (*Mem)(nil)
 
 func TestMem_SettingsContract(t *testing.T) { storetest.Settings(t, NewMem()) }
+
+var _ storetest.OIDCStore = (*Mem)(nil)
+
+func TestMem_OIDCProvidersContract(t *testing.T) { storetest.OIDCProviders(t, NewMem()) }

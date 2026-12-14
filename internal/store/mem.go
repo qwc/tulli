@@ -14,6 +14,7 @@ import (
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/oidc"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
@@ -69,6 +70,9 @@ type Mem struct {
 	nextOvr  int64
 
 	settings map[string]settings.Row // runtime settings (§5.3), see mem_settings.go
+
+	oidc     map[int64]oidc.Provider // sign-in providers (§5.4), see mem_oidc.go
+	nextOIDC int64
 }
 
 // memScan is a completed scan: a RANGE scan has expr (empty = whole history),

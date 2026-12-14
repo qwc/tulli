@@ -34,7 +34,9 @@ import (
 	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/notify"
+	"codeberg.org/qwc/tulli/internal/oidc"
 	"codeberg.org/qwc/tulli/internal/scan"
+	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/sshsrv"
 	"codeberg.org/qwc/tulli/internal/store"
@@ -60,6 +62,7 @@ type backend interface {
 	auth.ExternalIdentityStore
 	webhook.Store
 	settings.Store
+	oidc.Store
 }
 
 func envOr(key, def string) string {
@@ -358,6 +361,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
+			WithOIDCSecrets(envOr("TULLI_OIDC_SECRETS_DIR", secretref.DefaultDir)).
 			WithRescanner(worker).
 			WithDefaultBranch(func(ctx context.Context, mirrorPath string) (string, error) {
 				ref, _, err := git.DefaultBranch(ctx, mirrorPath)

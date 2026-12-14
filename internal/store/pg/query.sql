@@ -534,3 +534,32 @@ RETURNING key, value, updated_by, updated_at;
 
 -- name: DeleteSetting :execrows
 DELETE FROM settings WHERE key = $1;
+
+-- OIDC providers (spec §5.4).
+
+-- name: ListOIDCProviders :many
+SELECT * FROM oidc_providers ORDER BY id;
+
+-- name: OIDCProviderByID :one
+SELECT * FROM oidc_providers WHERE id = $1;
+
+-- name: OIDCProviderBySlug :one
+SELECT * FROM oidc_providers WHERE slug = $1;
+
+-- name: CreateOIDCProvider :one
+INSERT INTO oidc_providers (slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim,
+    allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+RETURNING *;
+
+-- name: UpdateOIDCProvider :one
+UPDATE oidc_providers SET name = $2, issuer = $3, tenant_id = $4, client_id = $5, secret_ref = $6, scopes = $7,
+    groups_claim = $8, allowed = $9, role_map = $10, trusted_email_domains = $11, require_mfa = $12,
+    max_signin_age_s = $13, enabled = $14, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteUnusedOIDCProvider :execrows
+DELETE FROM oidc_providers p
+WHERE p.id = $1
+  AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.provider = 'oidc:' || p.slug);

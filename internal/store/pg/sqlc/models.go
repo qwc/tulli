@@ -84,6 +84,27 @@ type Notification struct {
 	SentAt      pgtype.Timestamptz
 }
 
+type OidcProvider struct {
+	ID                  int64
+	Slug                string
+	Name                string
+	Type                string
+	Issuer              string
+	TenantID            string
+	ClientID            string
+	SecretRef           string
+	Scopes              []string
+	GroupsClaim         string
+	Allowed             []string
+	RoleMap             []byte
+	TrustedEmailDomains []string
+	RequireMfa          bool
+	MaxSigninAgeS       int64
+	Enabled             bool
+	CreatedAt           pgtype.Timestamptz
+	UpdatedAt           pgtype.Timestamptz
+}
+
 type Override struct {
 	ID          int64
 	RepoID      int64

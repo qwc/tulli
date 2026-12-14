@@ -1,0 +1,38 @@
+{{define "oidcfields"}}
+{{$f := .Form}}
+<div class="grid2">
+  <div><label>Slug (URL part; cannot change)</label>
+    <input type="text" name="slug" value="{{$f.Slug}}" maxlength="32" placeholder="contoso, github, forgejo" {{if $f.ID}}readonly{{else}}required{{end}}></div>
+  <div><label>Type (cannot change)</label>
+    {{if $f.ID}}<input type="text" name="type" value="{{$f.Type}}" readonly>
+    {{else}}<select name="type">{{range .Types}}<option value="{{.}}" {{if eq (print .) $f.Type}}selected{{end}}>{{.}}</option>{{end}}</select>{{end}}</div>
+  <div><label>Button label</label><input type="text" name="name" value="{{$f.Name}}" maxlength="100" required placeholder="Sign in with Contoso"></div>
+  <div><label>Issuer (oidc; github: API base for Enterprise Server)</label>
+    <input type="text" name="issuer" value="{{$f.Issuer}}" placeholder="https://git.example.org (empty for entra, google, github.com)"></div>
+  <div><label>Tenant ID (entra)</label><input type="text" name="tenant_id" value="{{$f.TenantID}}" placeholder="00000000-0000-0000-0000-000000000000"></div>
+  <div><label>Client ID</label><input type="text" name="client_id" value="{{$f.ClientID}}" required></div>
+  <div><label>Client secret reference</label>
+    <input type="text" name="secret_ref" value="{{$f.SecretRef}}" required placeholder="env:TULLI_OIDC_SECRET_CONTOSO or file:contoso_secret"></div>
+  <div><label>Extra scopes (space separated)</label><input type="text" name="scopes" value="{{$f.Scopes}}" placeholder="groups"></div>
+  <div><label>Groups claim (oidc, entra)</label><input type="text" name="groups_claim" value="{{$f.GroupsClaim}}" placeholder="oidc: groups; entra: roles"></div>
+  <div><label>Window: max time between sign-ins</label><input type="text" name="max_signin_age" value="{{$f.MaxSignInAge}}" placeholder="720h (0 = off)"></div>
+  <div><label>Allowed to sign in (one per line)</label>
+    <textarea name="allowed" rows="3" placeholder="oidc/entra: groups or app roles (empty = whoever the IdP lets through)&#10;google: example.com&#10;github: acme or acme/team">{{$f.Allowed}}</textarea></div>
+  <div><label>Trusted email domains (one per line)</label>
+    <textarea name="trusted_email_domains" rows="3" placeholder="contoso.com (entra: needed to link existing accounts by email)">{{$f.TrustedEmail}}</textarea></div>
+  <div><label>Admins (values, one per line)</label><textarea name="admins" rows="2">{{$f.Admins}}</textarea></div>
+  <div><label>Reviewers (values, one per line)</label><textarea name="reviewers" rows="2">{{$f.Reviewers}}</textarea></div>
+  <div>
+    <label><input type="checkbox" name="require_mfa" {{if $f.RequireMFA}}checked{{end}}> require MFA (the <code>amr</code> claim must say <code>mfa</code>)</label>
+    <label><input type="checkbox" name="enabled" {{if $f.Enabled}}checked{{end}}> enabled</label>
+  </div>
+</div>
+<p class="muted">
+  Everyone allowed in is a <em>viewer</em> unless the admin or reviewer lists match; with either list set, the IdP decides the role on
+  every sign-in. <strong>entra</strong>: use app roles (claim <code>roles</code>), single tenant only.
+  <strong>google</strong>: allowed = hosted domains; roles are managed on the Users page.
+  <strong>github</strong>: allowed and roles take orgs (<code>acme</code>) or teams (<code>acme/reviewers</code>).
+  Secrets are never stored: <code>env:TULLI_OIDC_SECRET_&lt;NAME&gt;</code> reads that environment variable,
+  <code>file:&lt;name&gt;</code> a file in <code>TULLI_OIDC_SECRETS_DIR</code>.
+</p>
+{{end}}

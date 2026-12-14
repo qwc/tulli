@@ -1,0 +1,35 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Sign-in providers</h1>
+<p class="muted">People sign in through these instead of a tulli password (spec §5.4). Local accounts keep working.
+   The same objects are under <code>/api/oidc-providers</code>.</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>Name</th><th>Type</th><th>Issuer</th><th>Secret</th><th>Accounts</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Providers}}
+    <tr>
+      <td><a href="/oidc-providers/{{.ID}}">{{.Name}}</a> <span class="muted">({{.Slug}})</span></td>
+      <td>{{.Type}}</td>
+      <td><code>{{.Issuer}}</code></td>
+      <td>{{if eq .SecretStatus "ok"}}<span class="badge clean">ok</span>{{else}}<span class="badge bad">missing</span>{{end}}</td>
+      <td>{{.LinkedAccounts}}</td>
+      <td>{{if .Enabled}}enabled{{else}}<span class="muted">disabled</span>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="6" class="muted">No providers yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New provider</legend>
+  <form method="post" action="/oidc-providers"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "oidcfields" (dict "Form" .Form "Types" .Types)}}
+    <p><button class="primary" type="submit">Create provider</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}

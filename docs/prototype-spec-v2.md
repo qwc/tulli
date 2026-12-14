@@ -754,8 +754,11 @@ API (admin only), idempotent, returning what it accepts: `GET/POST
 /api/oidc-providers`, `GET/PUT/DELETE /api/oidc-providers/{id}`. `slug` and
 `type` cannot change. Deleting a provider that still has linked accounts is
 refused (`409`); disable it instead, so its accounts keep being offboarded by
-the window. `tullictl oidc-providers | oidc-provider-set <file.json> |
-oidc-provider-rm <id>`.
+the window. `tullictl oidc-providers | oidc-provider <id> |
+oidc-provider-create <file.json> | oidc-provider-set <id> <file.json> |
+oidc-provider-rm <id>`. Reads also say whether the secret resolves
+(`secret_status`) and show the redirect URI to register (`callback_url`) and
+the number of linked accounts.
 
 **Access is restricted by default where the provider is public.** Anyone has a
 Google or GitHub account, so `google` needs at least one `allowed` hosted
@@ -928,7 +931,7 @@ CREATE TABLE oidc_providers (
     role_map               JSONB NOT NULL DEFAULT '{}',
     trusted_email_domains  TEXT[] NOT NULL DEFAULT '{}',
     require_mfa            BOOLEAN NOT NULL DEFAULT FALSE,
-    max_signin_age         INTERVAL NOT NULL DEFAULT '720 hours',
+    max_signin_age_s       BIGINT NOT NULL DEFAULT 2592000,   -- seconds; API: Go duration "720h"
     enabled                BOOLEAN NOT NULL DEFAULT TRUE,
     created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()

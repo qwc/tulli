@@ -1,0 +1,37 @@
+{{define "content"}}
+{{with .Data}}
+<p><a href="/oidc-providers">← Sign-in providers</a></p>
+<h1>{{.Provider.Name}}</h1>
+
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<p>Register this redirect URI with the provider:</p>
+<pre class="snippet">{{.Provider.CallbackURL}}</pre>
+<p>Client secret: {{if eq .Provider.SecretStatus "ok"}}<span class="badge clean">resolves</span>
+   {{else}}<span class="badge bad">does not resolve</span> {{.Provider.SecretStatus}}{{end}}
+   · Linked accounts: {{.Provider.LinkedAccounts}}
+   · Created {{when .Provider.CreatedAt}}, updated {{when .Provider.UpdatedAt}}</p>
+<p class="muted">Sign-in through this provider arrives in the next tulli release (spec §5.4); this page prepares it.</p>
+
+<fieldset>
+  <legend>Edit</legend>
+  <form method="post" action="/oidc-providers/{{.Provider.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "oidcfields" (dict "Form" .Form "Types" .Types)}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+</fieldset>
+
+<fieldset>
+  <legend>Delete</legend>
+  {{if .Provider.LinkedAccounts}}
+  <p class="muted">{{.Provider.LinkedAccounts}} account(s) are linked to this provider, so it cannot be deleted. Disable it instead:
+     its accounts then keep being offboarded by the sign-in window.</p>
+  {{else}}
+  <form method="post" action="/oidc-providers/{{.Provider.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Delete provider</button>
+  </form>
+  {{end}}
+</fieldset>
+{{end}}
+{{end}}

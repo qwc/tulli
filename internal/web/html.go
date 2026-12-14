@@ -63,12 +63,15 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
 		if p == "webhooks" || p == "webhook" {
 			files = append(files, "templates/webhookform.html") // the shared create/edit fields
+		}
+		if p == "oidcproviders" || p == "oidcprovider" {
+			files = append(files, "templates/oidcform.html")
 		}
 		if p == "repo" || p == "triage" {
 			files = append(files, "templates/categories.html") // the category badges

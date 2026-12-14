@@ -302,6 +302,73 @@ func (q *Queries) CountLiveCredentials(ctx context.Context, userID int64) (int32
 	return n, err
 }
 
+const createOIDCProvider = `-- name: CreateOIDCProvider :one
+INSERT INTO oidc_providers (slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim,
+    allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+RETURNING id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at
+`
+
+type CreateOIDCProviderParams struct {
+	Slug                string
+	Name                string
+	Type                string
+	Issuer              string
+	TenantID            string
+	ClientID            string
+	SecretRef           string
+	Scopes              []string
+	GroupsClaim         string
+	Allowed             []string
+	RoleMap             []byte
+	TrustedEmailDomains []string
+	RequireMfa          bool
+	MaxSigninAgeS       int64
+	Enabled             bool
+}
+
+func (q *Queries) CreateOIDCProvider(ctx context.Context, arg CreateOIDCProviderParams) (OidcProvider, error) {
+	row := q.db.QueryRow(ctx, createOIDCProvider,
+		arg.Slug,
+		arg.Name,
+		arg.Type,
+		arg.Issuer,
+		arg.TenantID,
+		arg.ClientID,
+		arg.SecretRef,
+		arg.Scopes,
+		arg.GroupsClaim,
+		arg.Allowed,
+		arg.RoleMap,
+		arg.TrustedEmailDomains,
+		arg.RequireMfa,
+		arg.MaxSigninAgeS,
+		arg.Enabled,
+	)
+	var i OidcProvider
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Type,
+		&i.Issuer,
+		&i.TenantID,
+		&i.ClientID,
+		&i.SecretRef,
+		&i.Scopes,
+		&i.GroupsClaim,
+		&i.Allowed,
+		&i.RoleMap,
+		&i.TrustedEmailDomains,
+		&i.RequireMfa,
+		&i.MaxSigninAgeS,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createToken = `-- name: CreateToken :one
 
 INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at)
@@ -467,6 +534,20 @@ DELETE FROM account_links WHERE user_id = $1 AND used_at IS NULL
 func (q *Queries) DeleteUnusedAccountLinks(ctx context.Context, userID int64) error {
 	_, err := q.db.Exec(ctx, deleteUnusedAccountLinks, userID)
 	return err
+}
+
+const deleteUnusedOIDCProvider = `-- name: DeleteUnusedOIDCProvider :execrows
+DELETE FROM oidc_providers p
+WHERE p.id = $1
+  AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.provider = 'oidc:' || p.slug)
+`
+
+func (q *Queries) DeleteUnusedOIDCProvider(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteUnusedOIDCProvider, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteWebhook = `-- name: DeleteWebhook :execrows
@@ -1214,6 +1295,51 @@ func (q *Queries) ListHeldRefUpdates(ctx context.Context) ([]RefUpdate, error) {
 	return items, nil
 }
 
+const listOIDCProviders = `-- name: ListOIDCProviders :many
+
+SELECT id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at FROM oidc_providers ORDER BY id
+`
+
+// OIDC providers (spec §5.4).
+func (q *Queries) ListOIDCProviders(ctx context.Context) ([]OidcProvider, error) {
+	rows, err := q.db.Query(ctx, listOIDCProviders)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OidcProvider
+	for rows.Next() {
+		var i OidcProvider
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.Type,
+			&i.Issuer,
+			&i.TenantID,
+			&i.ClientID,
+			&i.SecretRef,
+			&i.Scopes,
+			&i.GroupsClaim,
+			&i.Allowed,
+			&i.RoleMap,
+			&i.TrustedEmailDomains,
+			&i.RequireMfa,
+			&i.MaxSigninAgeS,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPendingTriage = `-- name: ListPendingTriage :many
 SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity
 FROM triage tr
@@ -1559,6 +1685,66 @@ UPDATE repos SET deleted_at = NOW() WHERE id = $1
 func (q *Queries) MarkRepoDeleted(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markRepoDeleted, id)
 	return err
+}
+
+const oIDCProviderByID = `-- name: OIDCProviderByID :one
+SELECT id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at FROM oidc_providers WHERE id = $1
+`
+
+func (q *Queries) OIDCProviderByID(ctx context.Context, id int64) (OidcProvider, error) {
+	row := q.db.QueryRow(ctx, oIDCProviderByID, id)
+	var i OidcProvider
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Type,
+		&i.Issuer,
+		&i.TenantID,
+		&i.ClientID,
+		&i.SecretRef,
+		&i.Scopes,
+		&i.GroupsClaim,
+		&i.Allowed,
+		&i.RoleMap,
+		&i.TrustedEmailDomains,
+		&i.RequireMfa,
+		&i.MaxSigninAgeS,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const oIDCProviderBySlug = `-- name: OIDCProviderBySlug :one
+SELECT id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at FROM oidc_providers WHERE slug = $1
+`
+
+func (q *Queries) OIDCProviderBySlug(ctx context.Context, slug string) (OidcProvider, error) {
+	row := q.db.QueryRow(ctx, oIDCProviderBySlug, slug)
+	var i OidcProvider
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Type,
+		&i.Issuer,
+		&i.TenantID,
+		&i.ClientID,
+		&i.SecretRef,
+		&i.Scopes,
+		&i.GroupsClaim,
+		&i.Allowed,
+		&i.RoleMap,
+		&i.TrustedEmailDomains,
+		&i.RequireMfa,
+		&i.MaxSigninAgeS,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const openRefUpdateForRef = `-- name: OpenRefUpdateForRef :one
@@ -2266,6 +2452,72 @@ func (q *Queries) TriageByID(ctx context.Context, id int64) (TriageByIDRow, erro
 	row := q.db.QueryRow(ctx, triageByID, id)
 	var i TriageByIDRow
 	err := row.Scan(&i.RepoID, &i.Ref, &i.SourceID)
+	return i, err
+}
+
+const updateOIDCProvider = `-- name: UpdateOIDCProvider :one
+UPDATE oidc_providers SET name = $2, issuer = $3, tenant_id = $4, client_id = $5, secret_ref = $6, scopes = $7,
+    groups_claim = $8, allowed = $9, role_map = $10, trusted_email_domains = $11, require_mfa = $12,
+    max_signin_age_s = $13, enabled = $14, updated_at = NOW()
+WHERE id = $1
+RETURNING id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at
+`
+
+type UpdateOIDCProviderParams struct {
+	ID                  int64
+	Name                string
+	Issuer              string
+	TenantID            string
+	ClientID            string
+	SecretRef           string
+	Scopes              []string
+	GroupsClaim         string
+	Allowed             []string
+	RoleMap             []byte
+	TrustedEmailDomains []string
+	RequireMfa          bool
+	MaxSigninAgeS       int64
+	Enabled             bool
+}
+
+func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProviderParams) (OidcProvider, error) {
+	row := q.db.QueryRow(ctx, updateOIDCProvider,
+		arg.ID,
+		arg.Name,
+		arg.Issuer,
+		arg.TenantID,
+		arg.ClientID,
+		arg.SecretRef,
+		arg.Scopes,
+		arg.GroupsClaim,
+		arg.Allowed,
+		arg.RoleMap,
+		arg.TrustedEmailDomains,
+		arg.RequireMfa,
+		arg.MaxSigninAgeS,
+		arg.Enabled,
+	)
+	var i OidcProvider
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Type,
+		&i.Issuer,
+		&i.TenantID,
+		&i.ClientID,
+		&i.SecretRef,
+		&i.Scopes,
+		&i.GroupsClaim,
+		&i.Allowed,
+		&i.RoleMap,
+		&i.TrustedEmailDomains,
+		&i.RequireMfa,
+		&i.MaxSigninAgeS,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 

@@ -33,6 +33,8 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/mail"
+	"codeberg.org/qwc/tulli/internal/oidc"
+	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 	"codeberg.org/qwc/tulli/internal/webhook"
@@ -85,6 +87,9 @@ type Store interface {
 	auth.TokenStore
 	// Webhooks (§5.2), see webhooks.go.
 	webhook.Store
+	// Sign-in providers (§5.4), see oidc_providers.go.
+	oidc.Store
+	ListExternalUsers(ctx context.Context, provider string) ([]auth.ExternalUser, error)
 }
 
 type Server struct {
@@ -99,10 +104,11 @@ type Server struct {
 	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
 	passwords     auth.Chain        // password sign-in providers, in order (local first)
 	limiter       *loginLimiter
-	trustProxy    bool          // take the client IP from X-Forwarded-For (behind a reverse proxy)
-	mailer        mail.Sender   // nil = no mail; links are copied by hand
-	webhooks      WebhookTester // nil = webhooks can't be tested from here
-	rescanner     Rescanner     // nil = no rescans (#59)
+	trustProxy    bool               // take the client IP from X-Forwarded-For (behind a reverse proxy)
+	mailer        mail.Sender        // nil = no mail; links are copied by hand
+	webhooks      WebhookTester      // nil = webhooks can't be tested from here
+	oidcSecrets   secretref.Resolver // resolves provider secret_refs (status only, in this PR)
+	rescanner     Rescanner          // nil = no rescans (#59)
 	// defaultBranch reads a mirror's HEAD branch for the ref categories
 	// (spec §6.6); nil or an error = unknown (main/master count as default).
 	defaultBranch func(ctx context.Context, mirrorPath string) (string, error)
@@ -141,6 +147,7 @@ func New(store Store, authr auth.Authenticator, adminToken string, sessionSecret
 		log:           log,
 		passwords:     auth.Chain{auth.Local{Store: store}},
 		limiter:       newLoginLimiter(),
+		oidcSecrets:   secretref.Resolver{EnvPrefix: oidc.SecretEnvPrefix},
 	}
 }
 
@@ -207,6 +214,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingGet))
 	mux.HandleFunc("PUT /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingPut))
 	mux.HandleFunc("DELETE /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingDelete))
+	mux.HandleFunc("GET /api/oidc-providers", s.guard(auth.RoleAdmin, s.apiOIDCProvidersList))
+	mux.HandleFunc("POST /api/oidc-providers", s.guard(auth.RoleAdmin, s.apiOIDCProviderCreate))
+	mux.HandleFunc("GET /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderGet))
+	mux.HandleFunc("PUT /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderPut))
+	mux.HandleFunc("DELETE /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderDelete))
 	mux.HandleFunc("GET /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhooksList))
 	mux.HandleFunc("POST /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhookCreate))
 	mux.HandleFunc("GET /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookGet))
@@ -262,6 +274,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /settings", s.guardHTML(auth.RoleAdmin, s.settingsPage))
 	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.settingUpdate))
 	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.settingReset))
+	mux.HandleFunc("GET /oidc-providers", s.guardHTML(auth.RoleAdmin, s.oidcProvidersPage))
+	mux.HandleFunc("POST /oidc-providers", s.guardHTML(auth.RoleAdmin, s.oidcProvidersCreate))
+	mux.HandleFunc("GET /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderPage))
+	mux.HandleFunc("POST /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderUpdate))
+	mux.HandleFunc("POST /oidc-providers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.oidcProviderDelete))
 	mux.HandleFunc("GET /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksPage))
 	mux.HandleFunc("POST /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksCreate))
 	mux.HandleFunc("GET /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookPage))
