@@ -899,10 +899,13 @@ serves discovery and JWKS and signs tokens, and a fake GitHub API:
 
 **PRs:** (1) provider objects: table, API, admin page, `tullictl`; (2) OIDC
 sign-in for `oidc`, `entra`, `google`, with the admin SSO-link action; (3)
-`github`; (4) the sign-in window: sweep, UI notice, mail and the git
-warnings (the HTTP side-band writer is its own commit with real-git tests:
-v0/v1/v2 clients, shallow and partial clones, `ls-remote`, and a truncated
-stream). (1) and (2) can merge before anyone enables a provider.
+`github`; (4) the sign-in window: sweep, UI notice, mail, the SSH warning and
+the explanatory refusal after expiry; (5) **last, on its own**: the HTTP
+side-band writer, with real-git tests (v0/v1/v2 clients, shallow and partial
+clones, `ls-remote`, a truncated stream). Everything before it works without
+it; if it proves unworkable, only (5) is dropped and HTTP users rely on the UI,
+the mail and the refusal message. (1) and (2) can merge before anyone
+enables a provider.
 
 **Decided** (2026-12-14): Entra accounts key on `oid` (stable across app
 re-registrations); converting a local account to SSO is an admin action only;
