@@ -531,7 +531,7 @@ CREATE INDEX webhook_deliveries_due ON webhook_deliveries (next_attempt_at)
     WHERE state = 'pending';
 ```
 
-### 5.3 Runtime settings (proposed 2026-12-14)
+### 5.3 Runtime settings (decided 2026-12-14)
 
 An admin of a running instance should not have to edit startup variables and
 restart to change which hosts tulli mirrors or which addresses it hands out.
@@ -654,16 +654,54 @@ event. No setting value is a secret, so logging the values is fine.
   reported.
 - The store contract runs on Mem and on real PG.
 
-**Open questions** for this round:
-1. *Pinning.* Should an operator who manages tulli from Ansible or Terraform
-   be able to lock a key to its env value, so the UI cannot override it? One
-   way is `TULLI_SETTINGS_LOCKED=upstream_hosts,…`, which makes the key
-   read-only in the API (`409`). Proposed: not in v1, add it when someone asks.
-2. Is `refresh_cooldown` in or out of the first cut? Proposed: in. It is
-   policy that admins tune, and the per-repo override already exists.
-3. Should the production-mode change (fail closed instead of refuse to start)
-   happen, or should `TULLI_UPSTREAM_HOSTS` stay required at boot? Proposed:
-   fail closed, so a fresh instance can be configured entirely from the UI.
+**Vanity import hosts.** The host to allow is the one git talks to, which is
+not always the one in an import path. `golang.org/x/mod` with
+`GOPROXY=direct` reads a `go-import` meta tag and then runs git against
+`go.googlesource.com`. That host goes into `upstream_hosts`; `golang.org` alone
+does nothing. The settings page says so next to the host list.
+
+**Keeping developer configs current.** `/setup` and `/setup/tulli.gitconfig`
+are built on every request, so they follow the settings immediately. A copy a
+developer already saved does not. A removed host fails visibly: the old
+`insteadOf` still sends the fetch to tulli, and the gate refuses it with its
+message. **An added host fails silently**: the stale copy has no rule for it,
+so git fetches straight upstream, unscanned. Refreshing must therefore be
+cheap:
+- `GET /setup/tulli.gitconfig` accepts a `git`-scoped token as a bearer token,
+  besides the session and the `api:read` scope. The fragment holds no secret,
+  and a token that may fetch through tulli may read where to fetch.
+- `/setup` shows a refresh one-liner that reproduces the current choices
+  (transport, bypass prefixes) and reads the token from the git credential
+  helper, where the HTTPS step already put it:
+
+  ```sh
+  curl -fsS -o ~/.config/git/tulli.gitconfig \
+    -H "Authorization: Bearer $(printf 'url=https://git.tulli.example\n\n' | GIT_TERMINAL_PROMPT=0 git credential fill | sed -n 's/^password=//p')" \
+    'https://tulli.example/setup/tulli.gitconfig?bypass=github.com%2Fmyorg'
+  ```
+
+  It is safe to rerun from cron or a dotfiles script.
+- The fragment starts with a marker comment naming the allowed hosts and a
+  short revision: the first 12 hex digits of the SHA-256 of the rest of the
+  fragment. `/setup` shows the current revision, so a developer can compare it
+  with the first line of their file. The revision needs no storage.
+- An admin who wants a notice when a host is added can route the
+  `setting.update` audit event to a team room through an `audit` webhook
+  (§5.2). No new code.
+
+**Decided** (2026-12-14):
+1. *Pinning* a key to its env value (read-only in the API) is not in v1. Add
+   `TULLI_SETTINGS_LOCKED=key,…` (API `409`) when someone asks.
+2. `refresh_cooldown` is in the first cut. The refresher reads it from the
+   provider on every tick.
+3. Production mode no longer refuses to start without `TULLI_UPSTREAM_HOSTS`.
+   No value at all fails closed (no host mirrored, a log warning at boot, a
+   banner on the admin pages), so a fresh instance can be configured entirely
+   from the UI.
+
+**Later (addon):** paste any text, such as a `go mod download -x` log, a lock
+file or a CI log, into the settings page, and tulli extracts the hosts it names
+and offers them as additions. Only a suggestion; the admin still saves.
 
 ```sql
 CREATE TABLE settings (
