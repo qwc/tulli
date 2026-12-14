@@ -343,7 +343,7 @@ hostname). Without it, a copied link uses the host the admin's browser used.
 - Until then, the account PRs log audit events through `slog` with an
   `event.action` attribute, so the logging PR only changes the format.
 
-**Later:** LDAP and OIDC (6e), then TOTP. The login flow is built as a sequence
+**Later:** LDAP and OIDC (6e; OIDC in §5.4), then TOTP. The login flow is built as a sequence
 of steps from the start, so a second factor slots in after the password.
 
 **Schema sketch.**
@@ -712,6 +712,177 @@ CREATE TABLE settings (
     updated_by  TEXT NOT NULL,              -- actor name (the bootstrap admin has no user row)
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+```
+
+### 5.4 OIDC and GitHub sign-in (proposed 2026-12-14)
+
+People sign in through an identity provider instead of a tulli password. The
+first providers are **Microsoft Entra ID** (work), **Google**, **GitHub** and
+**Forgejo** (homelab). Local accounts stay for break-glass admins, robots and
+small installs (§5.1). LDAP is unchanged.
+
+**A provider is a stored object** (IaC guardrail, #50), like a webhook (§5.2).
+Each one is a row with a stable ID, managed through the API and an admin page.
+The client secret is never stored, only referenced.
+
+| Field | Meaning |
+|---|---|
+| `slug` | URL part (`entra`, `github`), unique and immutable; also the identity namespace (`oidc:<slug>`) |
+| `name` | label on the sign-in button ("Sign in with Contoso") |
+| `type` | `oidc` (generic: Forgejo, Keycloak, Authentik), `entra`, `google` or `github`; the type sets the defaults below |
+| `issuer` | OIDC issuer URL (discovery at `/.well-known/openid-configuration`); `entra`: built from `tenant_id`; `google`: fixed; `github`: the API base, `https://api.github.com` unless GitHub Enterprise Server |
+| `tenant_id` | `entra` only: the directory (tenant) ID. `common` and `organizations` are refused |
+| `client_id` | the app registration's client ID |
+| `secret_ref` | `env:TULLI_OIDC_SECRET_<NAME>` or `file:<name>` in `TULLI_OIDC_SECRETS_DIR`, resolved like webhook secrets |
+| `scopes` | extra scopes on top of the type's (e.g. `groups` for Forgejo) |
+| `groups_claim` | the claim the access rules read; defaults: `oidc` `groups`, `entra` `roles` (app roles), `google` none, `github` org/team membership |
+| `allowed` | values of `groups_claim` that may sign in (any one is enough); `google`: hosted domains (`hd`); `github`: `org` or `org/team` |
+| `role_map` | `{"admin": [...], "reviewer": [...]}`: values that grant a role; the highest match wins, otherwise `viewer` |
+| `trusted_email_domains` | email domains the provider is authoritative for (see linking) |
+| `require_mfa` | refuse a sign-in whose `amr` claim lacks `mfa` (Entra sets it; useful when the IdP's conditional access is not under our control) |
+| `max_signin_age` | offboarding window, default `720h` (30 days); `0` = off (see below) |
+| `enabled` | a disabled provider shows no button and refuses callbacks |
+
+API (admin only), idempotent, returning what it accepts: `GET/POST
+/api/oidc-providers`, `GET/PUT/DELETE /api/oidc-providers/{id}`. `slug` and
+`type` cannot change. Deleting a provider that still has linked accounts is
+refused (`409`); disable it instead, so its accounts keep being offboarded by
+the window. `tullictl oidc-providers | oidc-provider-set <file.json> |
+oidc-provider-rm <id>`.
+
+**Access is restricted by default where the provider is public.** Anyone has a
+Google or GitHub account, so `google` needs at least one `allowed` hosted
+domain and `github` at least one `allowed` org or team; saving without one is
+refused. `oidc` and `entra` may leave `allowed` empty: then the IdP's own
+assignment decides (Entra: "assignment required" on the enterprise app), and
+everyone it lets through gets `viewer` unless `role_map` says more.
+
+**The flow** is the authorization code flow with PKCE (S256), `state` and
+`nonce`, as a confidential client.
+1. `GET /login/oidc/{slug}?return=/path` sets a short-lived (10 min) cookie,
+   HMAC-signed with the session secret, holding state, nonce, PKCE verifier,
+   slug and the return path (local paths only), and redirects to the IdP.
+2. `GET /login/oidc/{slug}/callback` checks `state` against the cookie and
+   clears it, exchanges the code with the verifier, and verifies the ID token:
+   signature from the provider's JWKS (asymmetric algorithms only), `iss`,
+   `aud` = client ID, `exp`, `nonce`. `entra`: `tid` must equal `tenant_id`.
+   `github` has no ID token: the access token reads `GET /user` (numeric `id`),
+   `GET /user/emails` (primary and verified) and the org/team membership the
+   access rules need (scopes `read:user user:email read:org`).
+3. Access rules (`allowed`, `require_mfa`), then account linking (below), then
+   a normal tulli session (`{uid, epoch, exp}`, §5.1). The login is audited
+   with the provider slug; a refusal is audited with its reason but shows the
+   person one generic message.
+
+The redirect URI is `public_web_url + /login/oidc/{slug}/callback`
+(§5.3). In production a provider cannot be enabled while `public_web_url` is
+unset; outside production the request's host stands in.
+
+**Subject.** The identity is `(oidc:<slug>, subject)` in `user_identities`
+(§5.1, as for LDAP). `oidc`/`google`: `sub`. `entra`: `oid` (stable for the
+person across app registrations in the tenant; `sub` changes if the app is
+re-registered). `github`: the numeric user `id` (logins can be renamed).
+
+**Linking on first sign-in** follows the LDAP rules:
+- Known subject → that account. Name, email and (with a `role_map`) role are
+  re-synced on every sign-in.
+- Unknown subject → look for an account with the person's email, but only if
+  the email is **verified**: `email_verified` is true (`oidc`, `google`), it is
+  GitHub's primary verified email, or its domain is in
+  `trusted_email_domains`. Entra sends no `email_verified`, so for `entra` the
+  trusted domains are what allows linking (and the `email` claim must be
+  present; `preferred_username` is never used as an email).
+- A found account that is a robot, has a local password, or is linked to
+  another source (LDAP or another provider) is **refused**, never taken over.
+  Otherwise the identity is linked to it.
+- No account → one is created (`auth_source = oidc`), if the access rules
+  allowed the sign-in. An unverified email that collides with an existing
+  account is refused.
+- Without a `role_map` the role is set once (`viewer`) and then managed by
+  admins; with one, the IdP decides on every sign-in (an admin's manual change
+  is overwritten, as with LDAP groups).
+
+**Offboarding: the sign-in window.** OIDC has no directory tulli can read, so
+someone who leaves would keep their git and API tokens. Every successful IdP
+sign-in records `user_identities.last_login_at`. A sweep (hourly) disables
+OIDC accounts whose last sign-in through their provider is older than the
+provider's `max_signin_age`, with reason `stale`. Disabling stops tokens and
+SSH keys and ends sessions (§5.1). The next successful IdP sign-in re-enables
+a `stale` disable, never an `admin` one. A person who uses only git, never the
+web UI, therefore has to sign in once a month; the Account page shows when
+their window ends, and a mail goes out 7 days before (with SMTP). Like the
+LDAP sync, the sweep refuses to newly disable more than half of more than 5
+accounts in one run (a provider misconfiguration must not lock everyone out
+at once). A stored refresh-token check or SCIM can come later.
+
+**MFA.** OIDC accounts get their second factor from the IdP (`require_mfa`
+enforces it per provider). TOTP (next) is for local password accounts only.
+
+**Sign-in page.** One button per enabled provider above the email/password
+form, which stays for local accounts. Hiding the local form is a later
+option, not part of this.
+
+**Logout** ends the tulli session only. RP-initiated and back-channel logout
+are later.
+
+**Libraries:** `github.com/coreos/go-oidc/v3` (discovery, JWKS rotation, ID
+token verification) and `golang.org/x/oauth2` (code exchange, PKCE),
+vendored.
+
+**Tests** (security properties first), against an in-process fake IdP that
+serves discovery and JWKS and signs tokens, and a fake GitHub API:
+- refused: wrong or missing `state`, replayed callback, wrong `nonce`, `iss`,
+  `aud` or `tid`, expired token, `alg: none` and HS256 signed with the public
+  key, unknown key ID;
+- an unverified email does not link; a robot, a local-password account and an
+  LDAP account are not taken over; Entra without trusted domains does not link
+  by email;
+- `allowed` and `require_mfa` refuse; `google` and `github` without
+  restrictions cannot be saved;
+- the return path cannot redirect off-site;
+- the sweep disables a stale account, its token stops working at once, a sign-in
+  re-enables it, an admin disable sticks, the guard refuses a mass disable;
+- provider CRUD: 404 after delete, 409 with linked accounts, admin only, secret
+  never returned resolved.
+
+**PRs:** (1) provider objects: table, API, admin page, `tullictl`; (2) OIDC
+sign-in for `oidc`, `entra`, `google`; (3) `github`; (4) the sign-in window
+sweep and mail. (1) and (2) can merge before anyone enables a provider.
+
+**Open questions** for this round:
+1. Entra subject: `oid` (proposed; survives re-registering the app) or the
+   standard `sub`?
+2. Should an admin be able to convert an existing local account to SSO, i.e.
+   link it to a provider and drop its password? Proposed: yes, as an explicit
+   admin action on the Users page and API, in PR (2). Automatic takeover stays
+   refused.
+3. Default `max_signin_age` of 30 days: right for you, given that git-only
+   users must open the web UI once a month?
+
+```sql
+CREATE TABLE oidc_providers (
+    id                     BIGSERIAL PRIMARY KEY,
+    slug                   TEXT NOT NULL UNIQUE,
+    name                   TEXT NOT NULL,
+    type                   TEXT NOT NULL CHECK (type IN ('oidc','entra','google','github')),
+    issuer                 TEXT NOT NULL DEFAULT '',
+    tenant_id              TEXT NOT NULL DEFAULT '',
+    client_id              TEXT NOT NULL,
+    secret_ref             TEXT NOT NULL,
+    scopes                 TEXT[] NOT NULL DEFAULT '{}',
+    groups_claim           TEXT NOT NULL DEFAULT '',
+    allowed                TEXT[] NOT NULL DEFAULT '{}',
+    role_map               JSONB NOT NULL DEFAULT '{}',
+    trusted_email_domains  TEXT[] NOT NULL DEFAULT '{}',
+    require_mfa            BOOLEAN NOT NULL DEFAULT FALSE,
+    max_signin_age         INTERVAL NOT NULL DEFAULT '720 hours',
+    enabled                BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at             TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at             TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+ALTER TABLE user_identities ADD COLUMN last_login_at TIMESTAMPTZ;
+-- users.auth_source gains 'oidc'; users.disabled_reason gains 'stale'.
 ```
 
 ---
