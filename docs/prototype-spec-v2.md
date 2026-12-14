@@ -627,7 +627,8 @@ The UI asks for confirmation and names how many mirrored repos sit on hosts
 that would no longer be allowed. The API does not ask; its caller is assumed to
 know what it is doing.
 
-**UI.** An admin page, `/admin/settings`, shows one row per key:
+**UI.** An admin page, `/settings` (next to `/users` and `/webhooks`), shows
+one row per key:
 - the effective value,
 - a source badge (`stored`, `env` or `default`, plus `invalid`),
 - the env value next to it, for comparison,
@@ -639,9 +640,10 @@ of naming the env variable.
 **tullictl:** `settings`, `setting KEY`, `setting-set KEY VALUE`,
 `setting-reset KEY`.
 
-**Audit and webhooks:** `setting.update` and `setting.reset`, each with key, old
-and new value and actor. They go to the audit log and so to the `audit` webhook
-event. No setting value is a secret, so logging the values is fine.
+**Audit and webhooks:** actions `setting-update` and `setting-reset` (written
+only on a real change), with `tulli.setting.key`, `.old`, `.new` and the
+actor. They go to the audit log and so to the `audit` webhook event. No
+setting value is a secret, so logging the values is fine.
 
 **Tests** (security properties first):
 - Removing a host through the API blocks the next fetch from it, with no
@@ -686,7 +688,7 @@ cheap:
   fragment. `/setup` shows the current revision, so a developer can compare it
   with the first line of their file. The revision needs no storage.
 - An admin who wants a notice when a host is added can route the
-  `setting.update` audit event to a team room through an `audit` webhook
+  `setting-update` audit event to a team room through an `audit` webhook
   (§5.2). No new code.
 
 **Decided** (2026-12-14):
