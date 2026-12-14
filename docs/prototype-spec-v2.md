@@ -202,6 +202,13 @@ Two distinct channels, mapped to two needs:
   surface to the git-serving process to carry this (that would bleed the web
   concern onto the public git port); the notice waits for its proper channels.
 
+  **Update (§5.4, 2026-12-14):** a narrow way in under Strategy A after all.
+  A writer that understands only the pkt-line framing of a protocol v2
+  `fetch` response inserts one band-2 packet before its final flush and
+  otherwise passes the stream through byte for byte. It adds no surface to
+  the git port. It first carries the sign-in window warning; the hidden-refs
+  notice can follow on it.
+
 ---
 
 ## 4. The "transparent" seam: configure the fetcher, not the manifest
@@ -714,7 +721,7 @@ CREATE TABLE settings (
 );
 ```
 
-### 5.4 OIDC and GitHub sign-in (proposed 2026-12-14)
+### 5.4 OIDC and GitHub sign-in (decided 2026-12-14)
 
 People sign in through an identity provider instead of a tulli password. The
 first providers are **Microsoft Entra ID** (work), **Google**, **GitHub** and
@@ -795,6 +802,14 @@ re-registered). `github`: the numeric user `id` (logins can be renamed).
 - A found account that is a robot, has a local password, or is linked to
   another source (LDAP or another provider) is **refused**, never taken over.
   Otherwise the identity is linked to it.
+- **Converting a local account to SSO is an admin action only.** The person
+  asks an admin; there is no self-service path. The admin marks the account
+  for one provider (`PUT /api/users/{id}/sso-link {"provider_id": …}`, `GET`
+  and `DELETE` to read and cancel; the Users page has the same). The mark is
+  valid for 7 days. The person's next sign-in through that provider links the
+  identity if its email is verified (as above) and equals the account's email;
+  then the password is removed, the session epoch is bumped and the mark
+  cleared. Audited as `user-sso-link` (mark) and `user-sso-linked` (done).
 - No account → one is created (`auth_source = oidc`), if the access rules
   allowed the sign-in. An unverified email that collides with an existing
   account is refused.
@@ -806,14 +821,45 @@ re-registered). `github`: the numeric user `id` (logins can be renamed).
 someone who leaves would keep their git and API tokens. Every successful IdP
 sign-in records `user_identities.last_login_at`. A sweep (hourly) disables
 OIDC accounts whose last sign-in through their provider is older than the
-provider's `max_signin_age`, with reason `stale`. Disabling stops tokens and
-SSH keys and ends sessions (§5.1). The next successful IdP sign-in re-enables
-a `stale` disable, never an `admin` one. A person who uses only git, never the
-web UI, therefore has to sign in once a month; the Account page shows when
-their window ends, and a mail goes out 7 days before (with SMTP). Like the
-LDAP sync, the sweep refuses to newly disable more than half of more than 5
+provider's `max_signin_age` (default 30 days), with reason `stale`. Disabling
+stops tokens and SSH keys and ends sessions (§5.1). The next successful IdP
+sign-in re-enables a `stale` disable, never an `admin` one. Like the LDAP
+sync, the sweep refuses to newly disable more than half of more than 5
 accounts in one run (a provider misconfiguration must not lock everyone out
 at once). A stored refresh-token check or SCIM can come later.
+
+A person who uses only git, never the web UI, therefore has to sign in once a
+month. They are told where they look:
+- **In the UI:** the Account and Tokens pages state the rule and the date:
+  "Your access through *Contoso* lasts until 2027-01-13. Sign in before then;
+  your git tokens and SSH keys stop working after it." From 7 days before, it
+  is a warning banner on every page.
+- **By mail** (with SMTP), once, 7 days before.
+- **In git's own output**, on every fetch authenticated as that person (token
+  or SSH key) in the last 7 days:
+
+  ```
+  remote: tulli: your access ends on 2027-01-13 (no sign-in for 23 days).
+  remote: tulli: sign in at https://tulli.example/login to keep git working.
+  ```
+
+  Over SSH, tulli writes these lines to the session's stderr before it starts
+  `git-upload-pack`; git shows remote stderr to the user and the protocol
+  stream is untouched. Over HTTP, tulli hands the response to `git
+  http-backend`, so it cannot prepend text (§3.3). Instead a small writer
+  wraps the response of a protocol v2 `fetch` command, which is framed in
+  pkt-lines with side-band data, and inserts one band-2 packet (progress,
+  shown as `remote:`) just before the final flush packet. It inserts nothing
+  if the request is not a v2 fetch, if the framing is anything other than
+  expected, or if the stream ends early; the response then passes through
+  byte for byte. The same writer later carries the deferred hidden-refs notice
+  of §3.3.
+- **After the window,** a fetch with the disabled person's token or key gets a
+  clear refusal instead of a generic authentication failure: an `ERR` packet
+  on `info/refs` (HTTP) or stderr plus a non-zero exit (SSH), as for blocks
+  (§3.3): "tulli: your access ended on 2027-01-13 because you have not signed
+  in for 30 days. Sign in at https://tulli.example/login to restore it." Only
+  `stale` disables say this; an `admin` disable gets the generic refusal.
 
 **MFA.** OIDC accounts get their second factor from the IdP (`require_mfa`
 enforces it per provider). TOTP (next) is for local password accounts only.
@@ -842,22 +888,26 @@ serves discovery and JWKS and signs tokens, and a fake GitHub API:
 - the return path cannot redirect off-site;
 - the sweep disables a stale account, its token stops working at once, a sign-in
   re-enables it, an admin disable sticks, the guard refuses a mass disable;
+- the git warning appears over SSH and HTTP in the last 7 days and never for
+  anonymous or other users' fetches; with it, clones are byte-identical in
+  content (real git verifies the pack); a stale disable gets the explanatory
+  refusal, an admin disable the generic one;
+- SSO conversion: only with an admin's mark, only for its provider, only with
+  a matching verified email, only within 7 days; the password is gone after;
 - provider CRUD: 404 after delete, 409 with linked accounts, admin only, secret
   never returned resolved.
 
 **PRs:** (1) provider objects: table, API, admin page, `tullictl`; (2) OIDC
-sign-in for `oidc`, `entra`, `google`; (3) `github`; (4) the sign-in window
-sweep and mail. (1) and (2) can merge before anyone enables a provider.
+sign-in for `oidc`, `entra`, `google`, with the admin SSO-link action; (3)
+`github`; (4) the sign-in window: sweep, UI notice, mail and the git
+warnings (the HTTP side-band writer is its own commit with real-git tests:
+v0/v1/v2 clients, shallow and partial clones, `ls-remote`, and a truncated
+stream). (1) and (2) can merge before anyone enables a provider.
 
-**Open questions** for this round:
-1. Entra subject: `oid` (proposed; survives re-registering the app) or the
-   standard `sub`?
-2. Should an admin be able to convert an existing local account to SSO, i.e.
-   link it to a provider and drop its password? Proposed: yes, as an explicit
-   admin action on the Users page and API, in PR (2). Automatic takeover stays
-   refused.
-3. Default `max_signin_age` of 30 days: right for you, given that git-only
-   users must open the web UI once a month?
+**Decided** (2026-12-14): Entra accounts key on `oid` (stable across app
+re-registrations); converting a local account to SSO is an admin action only;
+the window defaults to 30 days and is announced in the UI, by mail and in
+git's output (above).
 
 ```sql
 CREATE TABLE oidc_providers (
@@ -882,6 +932,13 @@ CREATE TABLE oidc_providers (
 );
 
 ALTER TABLE user_identities ADD COLUMN last_login_at TIMESTAMPTZ;
+
+CREATE TABLE sso_link_marks (                     -- admin: convert a local account to SSO
+    user_id      BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    provider_id  BIGINT NOT NULL REFERENCES oidc_providers(id) ON DELETE CASCADE,
+    created_by   BIGINT REFERENCES users(id) ON DELETE SET NULL,
+    expires_at   TIMESTAMPTZ NOT NULL
+);
 -- users.auth_source gains 'oidc'; users.disabled_reason gains 'stale'.
 ```
 
