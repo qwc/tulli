@@ -531,6 +531,149 @@ CREATE INDEX webhook_deliveries_due ON webhook_deliveries (next_attempt_at)
     WHERE state = 'pending';
 ```
 
+### 5.3 Runtime settings (proposed 2026-12-14)
+
+An admin of a running instance should not have to edit startup variables and
+restart to change which hosts tulli mirrors or which addresses it hands out.
+The `settings.Provider` seam from #39 was built for this. Today its only
+implementation is `settings.Static`, filled from env at boot.
+
+**Rule: stored value > env value > built-in default.** The env value is the
+start value. A value an admin stores through the API or UI wins over it.
+Resetting the setting deletes the stored value, so the env value (or the
+default) applies again. Env stays fully supported: an instance configured only
+through env behaves exactly as today.
+
+**Only known keys, typed and validated.** The settings are a fixed registry in
+code, not a free-form key/value store. Each entry has:
+- a stable key (its ID for the API and a future Terraform resource),
+- a type,
+- the env variable it starts from,
+- a default,
+- the same parser and validator the env value goes through today.
+
+A value that fails validation is refused (`400`) and nothing is stored.
+
+| Key | Type | Env | Default |
+|---|---|---|---|
+| `upstream_hosts` | list of `host` or `host:port`, or `["*"]` | `TULLI_UPSTREAM_HOSTS` | unset (see below) |
+| `public_git_url` | `http(s)://host[:port][/prefix]` | `TULLI_PUBLIC_GIT_URL` | empty |
+| `public_ssh_url` | `ssh://user@host[:port]` | `TULLI_PUBLIC_SSH` | empty |
+| `public_web_url` | `http(s)://host[:port][/prefix]` | `TULLI_PUBLIC_WEB_URL` | empty |
+| `refresh_cooldown` | duration, ≥ 0 | `TULLI_REFRESH_COOLDOWN` | `72h` |
+
+`refresh_cooldown` is the instance default. The per-repo cooldown
+(`PUT /api/repos/{id}/cooldown`) still overrides it.
+
+**Stays env only.** Settings that need a restart anyway: listen addresses,
+`TULLI_DATABASE_URL`, `TULLI_DATA`, `TULLI_ENV`, log format, and the worker
+intervals (refresh tick, reconcile, backfill, trivy DB). LDAP and SMTP stay
+env for now. They can move here later key by key, with no change to the API
+shape. **Secrets never enter this table.** Passwords, tokens and the session
+secret stay in env vars or files.
+
+**API** (admin only; CSRF on the UI forms; every write audited):
+- `GET /api/settings` lists every key with its view.
+- `GET /api/settings/{key}` returns the view of one key. An unknown key is a
+  `404`.
+- `PUT /api/settings/{key}` with body `{"value": …}` stores the value and
+  returns the new view. It is idempotent: putting the same value again changes
+  nothing and writes no audit line.
+- `DELETE /api/settings/{key}` deletes the stored value, returns `204`, and is
+  idempotent. The key still exists afterwards: a GET returns `source: "env"`
+  or `"default"`, not a `404`.
+
+The view of a key:
+
+```json
+{"key": "upstream_hosts", "value": ["github.com", "gitlab.com"],
+ "source": "stored", "env_value": ["github.com"], "default": null,
+ "updated_by": "alice", "updated_at": "2026-12-14T10:00:00Z"}
+```
+
+For a future Terraform `tulli_setting` resource this maps directly. Create and
+update are a PUT, destroy is a DELETE. A read that returns `source` other than
+`stored` means the resource is gone. Values are JSON: lists are arrays,
+durations are Go duration strings (`"72h"`).
+
+**Propagation.** The provider keeps an immutable snapshot behind an atomic
+pointer, so the gate does no database read per fetch. A write swaps the
+snapshot in the same process before the API answers, so the next fetch sees the
+new value. A reload every minute picks up changes made by another replica or
+directly in the database. The refresher and `/setup` read through the provider
+on every use, so a change needs no restart.
+
+**Bad stored value at boot.** A newer tulli may validate more strictly than
+the one that stored the value. A stored value that no longer validates is
+skipped: tulli logs an error, the env value (or the default) applies, and the
+settings page marks the key `invalid` with the reason. tulli does not refuse to
+start, because fixing the value needs the running API.
+
+**`upstream_hosts` and production mode.** Today production mode refuses to
+start without `TULLI_UPSTREAM_HOSTS`. With a stored layer, an admin can set it
+from the UI after the first boot. So the rule becomes:
+- Production with no value at all (none stored, no env) **fails closed**. No
+  host is mirrored, the log warns at boot, and the admin pages show a banner
+  until a value is set.
+- `["*"]` stays the explicit way to allow any host.
+- Production refuses an empty list through the API. `*` is the only way to
+  opt out, and "nothing allowed" is the unset state above.
+- Outside production nothing changes: unset still means any host, with a
+  warning.
+
+**Removing a host** stops serving its mirrors at the next fetch. This is the known gap noted in
+`docs/IMPLEMENTATION.md`: the refresher keeps fetching them until they are removed (#24).
+The UI asks for confirmation and names how many mirrored repos sit on hosts
+that would no longer be allowed. The API does not ask; its caller is assumed to
+know what it is doing.
+
+**UI.** An admin page, `/admin/settings`, shows one row per key:
+- the effective value,
+- a source badge (`stored`, `env` or `default`, plus `invalid`),
+- the env value next to it, for comparison,
+- an edit form and a "reset to env" button.
+
+The placeholder on `/setup` for an unset public URL links to this page instead
+of naming the env variable.
+
+**tullictl:** `settings`, `setting KEY`, `setting-set KEY VALUE`,
+`setting-reset KEY`.
+
+**Audit and webhooks:** `setting.update` and `setting.reset`, each with key, old
+and new value and actor. They go to the audit log and so to the `audit` webhook
+event. No setting value is a secret, so logging the values is fine.
+
+**Tests** (security properties first):
+- Removing a host through the API blocks the next fetch from it, with no
+  restart.
+- Production with no value refuses every host.
+- A stored value wins over env, and a reset falls back to env.
+- An invalid value is refused and not stored.
+- A non-admin gets `403` on every write.
+- A stored value that no longer validates at boot falls back to env and is
+  reported.
+- The store contract runs on Mem and on real PG.
+
+**Open questions** for this round:
+1. *Pinning.* Should an operator who manages tulli from Ansible or Terraform
+   be able to lock a key to its env value, so the UI cannot override it? One
+   way is `TULLI_SETTINGS_LOCKED=upstream_hosts,…`, which makes the key
+   read-only in the API (`409`). Proposed: not in v1, add it when someone asks.
+2. Is `refresh_cooldown` in or out of the first cut? Proposed: in. It is
+   policy that admins tune, and the per-repo override already exists.
+3. Should the production-mode change (fail closed instead of refuse to start)
+   happen, or should `TULLI_UPSTREAM_HOSTS` stay required at boot? Proposed:
+   fail closed, so a fresh instance can be configured entirely from the UI.
+
+```sql
+CREATE TABLE settings (
+    key         TEXT PRIMARY KEY,           -- a registry key; unknown keys are refused in code
+    value       JSONB NOT NULL,
+    updated_by  TEXT NOT NULL,              -- actor name (the bootstrap admin has no user row)
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+```
+
 ---
 
 ## 6. Enforcement & quarantine model (repo + ref)
