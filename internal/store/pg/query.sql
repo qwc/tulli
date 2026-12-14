@@ -410,7 +410,7 @@ UPDATE users SET disabled_at = $2, disabled_reason = $3, session_epoch = session
 UPDATE users SET disabled_at = NULL, disabled_reason = NULL WHERE id = $1;
 
 -- name: ListExternalUsers :many
-SELECT user_id, subject FROM user_identities WHERE provider = $1 ORDER BY user_id;
+SELECT user_id, subject, last_login_at FROM user_identities WHERE provider = $1 ORDER BY user_id;
 
 -- Scoped tokens (§5.1).
 
@@ -563,3 +563,20 @@ RETURNING *;
 DELETE FROM oidc_providers p
 WHERE p.id = $1
   AND NOT EXISTS (SELECT 1 FROM user_identities i WHERE i.provider = 'oidc:' || p.slug);
+
+-- OIDC sign-in (spec §5.4).
+
+-- name: TouchExternalLogin :exec
+UPDATE user_identities SET last_login_at = $3 WHERE provider = $1 AND subject = $2;
+
+-- name: PutSSOMark :exec
+INSERT INTO sso_link_marks (user_id, provider_id, created_by, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET provider_id = EXCLUDED.provider_id, created_by = EXCLUDED.created_by,
+    expires_at = EXCLUDED.expires_at, created_at = NOW();
+
+-- name: SSOMarkByUser :one
+SELECT user_id, provider_id, created_by, expires_at FROM sso_link_marks WHERE user_id = $1;
+
+-- name: DeleteSSOMark :execrows
+DELETE FROM sso_link_marks WHERE user_id = $1;

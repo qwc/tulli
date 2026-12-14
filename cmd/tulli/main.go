@@ -63,6 +63,7 @@ type backend interface {
 	webhook.Store
 	settings.Store
 	oidc.Store
+	oidc.AccountStore
 }
 
 func envOr(key, def string) string {
@@ -362,6 +363,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
 			WithOIDCSecrets(envOr("TULLI_OIDC_SECRETS_DIR", secretref.DefaultDir)).
+			WithProduction(production).
 			WithRescanner(worker).
 			WithDefaultBranch(func(ctx context.Context, mirrorPath string) (string, error) {
 				ref, _, err := git.DefaultBranch(ctx, mirrorPath)

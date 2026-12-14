@@ -40,4 +40,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("Overrides", func(t *testing.T) { storetest.Overrides(t, s) })
 	t.Run("Settings", func(t *testing.T) { storetest.Settings(t, s) })
 	t.Run("OIDCProviders", func(t *testing.T) { storetest.OIDCProviders(t, s) })
+	t.Run("OIDCSignIn", func(t *testing.T) { storetest.OIDCSignIn(t, s) })
 }

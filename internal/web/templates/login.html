@@ -1,6 +1,10 @@
 {{define "content"}}
 <h1>Sign in</h1>
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
+{{if .Data.Providers}}
+<p>{{range .Data.Providers}}<a class="button primary" href="/login/oidc/{{.Slug}}{{if $.Data.Return}}?return={{$.Data.Return}}{{end}}">{{.Name}}</a> {{end}}</p>
+<p class="muted">Or with a tulli account:</p>
+{{end}}
 <form method="post" action="/login">
   <label for="login">Email or username</label>
   <input type="text" id="login" name="login" value="{{.Data.Login}}" autocomplete="username" autofocus required>

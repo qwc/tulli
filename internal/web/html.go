@@ -177,10 +177,18 @@ type loginView struct {
 	Error     string
 	Login     string // echoed back after a failure
 	Bootstrap bool   // show the bootstrap admin token field
+	Providers []loginProvider
+	Return    string // carried into the provider buttons
 }
 
+type loginProvider struct{ Slug, Name string }
+
 func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, status int, login, msg string) {
-	s.render(w, r, status, "login", auth.Anonymous, "Sign in", loginView{Error: msg, Login: login, Bootstrap: s.adminToken != ""})
+	v := loginView{Error: msg, Login: login, Bootstrap: s.adminToken != "", Return: safeReturn(r.URL.Query().Get("return"), "")}
+	for _, p := range s.signInProviders(r.Context()) {
+		v.Providers = append(v.Providers, loginProvider{Slug: p.Slug, Name: p.Name})
+	}
+	s.render(w, r, status, "login", auth.Anonymous, "Sign in", v)
 }
 
 func (s *Server) getLogin(w http.ResponseWriter, r *http.Request) {

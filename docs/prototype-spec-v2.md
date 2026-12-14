@@ -808,7 +808,8 @@ re-registered). `github`: the numeric user `id` (logins can be renamed).
 - **Converting a local account to SSO is an admin action only.** The person
   asks an admin; there is no self-service path. The admin marks the account
   for one provider (`PUT /api/users/{id}/sso-link {"provider_id": …}`, `GET`
-  and `DELETE` to read and cancel; the Users page has the same). The mark is
+  and `DELETE` to read and cancel; the Users page has the same; `tullictl
+  sso-link <user> <provider> | sso-link-show | sso-link-rm`). The mark is
   valid for 7 days. The person's next sign-in through that provider links the
   identity if its email is verified (as above) and equals the account's email;
   then the password is removed, the session epoch is bumped and the mark
@@ -943,9 +944,10 @@ CREATE TABLE sso_link_marks (                     -- admin: convert a local acco
     user_id      BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
     provider_id  BIGINT NOT NULL REFERENCES oidc_providers(id) ON DELETE CASCADE,
     created_by   BIGINT REFERENCES users(id) ON DELETE SET NULL,
-    expires_at   TIMESTAMPTZ NOT NULL
+    expires_at   TIMESTAMPTZ NOT NULL,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
--- users.auth_source gains 'oidc'; users.disabled_reason gains 'stale'.
+-- users.auth_source gains 'oidc' (PR 2); users.disabled_reason gains 'stale' (PR 4).
 ```
 
 ---

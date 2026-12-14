@@ -35,6 +35,17 @@
         <form method="post" action="/users/{{.UserID}}/password-link"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button type="submit">Set-password link</button>
         </form>
+        {{if .SSO}}
+        <div class="muted">SSO via {{.SSO.ProviderSlug}} {{if .SSO.Expired}}(mark expired){{else}}at the next sign-in, until {{when .SSO.ExpiresAt}}{{end}}</div>
+        <form method="post" action="/users/{{.UserID}}/sso-link/cancel"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit">Cancel SSO mark</button>
+        </form>
+        {{else if $.Data.Providers}}
+        <form method="post" action="/users/{{.UserID}}/sso-link"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <select name="provider_id">{{range $.Data.Providers}}<option value="{{.ID}}">{{.Name}}</option>{{end}}</select>
+          <button type="submit" title="The next sign-in through this provider with the same verified email links the account and removes its password (7 days)">Convert to SSO</button>
+        </form>
+        {{end}}
         {{end}}
       </td>
       <td>

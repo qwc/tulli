@@ -111,3 +111,73 @@ func OIDCProviders(t *testing.T, s OIDCStore) {
 		t.Error("deleted provider still readable")
 	}
 }
+
+// OIDCSignInStore is what signing in through a provider stores (spec §5.4).
+type OIDCSignInStore interface {
+	OIDCStore
+	oidc.AccountStore
+}
+
+// OIDCSignIn: last sign-in per identity, SSO marks (one per user, replaced,
+// cascaded away with their provider).
+func OIDCSignIn(t *testing.T, s OIDCSignInStore) {
+	ctx := context.Background()
+	p, err := s.CreateOIDCProvider(ctx, oidc.Provider{Slug: "signin", Name: "S", Type: oidc.TypeOIDC,
+		Issuer: "https://idp.example.org", ClientID: "c", SecretRef: "file:s", Scopes: []string{}, Allowed: []string{},
+		RoleMap: map[string][]string{}, TrustedEmailDomains: []string{}, GroupsClaim: "groups", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := s.CreateOIDCProvider(ctx, oidc.Provider{Slug: "signin2", Name: "S2", Type: oidc.TypeOIDC,
+		Issuer: "https://idp2.example.org", ClientID: "c", SecretRef: "file:s", Scopes: []string{}, Allowed: []string{},
+		RoleMap: map[string][]string{}, TrustedEmailDomains: []string{}, GroupsClaim: "groups", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	uid, err := s.CreateUser(ctx, auth.NewUser{Name: "Sam", Email: "sam@signin.example", Role: auth.RoleViewer, Kind: auth.KindHuman, Source: auth.SourceOIDC})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, _, _ := s.AccountByID(ctx, uid); a.Source != auth.SourceOIDC {
+		t.Errorf("source = %q, want oidc", a.Source)
+	}
+	if err := s.LinkExternalID(ctx, uid, p.IdentityProvider(), "sub-1"); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	if err := s.TouchExternalLogin(ctx, p.IdentityProvider(), "sub-1", at); err != nil {
+		t.Fatal(err)
+	}
+	list, err := s.ListExternalUsers(ctx, p.IdentityProvider())
+	if err != nil || len(list) != 1 || !list[0].LastLoginAt.Equal(at) {
+		t.Fatalf("external users = %+v, %v", list, err)
+	}
+
+	if _, ok, err := s.SSOMarkByUser(ctx, uid); err != nil || ok {
+		t.Fatalf("mark before = %v %v", ok, err)
+	}
+	exp := at.Add(oidc.SSOMarkTTL)
+	if err := s.PutSSOMark(ctx, oidc.SSOMark{UserID: uid, ProviderID: p.ID, ExpiresAt: exp}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.PutSSOMark(ctx, oidc.SSOMark{UserID: uid, ProviderID: q.ID, ExpiresAt: exp}); err != nil {
+		t.Fatal(err) // replaces
+	}
+	m, ok, err := s.SSOMarkByUser(ctx, uid)
+	if err != nil || !ok || m.ProviderID != q.ID || !m.ExpiresAt.Equal(exp) || m.CreatedBy != 0 {
+		t.Fatalf("mark = %+v %v %v", m, ok, err)
+	}
+	if _, err := s.DeleteOIDCProvider(ctx, q.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.SSOMarkByUser(ctx, uid); ok {
+		t.Error("the mark outlived its provider")
+	}
+	_ = s.PutSSOMark(ctx, oidc.SSOMark{UserID: uid, ProviderID: p.ID, ExpiresAt: exp})
+	if gone, err := s.DeleteSSOMark(ctx, uid); err != nil || !gone {
+		t.Errorf("delete = %v %v", gone, err)
+	}
+	if gone, _ := s.DeleteSSOMark(ctx, uid); gone {
+		t.Error("deleted twice")
+	}
+}

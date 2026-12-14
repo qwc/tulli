@@ -186,7 +186,7 @@ func (m *Mem) ListExternalUsers(_ context.Context, provider string) ([]auth.Exte
 	for k, uid := range m.extIDs {
 		p, subj, _ := strings.Cut(k, "\x00")
 		if p == provider {
-			out = append(out, auth.ExternalUser{UserID: uid, Subject: subj})
+			out = append(out, auth.ExternalUser{UserID: uid, Subject: subj, LastLoginAt: m.extLogin[k]})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })

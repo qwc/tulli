@@ -89,7 +89,8 @@ type Store interface {
 	webhook.Store
 	// Sign-in providers (§5.4), see oidc_providers.go.
 	oidc.Store
-	ListExternalUsers(ctx context.Context, provider string) ([]auth.ExternalUser, error)
+	// Signing in through them (§5.4), see oidc_login.go.
+	oidc.AccountStore
 }
 
 type Server struct {
@@ -107,7 +108,9 @@ type Server struct {
 	trustProxy    bool               // take the client IP from X-Forwarded-For (behind a reverse proxy)
 	mailer        mail.Sender        // nil = no mail; links are copied by hand
 	webhooks      WebhookTester      // nil = webhooks can't be tested from here
-	oidcSecrets   secretref.Resolver // resolves provider secret_refs (status only, in this PR)
+	oidcSecrets   secretref.Resolver // resolves provider secret_refs
+	oidcRP        *oidcRP            // discovery cache + HTTP client for sign-in
+	production    bool               // TULLI_ENV=production: providers need public_web_url
 	rescanner     Rescanner          // nil = no rescans (#59)
 	// defaultBranch reads a mirror's HEAD branch for the ref categories
 	// (spec §6.6); nil or an error = unknown (main/master count as default).
@@ -148,6 +151,7 @@ func New(store Store, authr auth.Authenticator, adminToken string, sessionSecret
 		passwords:     auth.Chain{auth.Local{Store: store}},
 		limiter:       newLoginLimiter(),
 		oidcSecrets:   secretref.Resolver{EnvPrefix: oidc.SecretEnvPrefix},
+		oidcRP:        &oidcRP{client: &http.Client{Timeout: 15 * time.Second}},
 	}
 }
 
@@ -210,6 +214,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 	mux.HandleFunc("POST /api/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
 	mux.HandleFunc("POST /api/users/{id}/enable", s.guard(auth.RoleAdmin, s.apiSetDisabled(false)))
+	mux.HandleFunc("GET /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiGetSSOLink))
+	mux.HandleFunc("PUT /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiPutSSOLink))
+	mux.HandleFunc("DELETE /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiDeleteSSOLink))
 	mux.HandleFunc("GET /api/settings", s.guard(auth.RoleAdmin, s.apiSettingsList))
 	mux.HandleFunc("GET /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingGet))
 	mux.HandleFunc("PUT /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingPut))
@@ -231,6 +238,8 @@ func (s *Server) Handler() http.Handler {
 	// Browser UI (6b-ui) — session-cookie auth, server-rendered html/template.
 	mux.HandleFunc("GET /login", s.getLogin)
 	mux.HandleFunc("POST /login", s.postLogin)
+	mux.HandleFunc("GET /login/oidc/{slug}", s.getOIDCStart)
+	mux.HandleFunc("GET /login/oidc/{slug}/callback", s.getOIDCCallback)
 	mux.HandleFunc("POST /logout", s.postLogout)
 	mux.HandleFunc("GET /{$}", s.guardHTML(auth.RoleViewer, s.reposPage))
 	mux.HandleFunc("GET /repos/{id}", s.guardHTML(auth.RoleViewer, s.repoPage))
@@ -271,6 +280,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
+	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
+	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
 	mux.HandleFunc("GET /settings", s.guardHTML(auth.RoleAdmin, s.settingsPage))
 	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.settingUpdate))
 	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.settingReset))

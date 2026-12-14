@@ -39,6 +39,9 @@
 //	tullictl oidc-provider-create <file.json>         (admin; - reads stdin)
 //	tullictl oidc-provider-set <id> <file.json>       (admin; replaces it; slug and type stay)
 //	tullictl oidc-provider-rm <id>                    (admin; refused while accounts are linked)
+//	tullictl sso-link <user-id> <provider-id>         (admin; next sign-in there converts the local account, 7 days)
+//	tullictl sso-link-show <user-id>                  (admin)
+//	tullictl sso-link-rm <user-id>                    (admin; cancel the mark)
 package main
 
 import (
@@ -184,6 +187,18 @@ func main() {
 			}
 			return c.do(http.MethodPut, "/api/oidc-providers/"+url.PathEscape(args[0]), body)
 		})
+	case "sso-link":
+		err = needN(args, 2, "sso-link <user-id> <provider-id>", func() error {
+			pid, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("provider id: %w", err)
+			}
+			return c.do(http.MethodPut, "/api/users/"+url.PathEscape(args[0])+"/sso-link", map[string]int64{"provider_id": pid})
+		})
+	case "sso-link-show":
+		err = needN(args, 1, "sso-link-show <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
+	case "sso-link-rm":
+		err = needN(args, 1, "sso-link-rm <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -381,6 +396,9 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   oidc-provider-create <file.json|->             (admin)
   oidc-provider-set <id> <file.json|->           (admin; slug and type stay)
   oidc-provider-rm <id>                          (admin; refused while accounts are linked)
+  sso-link <user-id> <provider-id>               (admin; convert a local account at its next SSO sign-in)
+  sso-link-show <user-id>                        (admin)
+  sso-link-rm <user-id>                          (admin)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

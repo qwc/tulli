@@ -843,8 +843,8 @@ default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
   config, git then clones the new host through tulli, and a refused token
   leaves the saved copy alone.
 
-**Sign-in providers, objects only (spec §5.4, PR 1 of 5).** Nobody can sign in
-through them yet; this PR stores and validates them.
+**Sign-in providers, objects only (spec §5.4, PR 1 of 5).** Stores and
+validates them; PR 2 (below) signs in through them.
 - `internal/oidc`: `Provider`, `Normalize` (type defaults: entra issuer from
   the tenant GUID and claim `roles`, google issuer fixed, github API base,
   oidc claim `groups`; google needs allowed hosted domains, github allowed
@@ -868,6 +868,41 @@ through them yet; this PR stores and validates them.
   API CRUD with defaults, immutability, 409 with a linked account, admin only,
   secret never in a response, audit; the pages create, refuse a bad edit and
   delete.
+
+**OIDC sign-in for `oidc`, `entra`, `google` (spec §5.4, PR 2 of 5).**
+- `internal/oidc/signin.go`: `Claims` (normalized), `Provider.Admit`
+  (allowed, require_mfa, role from role_map; `managed` = the IdP decides the
+  role every time), `EmailTrusted` (verified, or a trusted domain), `SignIn`
+  (known subject → sync; unknown → link only with a vouched email, never a
+  robot / LDAP / other provider / password account unless an admin's SSO mark
+  for this provider is valid; else create with `auth_source = oidc`; records
+  `last_login_at`). Refusals are `*oidc.Refusal` (audited reason, generic
+  message).
+- `internal/web/oidc_login.go`: `GET /login/oidc/{slug}` (signed 10-minute
+  flow cookie, domain-separated HMAC of the session secret, path
+  `/login/oidc/`, holding state, nonce, PKCE verifier, return path) and
+  `/callback` (cookie cleared first, state, code exchange with the verifier,
+  ID token via go-oidc with asymmetric algorithms only, nonce; `claimsFrom`:
+  entra `tid` must match and the subject is `oid`, email never counts as
+  verified; google `hd` feeds `allowed`). Discovery is cached per issuer.
+  github providers get no button yet (PR 3). In production a provider cannot
+  be enabled, and nobody signs in, while `public_web_url` is unset.
+- SSO conversion (admin only): `GET/PUT/DELETE /api/users/{id}/sso-link`,
+  Users page "Convert to SSO", `tullictl sso-link | sso-link-show |
+  sso-link-rm`; audit `user-sso-link`, `user-sso-link-cancel`,
+  `user-sso-linked`. A set-password link no longer works once the account is
+  not local.
+- Migration 00018: `auth_source` gains `oidc`, `user_identities.last_login_at`,
+  `sso_link_marks`. Contract `storetest.OIDCSignIn`.
+- Dependencies: `github.com/coreos/go-oidc/v3`, `golang.org/x/oauth2`
+  (vendored).
+- Tests: linking rules on Mem; an in-process fake IdP (discovery, JWKS, token
+  endpoint checking the client secret and PKCE) for the browser flow:
+  success, return path stays on site, and refusals for wrong/missing state,
+  missing cookie, replay, nonce, iss, aud, expired, `alg: none`, HS256 with the
+  public key, unknown kid, wrong key, no subject, allowed, require_mfa,
+  disabled provider; SSO conversion end to end; the production rule. Nonce,
+  state, PKCE and cookie clearing are mutation-checked.
 ---
 
 ## 6. Testing

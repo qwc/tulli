@@ -112,6 +112,9 @@ func (s *Server) saveOIDCProvider(r *http.Request, me auth.Identity, p oidc.Prov
 	if err != nil {
 		return p, http.StatusBadRequest, err
 	}
+	if p.Enabled && s.production && s.publicWebURL() == "" {
+		return p, http.StatusBadRequest, errors.New("set public_web_url (Settings) before enabling a provider: it is the base of the redirect URI")
+	}
 	var saved oidc.Provider
 	if p.ID == 0 {
 		saved, err = s.store.CreateOIDCProvider(ctx, p)

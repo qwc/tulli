@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/oidc"
 )
 
 // Accounts (spec §5.1): passwords for people, one-time set-password links,
@@ -195,6 +196,12 @@ func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a, _, _ := s.store.AccountByID(ctx, uid)
+	// An account that moved to LDAP or SSO after the link was issued gets no
+	// tulli password: that would bypass the IdP and its sign-in window.
+	if a.Source != auth.SourceLocal {
+		s.render(w, r, http.StatusNotFound, "setpassword", auth.Anonymous, "Set your password", setPasswordView{})
+		return
+	}
 	pw := r.FormValue("new")
 	if msg := newPasswordProblem(pw, r.FormValue("confirm")); msg != "" {
 		s.render(w, r, http.StatusBadRequest, "setpassword", auth.Anonymous, "Set your password",
@@ -294,14 +301,17 @@ func (s *Server) webBase(r *http.Request) string {
 
 type userRow struct {
 	auth.Account
-	State string // "password set", "no password yet", "directory", "robot", "disabled ..."
-	Self  bool   // the signed-in admin (cannot disable themselves)
+	State string       // "password set", "no password yet", "directory", "robot", "disabled ..."
+	Self  bool         // the signed-in admin (cannot disable themselves)
+	SSO   *ssoLinkJSON // pending conversion to single sign-on (§5.4)
 }
 
 type usersView struct {
 	Users []userRow
 	Error string
 	Link  linkResult // set-password link, shown once
+	// Providers a local account can be marked for (SSO conversion, §5.4).
+	Providers []oidc.Provider
 }
 
 func (s *Server) usersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -316,12 +326,21 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 		http.Error(w, "list users failed", http.StatusInternalServerError)
 		return
 	}
+	if v.Providers, err = s.store.ListOIDCProviders(ctx); err != nil {
+		s.log.Error("list sign-in providers failed", "err", err)
+	}
 	for _, id := range ids {
 		a, ok, err := s.store.AccountByID(ctx, id.UserID)
 		if err != nil || !ok {
 			continue
 		}
 		row := userRow{Account: a, Self: a.UserID == me.UserID}
+		if a.Source == auth.SourceLocal {
+			if m, ok, err := s.store.SSOMarkByUser(ctx, a.UserID); err == nil && ok {
+				sv := s.ssoLinkView(r, m)
+				row.SSO = &sv
+			}
+		}
 		switch {
 		case a.Disabled == auth.DisabledByDirectory:
 			row.State = "disabled (gone from the directory or its allowed group)"
@@ -331,6 +350,8 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 			row.State = "robot (tokens and keys only)"
 		case a.Source == auth.SourceLDAP:
 			row.State = "directory (LDAP)"
+		case a.Source == auth.SourceOIDC:
+			row.State = "single sign-on"
 		case a.Email == "":
 			row.State = "needs an email"
 		case a.PasswordHash == "":

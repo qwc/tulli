@@ -145,7 +145,7 @@ func (s *Store) ListExternalUsers(ctx context.Context, provider string) ([]auth.
 	}
 	out := make([]auth.ExternalUser, len(rows))
 	for i, r := range rows {
-		out[i] = auth.ExternalUser{UserID: r.UserID, Subject: r.Subject}
+		out[i] = auth.ExternalUser{UserID: r.UserID, Subject: r.Subject, LastLoginAt: ts(r.LastLoginAt)}
 	}
 	return out, nil
 }

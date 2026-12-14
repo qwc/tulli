@@ -43,3 +43,4 @@ func TestMem_SettingsContract(t *testing.T) { storetest.Settings(t, NewMem()) }
 var _ storetest.OIDCStore = (*Mem)(nil)
 
 func TestMem_OIDCProvidersContract(t *testing.T) { storetest.OIDCProviders(t, NewMem()) }
+func TestMem_OIDCSignInContract(t *testing.T)    { storetest.OIDCSignIn(t, NewMem()) }

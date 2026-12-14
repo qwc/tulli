@@ -190,6 +190,14 @@ type SshKey struct {
 	AddedAt     pgtype.Timestamptz
 }
 
+type SsoLinkMark struct {
+	UserID     int64
+	ProviderID int64
+	CreatedBy  *int64
+	ExpiresAt  pgtype.Timestamptz
+	CreatedAt  pgtype.Timestamptz
+}
+
 type Token struct {
 	ID         int64
 	UserID     int64
@@ -228,10 +236,11 @@ type User struct {
 }
 
 type UserIdentity struct {
-	Provider  string
-	Subject   string
-	UserID    int64
-	CreatedAt pgtype.Timestamptz
+	Provider    string
+	Subject     string
+	UserID      int64
+	CreatedAt   pgtype.Timestamptz
+	LastLoginAt pgtype.Timestamptz
 }
 
 type Verdict struct {

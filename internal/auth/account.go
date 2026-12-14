@@ -23,6 +23,7 @@ type Source string
 const (
 	SourceLocal Source = "local" // password hash in tulli's database
 	SourceLDAP  Source = "ldap"  // the directory; tulli stores no password
+	SourceOIDC  Source = "oidc"  // a sign-in provider (spec §5.4); no password
 )
 
 // Account is a user as the login flow sees it.
@@ -97,6 +98,9 @@ type ExternalIdentityStore interface {
 type ExternalUser struct {
 	UserID  int64
 	Subject string
+	// LastLoginAt is the last successful sign-in through the provider (OIDC,
+	// spec §5.4); zero if never recorded.
+	LastLoginAt time.Time
 }
 
 // DisplayName is what the UI shows for a user: the display name if set,

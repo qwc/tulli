@@ -501,6 +501,18 @@ func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteSSOMark = `-- name: DeleteSSOMark :execrows
+DELETE FROM sso_link_marks WHERE user_id = $1
+`
+
+func (q *Queries) DeleteSSOMark(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSOMark, userID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteScannerFindings = `-- name: DeleteScannerFindings :exec
 DELETE FROM findings WHERE repo_id = $1 AND scanner = $2
 `
@@ -1227,12 +1239,13 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 }
 
 const listExternalUsers = `-- name: ListExternalUsers :many
-SELECT user_id, subject FROM user_identities WHERE provider = $1 ORDER BY user_id
+SELECT user_id, subject, last_login_at FROM user_identities WHERE provider = $1 ORDER BY user_id
 `
 
 type ListExternalUsersRow struct {
-	UserID  int64
-	Subject string
+	UserID      int64
+	Subject     string
+	LastLoginAt pgtype.Timestamptz
 }
 
 func (q *Queries) ListExternalUsers(ctx context.Context, provider string) ([]ListExternalUsersRow, error) {
@@ -1244,7 +1257,7 @@ func (q *Queries) ListExternalUsers(ctx context.Context, provider string) ([]Lis
 	var items []ListExternalUsersRow
 	for rows.Next() {
 		var i ListExternalUsersRow
-		if err := rows.Scan(&i.UserID, &i.Subject); err != nil {
+		if err := rows.Scan(&i.UserID, &i.Subject, &i.LastLoginAt); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1959,6 +1972,30 @@ func (q *Queries) PruneDeliveries(ctx context.Context, createdAt pgtype.Timestam
 	return result.RowsAffected(), nil
 }
 
+const putSSOMark = `-- name: PutSSOMark :exec
+INSERT INTO sso_link_marks (user_id, provider_id, created_by, expires_at)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE SET provider_id = EXCLUDED.provider_id, created_by = EXCLUDED.created_by,
+    expires_at = EXCLUDED.expires_at, created_at = NOW()
+`
+
+type PutSSOMarkParams struct {
+	UserID     int64
+	ProviderID int64
+	CreatedBy  *int64
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) PutSSOMark(ctx context.Context, arg PutSSOMarkParams) error {
+	_, err := q.db.Exec(ctx, putSSOMark,
+		arg.UserID,
+		arg.ProviderID,
+		arg.CreatedBy,
+		arg.ExpiresAt,
+	)
+	return err
+}
+
 const putSetting = `-- name: PutSetting :one
 INSERT INTO settings (key, value, updated_by, updated_at)
 VALUES ($1, $2, $3, NOW())
@@ -2307,6 +2344,29 @@ func (q *Queries) RevokeToken(ctx context.Context, arg RevokeTokenParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const sSOMarkByUser = `-- name: SSOMarkByUser :one
+SELECT user_id, provider_id, created_by, expires_at FROM sso_link_marks WHERE user_id = $1
+`
+
+type SSOMarkByUserRow struct {
+	UserID     int64
+	ProviderID int64
+	CreatedBy  *int64
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) SSOMarkByUser(ctx context.Context, userID int64) (SSOMarkByUserRow, error) {
+	row := q.db.QueryRow(ctx, sSOMarkByUser, userID)
+	var i SSOMarkByUserRow
+	err := row.Scan(
+		&i.UserID,
+		&i.ProviderID,
+		&i.CreatedBy,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const setAuthSource = `-- name: SetAuthSource :exec
 UPDATE users SET auth_source = $2 WHERE id = $1
 `
@@ -2416,6 +2476,23 @@ UPDATE ref_updates SET state = 'SUPERSEDED', decided_at = NOW() WHERE id = $1
 
 func (q *Queries) SupersedeRefUpdate(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, supersedeRefUpdate, id)
+	return err
+}
+
+const touchExternalLogin = `-- name: TouchExternalLogin :exec
+
+UPDATE user_identities SET last_login_at = $3 WHERE provider = $1 AND subject = $2
+`
+
+type TouchExternalLoginParams struct {
+	Provider    string
+	Subject     string
+	LastLoginAt pgtype.Timestamptz
+}
+
+// OIDC sign-in (spec §5.4).
+func (q *Queries) TouchExternalLogin(ctx context.Context, arg TouchExternalLoginParams) error {
+	_, err := q.db.Exec(ctx, touchExternalLogin, arg.Provider, arg.Subject, arg.LastLoginAt)
 	return err
 }
 
