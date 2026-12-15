@@ -71,6 +71,9 @@ func mkUser(t *testing.T, ts *httptest.Server, name, role, kind string) (int64, 
 	if kind == "human" {
 		body0["email"] = email
 	}
+	if kind == "robot" && role == "admin" {
+		body0["confirm_admin"] = true // spec §5.6
+	}
 	code, body := req(t, ts, "POST", "/api/users", adminTok, body0)
 	if code != http.StatusCreated {
 		t.Fatalf("create user %s: %d %s", name, code, body)

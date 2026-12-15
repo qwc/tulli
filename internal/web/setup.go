@@ -191,7 +191,7 @@ func (s *Server) setupToken(w http.ResponseWriter, r *http.Request, me auth.Iden
 	if name == "" {
 		name = "git"
 	}
-	raw, nt, err := s.mintToken(r, me, owner, tokenRequest{Name: name, Scopes: []string{string(auth.ScopeGit)}})
+	raw, _, nt, err := s.mintToken(r, me, owner, tokenRequest{Name: name, Scopes: []string{string(auth.ScopeGit)}})
 	if err != nil {
 		v.TokenError = err.Error()
 		s.render(w, r, http.StatusBadRequest, "setup", me, "Setup", v)

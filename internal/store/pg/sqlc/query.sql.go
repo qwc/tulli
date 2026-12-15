@@ -556,16 +556,17 @@ func (q *Queries) CreateOIDCProvider(ctx context.Context, arg CreateOIDCProvider
 
 const createToken = `-- name: CreateToken :one
 
-INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at)
-VALUES ($1, $2, $3, $4, $5) RETURNING id
+INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at, lifetime_days)
+VALUES ($1, $2, $3, $4, $5, $6) RETURNING id
 `
 
 type CreateTokenParams struct {
-	UserID    int64
-	TokenHash string
-	Name      string
-	Scopes    []string
-	ExpiresAt pgtype.Timestamptz
+	UserID       int64
+	TokenHash    string
+	Name         string
+	Scopes       []string
+	ExpiresAt    pgtype.Timestamptz
+	LifetimeDays *int32
 }
 
 // Scoped tokens (§5.1).
@@ -576,6 +577,7 @@ func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (int64
 		arg.Name,
 		arg.Scopes,
 		arg.ExpiresAt,
+		arg.LifetimeDays,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -716,6 +718,35 @@ DELETE FROM repos WHERE id = $1
 func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, deleteRepo, id)
 	return err
+}
+
+const deleteRobot = `-- name: DeleteRobot :execrows
+DELETE FROM users WHERE id = $1 AND kind = 'robot'
+`
+
+func (q *Queries) DeleteRobot(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRobot, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteSSHKey = `-- name: DeleteSSHKey :execrows
+DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2
+`
+
+type DeleteSSHKeyParams struct {
+	ID     int64
+	UserID int64
+}
+
+func (q *Queries) DeleteSSHKey(ctx context.Context, arg DeleteSSHKeyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteSSHKey, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteSSOMark = `-- name: DeleteSSOMark :execrows
@@ -1290,16 +1321,17 @@ func (q *Queries) InsertAccessEvent(ctx context.Context, arg InsertAccessEventPa
 
 const insertAccount = `-- name: InsertAccount :one
 
-INSERT INTO users (name, email, role, kind, auth_source)
-VALUES ($1, $5, $2, $3, $4) RETURNING id
+INSERT INTO users (name, email, role, kind, auth_source, description)
+VALUES ($1, $6, $2, $3, $4, $5) RETURNING id
 `
 
 type InsertAccountParams struct {
-	Name       string
-	Role       string
-	Kind       string
-	AuthSource string
-	Email      *string
+	Name        string
+	Role        string
+	Kind        string
+	AuthSource  string
+	Description string
+	Email       *string
 }
 
 // Accounts (§5.1).
@@ -1309,6 +1341,7 @@ func (q *Queries) InsertAccount(ctx context.Context, arg InsertAccountParams) (i
 		arg.Role,
 		arg.Kind,
 		arg.AuthSource,
+		arg.Description,
 		arg.Email,
 	)
 	var id int64
@@ -2226,6 +2259,95 @@ func (q *Queries) ListRepos(ctx context.Context) ([]ListReposRow, error) {
 	return items, nil
 }
 
+const listRobots = `-- name: ListRobots :many
+
+SELECT u.id, u.name, u.description, u.role, u.disabled_reason, u.created_at,
+  (SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id = u.id)::timestamptz AS last_used_at,
+  (SELECT count(*) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW())) AS live_tokens,
+  (SELECT count(*) FROM ssh_keys k WHERE k.user_id = u.id) AS keys
+FROM users u WHERE u.kind = 'robot' ORDER BY u.id
+`
+
+type ListRobotsRow struct {
+	ID             int64
+	Name           string
+	Description    string
+	Role           string
+	DisabledReason *string
+	CreatedAt      pgtype.Timestamptz
+	LastUsedAt     pgtype.Timestamptz
+	LiveTokens     int64
+	Keys           int64
+}
+
+// ── Robots (spec §5.6) ──
+func (q *Queries) ListRobots(ctx context.Context) ([]ListRobotsRow, error) {
+	rows, err := q.db.Query(ctx, listRobots)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListRobotsRow
+	for rows.Next() {
+		var i ListRobotsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.Role,
+			&i.DisabledReason,
+			&i.CreatedAt,
+			&i.LastUsedAt,
+			&i.LiveTokens,
+			&i.Keys,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSSHKeys = `-- name: ListSSHKeys :many
+SELECT id, fingerprint, pubkey, added_at FROM ssh_keys WHERE user_id = $1 ORDER BY id
+`
+
+type ListSSHKeysRow struct {
+	ID          int64
+	Fingerprint string
+	Pubkey      string
+	AddedAt     pgtype.Timestamptz
+}
+
+func (q *Queries) ListSSHKeys(ctx context.Context, userID int64) ([]ListSSHKeysRow, error) {
+	rows, err := q.db.Query(ctx, listSSHKeys, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSSHKeysRow
+	for rows.Next() {
+		var i ListSSHKeysRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Fingerprint,
+			&i.Pubkey,
+			&i.AddedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listSettings = `-- name: ListSettings :many
 
 SELECT key, value, updated_by, updated_at FROM settings ORDER BY key
@@ -2258,18 +2380,20 @@ func (q *Queries) ListSettings(ctx context.Context) ([]Setting, error) {
 }
 
 const listTokens = `-- name: ListTokens :many
-SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at
+SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at, lifetime_days, rotated_to
 FROM tokens WHERE user_id = $1 ORDER BY id
 `
 
 type ListTokensRow struct {
-	ID         int64
-	Name       string
-	Scopes     []string
-	AddedAt    pgtype.Timestamptz
-	LastUsedAt pgtype.Timestamptz
-	ExpiresAt  pgtype.Timestamptz
-	RevokedAt  pgtype.Timestamptz
+	ID           int64
+	Name         string
+	Scopes       []string
+	AddedAt      pgtype.Timestamptz
+	LastUsedAt   pgtype.Timestamptz
+	ExpiresAt    pgtype.Timestamptz
+	RevokedAt    pgtype.Timestamptz
+	LifetimeDays *int32
+	RotatedTo    *int64
 }
 
 func (q *Queries) ListTokens(ctx context.Context, userID int64) ([]ListTokensRow, error) {
@@ -2289,6 +2413,8 @@ func (q *Queries) ListTokens(ctx context.Context, userID int64) ([]ListTokensRow
 			&i.LastUsedAt,
 			&i.ExpiresAt,
 			&i.RevokedAt,
+			&i.LifetimeDays,
+			&i.RotatedTo,
 		); err != nil {
 			return nil, err
 		}
@@ -2375,6 +2501,38 @@ func (q *Queries) ListWebhooks(ctx context.Context) ([]Webhook, error) {
 	return items, nil
 }
 
+const lockRotatableToken = `-- name: LockRotatableToken :one
+SELECT id, name, scopes, expires_at FROM tokens
+WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND rotated_to IS NULL
+  AND (expires_at IS NULL OR expires_at > NOW())
+FOR UPDATE
+`
+
+type LockRotatableTokenParams struct {
+	ID     int64
+	UserID int64
+}
+
+type LockRotatableTokenRow struct {
+	ID        int64
+	Name      string
+	Scopes    []string
+	ExpiresAt pgtype.Timestamptz
+}
+
+// The token to rotate: the user's, live, not rotated yet.
+func (q *Queries) LockRotatableToken(ctx context.Context, arg LockRotatableTokenParams) (LockRotatableTokenRow, error) {
+	row := q.db.QueryRow(ctx, lockRotatableToken, arg.ID, arg.UserID)
+	var i LockRotatableTokenRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Scopes,
+		&i.ExpiresAt,
+	)
+	return i, err
+}
+
 const lookupRepo = `-- name: LookupRepo :one
 SELECT id, deleted_at FROM repos WHERE upstream_url = $1
 `
@@ -2445,6 +2603,21 @@ UPDATE repos SET deleted_at = NOW() WHERE id = $1
 // Record removal intent (#24). The reconciler prunes + hard-deletes on its sweep.
 func (q *Queries) MarkRepoDeleted(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markRepoDeleted, id)
+	return err
+}
+
+const markTokenRotated = `-- name: MarkTokenRotated :exec
+UPDATE tokens SET rotated_to = $2, expires_at = $3 WHERE id = $1
+`
+
+type MarkTokenRotatedParams struct {
+	ID        int64
+	RotatedTo *int64
+	ExpiresAt pgtype.Timestamptz
+}
+
+func (q *Queries) MarkTokenRotated(ctx context.Context, arg MarkTokenRotatedParams) error {
+	_, err := q.db.Exec(ctx, markTokenRotated, arg.ID, arg.RotatedTo, arg.ExpiresAt)
 	return err
 }
 
@@ -3150,6 +3323,44 @@ func (q *Queries) RevokeToken(ctx context.Context, arg RevokeTokenParams) (int64
 	return result.RowsAffected(), nil
 }
 
+const robotByID = `-- name: RobotByID :one
+SELECT u.id, u.name, u.description, u.role, u.disabled_reason, u.created_at,
+  (SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id = u.id)::timestamptz AS last_used_at,
+  (SELECT count(*) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW())) AS live_tokens,
+  (SELECT count(*) FROM ssh_keys k WHERE k.user_id = u.id) AS keys
+FROM users u WHERE u.id = $1 AND u.kind = 'robot'
+`
+
+type RobotByIDRow struct {
+	ID             int64
+	Name           string
+	Description    string
+	Role           string
+	DisabledReason *string
+	CreatedAt      pgtype.Timestamptz
+	LastUsedAt     pgtype.Timestamptz
+	LiveTokens     int64
+	Keys           int64
+}
+
+func (q *Queries) RobotByID(ctx context.Context, id int64) (RobotByIDRow, error) {
+	row := q.db.QueryRow(ctx, robotByID, id)
+	var i RobotByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.Role,
+		&i.DisabledReason,
+		&i.CreatedAt,
+		&i.LastUsedAt,
+		&i.LiveTokens,
+		&i.Keys,
+	)
+	return i, err
+}
+
 const sSOMarkByUser = `-- name: SSOMarkByUser :one
 SELECT user_id, provider_id, created_by, expires_at FROM sso_link_marks WHERE user_id = $1
 `
@@ -3538,6 +3749,30 @@ func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProvider
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const updateRobot = `-- name: UpdateRobot :execrows
+UPDATE users SET name = $2, description = $3, role = $4 WHERE id = $1 AND kind = 'robot'
+`
+
+type UpdateRobotParams struct {
+	ID          int64
+	Name        string
+	Description string
+	Role        string
+}
+
+func (q *Queries) UpdateRobot(ctx context.Context, arg UpdateRobotParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateRobot,
+		arg.ID,
+		arg.Name,
+		arg.Description,
+		arg.Role,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :exec

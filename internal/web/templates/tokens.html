@@ -42,7 +42,7 @@
       <div><label>Name</label><input type="text" name="name" placeholder="laptop, ci-runner-3, ..." maxlength="100" required></div>
       <div><label>Expires</label>
         <select name="expires_in_days">
-          <option value="0">never</option>
+          {{if ne (printf "%s" .Owner.Kind) "robot"}}<option value="0">never</option>{{end}}
           <option value="30">in 30 days</option>
           <option value="90" selected>in 90 days</option>
           <option value="365">in a year</option>

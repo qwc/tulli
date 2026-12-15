@@ -60,6 +60,18 @@
 //	tullictl ai-waive-rule-set <id> <file.json>       (admin; replaces it)
 //	tullictl ai-waive-rule-rm <id>                    (admin; its waivers stay)
 //	tullictl ai-auto-waivers [repoID]                 (viewer; what the AI waived)
+//	tullictl robots                                   (admin; robot users, §5.6)
+//	tullictl robot <id>                               (admin)
+//	tullictl robot-create <file.json>                 (admin; - reads stdin; viewer unless "role" says otherwise)
+//	tullictl robot-set <id> <file.json>               (admin; replaces it; admin needs "confirm_admin": true)
+//	tullictl robot-rm <id>                            (admin; its tokens and keys go with it)
+//	tullictl robot-tokens <id>                        (admin)
+//	tullictl robot-token-create <id> <name> <scopes> [days]  (admin; scopes comma-separated; 1-365 days, default 90)
+//	tullictl robot-token-rotate <id> <tid> [grace-hours]     (admin; the old token works grace-hours longer, default 24)
+//	tullictl robot-token-revoke <id> <tid>            (admin)
+//	tullictl robot-keys <id>                          (admin)
+//	tullictl robot-key-add <id> <pubkey-file|->       (admin)
+//	tullictl robot-key-rm <id> <kid>                  (admin)
 package main
 
 import (
@@ -288,6 +300,78 @@ func main() {
 			q = "?repo=" + url.QueryEscape(args[0])
 		}
 		err = c.get("/api/ai-auto-waivers" + q)
+	case "robots":
+		err = c.get("/api/robots")
+	case "robot":
+		err = needN(args, 1, "robot <id>", func() error { return c.get(robotPath(args[0])) })
+	case "robot-create":
+		err = needN(args, 1, "robot-create <file.json|->", func() error {
+			body, err := readJSONArg(args[0])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/robots", body)
+		})
+	case "robot-set":
+		err = needN(args, 2, "robot-set <id> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, robotPath(args[0]), body)
+		})
+	case "robot-rm":
+		err = needN(args, 1, "robot-rm <id>", func() error { return c.del(robotPath(args[0])) })
+	case "robot-tokens":
+		err = needN(args, 1, "robot-tokens <id>", func() error { return c.get(robotPath(args[0]) + "/tokens") })
+	case "robot-token-create":
+		err = needN(args, 3, "robot-token-create <id> <name> <scopes> [days]", func() error {
+			body := map[string]any{"name": args[1], "scopes": strings.Split(args[2], ",")}
+			if len(args) > 3 {
+				days, err := strconv.Atoi(args[3])
+				if err != nil {
+					return fmt.Errorf("days: %w", err)
+				}
+				body["expires_in_days"] = days
+			}
+			return c.post(robotPath(args[0])+"/tokens", body)
+		})
+	case "robot-token-rotate":
+		err = needN(args, 2, "robot-token-rotate <id> <tid> [grace-hours]", func() error {
+			body := map[string]any{}
+			if len(args) > 2 {
+				h, err := strconv.Atoi(args[2])
+				if err != nil {
+					return fmt.Errorf("grace-hours: %w", err)
+				}
+				body["grace_hours"] = h
+			}
+			return c.post(robotPath(args[0])+"/tokens/"+url.PathEscape(args[1])+"/rotate", body)
+		})
+	case "robot-token-revoke":
+		err = needN(args, 2, "robot-token-revoke <id> <tid>", func() error {
+			return c.del(robotPath(args[0]) + "/tokens/" + url.PathEscape(args[1]))
+		})
+	case "robot-keys":
+		err = needN(args, 1, "robot-keys <id>", func() error { return c.get(robotPath(args[0]) + "/keys") })
+	case "robot-key-add":
+		err = needN(args, 2, "robot-key-add <id> <pubkey-file|->", func() error {
+			var b []byte
+			var err error
+			if args[1] == "-" {
+				b, err = io.ReadAll(os.Stdin)
+			} else {
+				b, err = os.ReadFile(args[1])
+			}
+			if err != nil {
+				return err
+			}
+			return c.post(robotPath(args[0])+"/keys", map[string]any{"public_key": strings.TrimSpace(string(b))})
+		})
+	case "robot-key-rm":
+		err = needN(args, 2, "robot-key-rm <id> <kid>", func() error {
+			return c.del(robotPath(args[0]) + "/keys/" + url.PathEscape(args[1]))
+		})
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -321,6 +405,8 @@ func aiWaive(c *client, reason string) error {
 	}
 	return c.post("/api/triage/bulk", map[string]any{"decision": "waive", "reason": reason, "items": sum.Items, "ai_summary": sum.Ref})
 }
+
+func robotPath(id string) string { return "/api/robots/" + url.PathEscape(id) }
 
 func readJSONArg(path string) (json.RawMessage, error) {
 	var b []byte
@@ -523,6 +609,16 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   ai-waive-rule-create <file.json|->             (admin; off unless "enabled": true)
   ai-waive-rule-set <id> <file.json|->           (admin; replaces it)
   ai-auto-waivers [repoID]                       (viewer; what the AI waived)
+  robots | robot <id>                            (admin; robot users)
+  robot-create <file.json|->                     (admin; {"name","role","description","disabled","confirm_admin"})
+  robot-set <id> <file.json|->                   (admin; replaces it)
+  robot-rm <id>                                  (admin; with its tokens and keys)
+  robot-tokens <id>                              (admin)
+  robot-token-create <id> <name> <scopes> [days] (admin; e.g. git,api:read; 1-365 days, default 90)
+  robot-token-rotate <id> <tid> [grace-hours]    (admin; default 24, 0 = cut off now)
+  robot-token-revoke <id> <tid>                  (admin)
+  robot-keys <id> | robot-key-add <id> <file|->  (admin)
+  robot-key-rm <id> <kid>                        (admin)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

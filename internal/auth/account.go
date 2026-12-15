@@ -59,6 +59,8 @@ type NewUser struct {
 	Role   Role
 	Kind   Kind
 	Source Source // "" = local
+	// Description says who owns a robot and what it is for (spec §5.6).
+	Description string
 }
 
 // AccountStore is the persistence seam for accounts (internal/store.Mem and

@@ -22,6 +22,7 @@ func (s *Store) CreateUser(ctx context.Context, u auth.NewUser) (int64, error) {
 	}
 	return s.q.InsertAccount(ctx, sqlc.InsertAccountParams{
 		Name: u.Name, Email: ptr(u.Email), Role: string(u.Role), Kind: string(u.Kind), AuthSource: string(src),
+		Description: u.Description,
 	})
 }
 
@@ -160,7 +161,7 @@ func (s *Store) CreateToken(ctx context.Context, t auth.NewToken) (int64, error)
 		scopes[i] = string(sc)
 	}
 	return s.q.CreateToken(ctx, sqlc.CreateTokenParams{UserID: t.UserID, TokenHash: t.Hash, Name: t.Name,
-		Scopes: scopes, ExpiresAt: pgTime(t.ExpiresAt)})
+		Scopes: scopes, ExpiresAt: pgTime(t.ExpiresAt), LifetimeDays: lifetime(t.LifetimeDays)})
 }
 
 func (s *Store) ListTokens(ctx context.Context, userID int64) ([]auth.TokenInfo, error) {
@@ -176,6 +177,12 @@ func (s *Store) ListTokens(ctx context.Context, userID int64) ([]auth.TokenInfo,
 		}
 		out[i] = auth.TokenInfo{ID: r.ID, Name: r.Name, Scopes: scopes, CreatedAt: ts(r.AddedAt),
 			LastUsedAt: ts(r.LastUsedAt), ExpiresAt: ts(r.ExpiresAt), RevokedAt: ts(r.RevokedAt)}
+		if r.LifetimeDays != nil {
+			out[i].LifetimeDays = int(*r.LifetimeDays)
+		}
+		if r.RotatedTo != nil {
+			out[i].RotatedTo = *r.RotatedTo
+		}
 	}
 	return out, nil
 }

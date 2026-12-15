@@ -1,0 +1,14 @@
+{{define "robotfields"}}
+<div class="grid2">
+  <div><label>Name</label><input type="text" name="name" value="{{.R.Name}}" maxlength="100" placeholder="ci-main, mirror-sync, ..." required></div>
+  <div><label>Role</label>
+    <select name="role">
+      <option value="viewer" {{if or (eq (printf "%s" .R.Role) "viewer") (eq (printf "%s" .R.Role) "")}}selected{{end}}>viewer (fetch, read)</option>
+      <option value="reviewer" {{if eq (printf "%s" .R.Role) "reviewer"}}selected{{end}}>reviewer</option>
+      <option value="admin" {{if eq (printf "%s" .R.Role) "admin"}}selected{{end}}>admin</option>
+    </select></div>
+</div>
+<label>Owner and purpose</label>
+<input type="text" name="description" value="{{.R.Description}}" maxlength="500" placeholder="who to ask about it, and what it is for">
+<label><input type="checkbox" name="confirm_admin" value="1"> Yes, this robot is an admin (needed to save the admin role, e.g. for configuration as code)</label>
+{{end}}

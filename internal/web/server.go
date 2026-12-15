@@ -97,6 +97,8 @@ type Store interface {
 	oidc.WindowStore
 	// TOTP second factor (§5.5), see totp.go.
 	totp.Store
+	// Robot users (§5.6), see robots.go.
+	auth.RobotStore
 }
 
 type Server struct {
@@ -225,6 +227,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensCreate(true)))
 	mux.HandleFunc("DELETE /api/users/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiTokensRevoke(true)))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
+	mux.HandleFunc("GET /api/robots", s.guard(auth.RoleAdmin, s.apiRobotsList))
+	mux.HandleFunc("POST /api/robots", s.guard(auth.RoleAdmin, s.apiRobotCreate))
+	mux.HandleFunc("GET /api/robots/{id}", s.guard(auth.RoleAdmin, s.apiRobotGet))
+	mux.HandleFunc("PUT /api/robots/{id}", s.guard(auth.RoleAdmin, s.apiRobotPut))
+	mux.HandleFunc("DELETE /api/robots/{id}", s.guard(auth.RoleAdmin, s.apiRobotDelete))
+	mux.HandleFunc("GET /api/robots/{id}/tokens", s.guard(auth.RoleAdmin, s.apiRobotTokens))
+	mux.HandleFunc("POST /api/robots/{id}/tokens", s.guard(auth.RoleAdmin, s.apiRobotTokenCreate))
+	mux.HandleFunc("DELETE /api/robots/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiRobotTokenRevoke))
+	mux.HandleFunc("POST /api/robots/{id}/tokens/{tid}/rotate", s.guard(auth.RoleAdmin, s.apiRobotTokenRotate))
+	mux.HandleFunc("GET /api/robots/{id}/keys", s.guard(auth.RoleAdmin, s.apiRobotKeys))
+	mux.HandleFunc("POST /api/robots/{id}/keys", s.guard(auth.RoleAdmin, s.apiRobotKeyAdd))
+	mux.HandleFunc("DELETE /api/robots/{id}/keys/{kid}", s.guard(auth.RoleAdmin, s.apiRobotKeyDelete))
 	mux.HandleFunc("POST /api/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 	mux.HandleFunc("POST /api/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
 	mux.HandleFunc("POST /api/users/{id}/enable", s.guard(auth.RoleAdmin, s.apiSetDisabled(false)))
@@ -323,6 +337,18 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
 	mux.HandleFunc("POST /users/{id}/totp/reset", s.guardHTML(auth.RoleAdmin, s.usersResetTOTP))
+	mux.HandleFunc("GET /robots", s.guardHTML(auth.RoleAdmin, s.robotsPage))
+	mux.HandleFunc("POST /robots", s.guardHTML(auth.RoleAdmin, s.robotsCreate))
+	mux.HandleFunc("GET /robots/{id}", s.guardHTML(auth.RoleAdmin, s.robotPage))
+	mux.HandleFunc("POST /robots/{id}", s.guardHTML(auth.RoleAdmin, s.robotUpdate))
+	mux.HandleFunc("POST /robots/{id}/disable", s.guardHTML(auth.RoleAdmin, s.robotSetDisabled(true)))
+	mux.HandleFunc("POST /robots/{id}/enable", s.guardHTML(auth.RoleAdmin, s.robotSetDisabled(false)))
+	mux.HandleFunc("POST /robots/{id}/delete", s.guardHTML(auth.RoleAdmin, s.robotDelete))
+	mux.HandleFunc("POST /robots/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.robotTokenCreate))
+	mux.HandleFunc("POST /robots/{id}/tokens/{tid}/rotate", s.guardHTML(auth.RoleAdmin, s.robotTokenRotate))
+	mux.HandleFunc("POST /robots/{id}/tokens/{tid}/revoke", s.guardHTML(auth.RoleAdmin, s.robotTokenRevoke))
+	mux.HandleFunc("POST /robots/{id}/keys", s.guardHTML(auth.RoleAdmin, s.robotKeyAdd))
+	mux.HandleFunc("POST /robots/{id}/keys/{kid}/delete", s.guardHTML(auth.RoleAdmin, s.robotKeyDelete))
 	mux.HandleFunc("GET /settings", s.guardHTML(auth.RoleAdmin, s.settingsPage))
 	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.settingUpdate))
 	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.settingReset))
@@ -848,6 +874,9 @@ type createUserReq struct {
 	Email string    `json:"email"` // required for people
 	Role  auth.Role `json:"role"`
 	Kind  auth.Kind `json:"kind"`
+	// Robots (spec §5.6): admin needs confirm_admin.
+	Description  string `json:"description"`
+	ConfirmAdmin bool   `json:"confirm_admin"`
 }
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -855,7 +884,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Iden
 	if !decode(w, r, &req) {
 		return
 	}
-	u, msg := newUserFromForm(req.Name, req.Email, req.Role, req.Kind)
+	u, msg := newUser(req.Name, req.Email, req.Description, req.Role, req.Kind, req.ConfirmAdmin)
 	if msg != "" {
 		writeErr(w, http.StatusBadRequest, msg)
 		return

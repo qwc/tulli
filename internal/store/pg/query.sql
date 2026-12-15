@@ -64,8 +64,8 @@ SELECT id, name, email, role, kind FROM users ORDER BY id;
 -- Accounts (§5.1).
 
 -- name: InsertAccount :one
-INSERT INTO users (name, email, role, kind, auth_source)
-VALUES ($1, sqlc.narg('email'), $2, $3, $4) RETURNING id;
+INSERT INTO users (name, email, role, kind, auth_source, description)
+VALUES ($1, sqlc.narg('email'), $2, $3, $4, $5) RETURNING id;
 
 -- name: AccountByEmail :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
@@ -412,11 +412,11 @@ SELECT user_id, subject, last_login_at, window_notice_at FROM user_identities WH
 -- Scoped tokens (§5.1).
 
 -- name: CreateToken :one
-INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at)
-VALUES ($1, $2, $3, $4, sqlc.narg('expires_at')) RETURNING id;
+INSERT INTO tokens (user_id, token_hash, name, scopes, expires_at, lifetime_days)
+VALUES ($1, $2, $3, $4, sqlc.narg('expires_at'), sqlc.narg('lifetime_days')) RETURNING id;
 
 -- name: ListTokens :many
-SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at
+SELECT id, name, scopes, added_at, last_used_at, expires_at, revoked_at, lifetime_days, rotated_to
 FROM tokens WHERE user_id = $1 ORDER BY id;
 
 -- name: RevokeToken :execrows
@@ -430,6 +430,46 @@ SELECT
   (SELECT count(*) FROM tokens t WHERE t.user_id = $1 AND t.revoked_at IS NULL
      AND (t.expires_at IS NULL OR t.expires_at > NOW()))
   + (SELECT count(*) FROM ssh_keys k WHERE k.user_id = $1) AS n;
+
+-- ── Robots (spec §5.6) ──
+
+-- name: ListRobots :many
+SELECT u.id, u.name, u.description, u.role, u.disabled_reason, u.created_at,
+  (SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id = u.id)::timestamptz AS last_used_at,
+  (SELECT count(*) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW())) AS live_tokens,
+  (SELECT count(*) FROM ssh_keys k WHERE k.user_id = u.id) AS keys
+FROM users u WHERE u.kind = 'robot' ORDER BY u.id;
+
+-- name: RobotByID :one
+SELECT u.id, u.name, u.description, u.role, u.disabled_reason, u.created_at,
+  (SELECT max(t.last_used_at) FROM tokens t WHERE t.user_id = u.id)::timestamptz AS last_used_at,
+  (SELECT count(*) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL
+     AND (t.expires_at IS NULL OR t.expires_at > NOW())) AS live_tokens,
+  (SELECT count(*) FROM ssh_keys k WHERE k.user_id = u.id) AS keys
+FROM users u WHERE u.id = $1 AND u.kind = 'robot';
+
+-- name: UpdateRobot :execrows
+UPDATE users SET name = $2, description = $3, role = $4 WHERE id = $1 AND kind = 'robot';
+
+-- name: DeleteRobot :execrows
+DELETE FROM users WHERE id = $1 AND kind = 'robot';
+
+-- name: ListSSHKeys :many
+SELECT id, fingerprint, pubkey, added_at FROM ssh_keys WHERE user_id = $1 ORDER BY id;
+
+-- name: DeleteSSHKey :execrows
+DELETE FROM ssh_keys WHERE id = $1 AND user_id = $2;
+
+-- name: LockRotatableToken :one
+-- The token to rotate: the user's, live, not rotated yet.
+SELECT id, name, scopes, expires_at FROM tokens
+WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND rotated_to IS NULL
+  AND (expires_at IS NULL OR expires_at > NOW())
+FOR UPDATE;
+
+-- name: MarkTokenRotated :exec
+UPDATE tokens SET rotated_to = $2, expires_at = $3 WHERE id = $1;
 
 -- ── Webhooks (spec §5.2) ──
 

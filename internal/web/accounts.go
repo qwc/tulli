@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -395,17 +396,24 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 
 // newUserFromForm validates a create-user request (HTML form or JSON).
 func newUserFromForm(name, email string, role auth.Role, kind auth.Kind) (auth.NewUser, string) {
+	return newUser(name, email, "", role, kind, false)
+}
+
+// newUser validates a new user. A robot follows the robot rules (spec
+// §5.6): viewer when no role is given, admin only with confirmAdmin.
+func newUser(name, email, description string, role auth.Role, kind auth.Kind, confirmAdmin bool) (auth.NewUser, string) {
 	name = strings.TrimSpace(name)
+	if kind == auth.KindRobot {
+		sp, err := auth.NormalizeRobot(auth.RobotSpec{Name: name, Description: description, Role: role, ConfirmAdmin: confirmAdmin})
+		if err != nil {
+			return auth.NewUser{}, "Robot: " + err.Error() + "."
+		}
+		return auth.NewUser{Name: sp.Name, Description: sp.Description, Role: sp.Role, Kind: kind}, ""
+	}
 	if roleRank(role) == 0 || !validKind(kind) {
 		return auth.NewUser{}, "A valid role (viewer|reviewer|admin) and kind (human|robot) are required."
 	}
 	u := auth.NewUser{Name: name, Role: role, Kind: kind}
-	if kind == auth.KindRobot {
-		if name == "" {
-			return auth.NewUser{}, "A robot needs a name."
-		}
-		return u, ""
-	}
 	e, err := auth.NormaliseEmail(email)
 	if err != nil {
 		return auth.NewUser{}, "A person needs a valid email address."
@@ -415,7 +423,7 @@ func newUserFromForm(name, email string, role auth.Role, kind auth.Kind) (auth.N
 }
 
 func (s *Server) usersCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	u, msg := newUserFromForm(r.FormValue("name"), r.FormValue("email"), auth.Role(r.FormValue("role")), auth.Kind(r.FormValue("kind")))
+	u, msg := newUser(r.FormValue("name"), r.FormValue("email"), "", auth.Role(r.FormValue("role")), auth.Kind(r.FormValue("kind")), r.FormValue("confirm_admin") != "")
 	if msg != "" {
 		s.renderUsers(w, r, me, usersView{Error: msg})
 		return
@@ -463,6 +471,10 @@ func (s *Server) usersUpdateProfile(w http.ResponseWriter, r *http.Request, me a
 	a, ok, err := s.store.AccountByID(ctx, uid)
 	if err != nil || !ok {
 		http.NotFound(w, r)
+		return
+	}
+	if a.Kind == auth.KindRobot {
+		s.renderUsers(w, r, me, usersView{Error: "Robots are edited on their robot page (/robots/" + strconv.FormatInt(uid, 10) + ")."})
 		return
 	}
 	u, msg := newUserFromForm(r.FormValue("name"), r.FormValue("email"), auth.Role(r.FormValue("role")), a.Kind)

@@ -978,6 +978,50 @@ create; 15 mutants killed.
   - a person named `ai:…` is not marked AI;
   - the admin pages.
 
+**Robot users (spec §5.6, #2, PR 2 of 3).**
+- Migration 00025: `users.description`, `tokens.rotated_to`,
+  `tokens.lifetime_days`.
+- `auth`: `Robot`, `RobotSpec`, `NormalizeRobot` (viewer by default, admin
+  only with `ConfirmAdmin`, a name without control characters, description
+  ≤ 500), `RobotTokenDays` (0 → 90, 1–365), `SSHKeyInfo`, `RobotStore`
+  (list, read, update, delete robots only; list/delete keys owner-scoped;
+  `RotateToken` atomic). `NewToken`/`TokenInfo` carry `LifetimeDays`;
+  `TokenInfo.RotatedTo`.
+- Stores (Mem, PG, `storetest.Robots`): rotation locks the old token
+  (`FOR UPDATE`, live and not rotated). Its expiry becomes the earlier of
+  its own and the grace. A refused rotation creates nothing. Deleting a
+  robot cascades to its tokens and keys; a human is never reachable. The Mem
+  store now refuses a duplicate SSH key, as the schema does.
+- Web: `/api/robots` CRUD plus tokens (create, revoke, rotate) and keys
+  (list, add, delete), admin only; a human's id is 404. `tokenRequest`
+  applies the robot rule on every path (`/api/users/{id}/tokens` and the
+  pages too). `POST /api/users` with `kind=robot` follows the role rules.
+  The users page links robots to `/robots/{id}` and refuses to edit them.
+  Pages `/robots`, `/robots/{id}` (settings, disable/enable, tokens with
+  rotate and grace, keys, delete). Audits: `robot-create`, `robot-update`,
+  `robot-delete`, `token-rotate`, `ssh-key-add`, `ssh-key-delete`.
+- `tullictl robots|robot|robot-create|robot-set|robot-rm|robot-tokens|
+  robot-token-create|robot-token-rotate|robot-token-revoke|robot-keys|
+  robot-key-add|robot-key-rm`.
+- Tests:
+  - CRUD round trip (stable IDs, 404 after delete, 409, 400), admins only,
+    audit;
+  - the viewer default;
+  - admin needs confirmation on create, on replace and through `/api/users`;
+  - robot tokens expire on every path (0 means the default 90; below 0 or
+    above 365 is refused); a person's may still never expire;
+  - rotation: both tokens work during the grace, same name, scopes and
+    lifetime, once only (409), grace 0 cuts it off, grace bounds, audited,
+    no secret in the log;
+  - keys: add, list, duplicate, delete owner-only, a deleted key no longer
+    authenticates;
+  - disable/enable/delete stop and restore tokens;
+  - a robot never signs in (token field, token as password, bearer without
+    a session cookie);
+  - the pages (admin box, no "never", rotate state, users page no longer
+    edits robots);
+  - the store contract on Mem and real PG.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

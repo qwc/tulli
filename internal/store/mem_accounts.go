@@ -211,10 +211,15 @@ func (m *Mem) CreateToken(_ context.Context, t auth.NewToken) (int64, error) {
 	if len(t.Scopes) == 0 {
 		return 0, fmt.Errorf("a token needs at least one scope")
 	}
+	m.insertTokenLocked(t)
+	return m.nextTok, nil
+}
+
+func (m *Mem) insertTokenLocked(t auth.NewToken) {
 	m.nextTok++
 	m.tokens[t.Hash] = &memToken{userID: t.UserID, info: auth.TokenInfo{ID: m.nextTok, Name: t.Name,
-		Scopes: append([]auth.Scope(nil), t.Scopes...), CreatedAt: time.Now(), ExpiresAt: t.ExpiresAt}}
-	return m.nextTok, nil
+		Scopes: append([]auth.Scope(nil), t.Scopes...), CreatedAt: time.Now(), ExpiresAt: t.ExpiresAt,
+		LifetimeDays: max(t.LifetimeDays, 0)}}
 }
 
 func (m *Mem) ListTokens(_ context.Context, userID int64) ([]auth.TokenInfo, error) {

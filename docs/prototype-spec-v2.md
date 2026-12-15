@@ -1250,7 +1250,9 @@ already rotated, revoked or expired is refused (409). Audited as
 
 The `{id}` of a human is 404 on these paths. Disabling sets the account's
 disabled reason ("disabled by <admin>"): its tokens and keys stop working
-at once, and enabling brings them back. Every change is audited
+at once, and enabling brings them back. The disable and enable buttons on
+the robot page change nothing else and need no confirmation; `PUT` does.
+Every change is audited
 (`robot-create`, `robot-update`, `robot-delete`, `token-*`,
 `ssh-key-add`, `ssh-key-delete`).
 

@@ -152,8 +152,8 @@ session). See [spec §5.1](prototype-spec-v2.md).
 
 **Tokens** are for machines: git fetches and the API. Everyone manages their
 own under **Account → Your tokens** (name, scopes, expiry, last used, revoke);
-admins manage anyone's under **Users → Tokens**, which is how robots get one.
-The secret is shown once. Scopes:
+admins manage anyone's under **Users → Tokens**. Robots get theirs on their
+robot page (below). The secret is shown once. Scopes:
 
 | Scope | Allows |
 |---|---|
@@ -177,6 +177,33 @@ users never sign in to the web UI.
 
 Upgrading from a version with token sign-in: existing people have no email
 yet. Give them one under **Users**, then send a set-password link.
+
+**Robots** are accounts for machines: CI jobs, mirrors, automation. Create
+them under **Robots** (`/api/robots`, `tullictl robot-create`). Each has a
+name, an owner/purpose description and a role.
+
+- **Role:** viewer by default. Admin only with an explicit confirmation (the
+  checkbox, or `"confirm_admin": true` on every create and replace that sets
+  or keeps admin). Admin robots are flagged in the list and in the audit log
+  (`tulli.robot.admin`).
+- **No web sign-in:** a robot never signs in to the web UI.
+- **Tokens must expire,** within 1 to 365 days (default 90). "Never" is
+  refused for robots on every path.
+- **Rotate** issues a new token with the same name, scopes and lifetime. The
+  old one keeps working for a grace period (default 24 hours, at most 168;
+  0 stops it at once), so the CI secret can be swapped without a failed run.
+  The page shows it as "rotated, valid until …".
+- **SSH keys** can be listed and removed there too.
+- **Disable** stops its tokens and keys at once, and **enable** restores them.
+- **Delete** removes the robot with its tokens and keys. Past fetches stay in
+  the log without the account.
+
+```sh
+echo '{"name":"ci-main","description":"platform team, builds main"}' | tullictl robot-create -
+tullictl robot-token-create 7 build git,api:read 90    # prints the secret once
+tullictl robot-token-rotate 7 12 24                    # new secret; the old one works 24 h longer
+tullictl robot-key-add 7 ci.pub
+```
 
 ### Logs and audit (ELK)
 

@@ -42,7 +42,10 @@ type Mem struct {
 	extNotice map[string]time.Time   // provider+NUL+subject -> window notice mailed (§5.4)
 	ssoMarks  map[int64]oidc.SSOMark // user_id -> admin's SSO conversion mark
 	sshKeys   map[string]int64       // fingerprint -> user_id
-	tokens    map[string]*memToken   // token_hash -> token
+	keyMeta   map[string]memSSHKey   // fingerprint -> id, pubkey, added (§5.6)
+	userMeta  map[int64]memUserMeta  // user_id -> description, created (§5.6)
+	nextKey   int64
+	tokens    map[string]*memToken // token_hash -> token
 	nextTok   int64
 	nextUser  int64
 	totp      map[int64]totp.Record   // user_id -> TOTP (§5.5)
@@ -146,6 +149,8 @@ func NewMem() *Mem {
 		extNotice:     make(map[string]time.Time),
 		ssoMarks:      make(map[int64]oidc.SSOMark),
 		sshKeys:       make(map[string]int64),
+		keyMeta:       make(map[string]memSSHKey),
+		userMeta:      make(map[int64]memUserMeta),
 		tokens:        make(map[string]*memToken),
 		totp:          make(map[int64]totp.Record),
 		recovery:      make(map[int64][]memRecovery),
@@ -508,6 +513,7 @@ func (m *Mem) CreateUser(_ context.Context, u auth.NewUser) (int64, error) {
 		src = auth.SourceLocal
 	}
 	m.nextUser++
+	m.userMeta[m.nextUser] = memUserMeta{description: u.Description, created: time.Now()}
 	m.users[m.nextUser] = auth.Account{
 		Identity: auth.Identity{UserID: m.nextUser, Login: auth.DisplayName(u.Name, u.Email), Email: u.Email, Role: u.Role, Kind: u.Kind},
 		Name:     u.Name, Email: u.Email, Source: src,
@@ -516,9 +522,14 @@ func (m *Mem) CreateUser(_ context.Context, u auth.NewUser) (int64, error) {
 }
 
 // InsertSSHKey registers an SSH public key (by fingerprint) for a user.
-func (m *Mem) InsertSSHKey(_ context.Context, userID int64, fingerprint, _ string) error {
+func (m *Mem) InsertSSHKey(_ context.Context, userID int64, fingerprint, pubkey string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if _, dup := m.sshKeys[fingerprint]; dup {
+		return fmt.Errorf("key %s already registered", fingerprint)
+	}
+	m.nextKey++
+	m.keyMeta[fingerprint] = memSSHKey{id: m.nextKey, pubkey: pubkey, added: time.Now()}
 	m.sshKeys[fingerprint] = userID
 	return nil
 }

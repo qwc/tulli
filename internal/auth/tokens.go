@@ -69,6 +69,12 @@ type TokenInfo struct {
 	LastUsedAt time.Time // zero = never
 	ExpiresAt  time.Time // zero = never
 	RevokedAt  time.Time // zero = live
+	// LifetimeDays is the lifetime the token was created with (0 = never
+	// expires, or not recorded); rotation gives the new token the same.
+	LifetimeDays int
+	// RotatedTo is the token that replaced this one (0 = not rotated); a
+	// rotated token lives on until its (shortened) expiry, the grace period.
+	RotatedTo int64
 }
 
 // Live reports whether the token still authenticates at now.
@@ -83,6 +89,8 @@ type NewToken struct {
 	Name      string
 	Scopes    []Scope
 	ExpiresAt time.Time // zero = never
+	// LifetimeDays is recorded for rotation (0 = none).
+	LifetimeDays int
 }
 
 // TokenStore manages tokens (internal/store.Mem, internal/store/pg).

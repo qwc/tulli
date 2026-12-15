@@ -18,6 +18,9 @@
     <tr>
       <td>{{.UserID}}</td>
       <td>
+        {{if eq (printf "%s" .Kind) "robot"}}
+        <a href="/robots/{{.UserID}}">{{.Name}}</a> <span class="muted">robot, managed on its robot page</span>
+        {{else}}
         <form method="post" action="/users/{{.UserID}}/profile"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="text" name="name" value="{{.Name}}" placeholder="display name" aria-label="display name">
           {{if eq (printf "%s" .Kind) "human"}}<input type="text" name="email" value="{{.Email}}" placeholder="email" aria-label="email">{{end}}
@@ -28,6 +31,7 @@
           </select>
           <button type="submit">Save</button>
         </form>
+        {{end}}
       </td>
       <td><span class="badge role">{{.Role}}</span></td>
       <td>{{.State}}
@@ -66,11 +70,12 @@
         </form>
         {{end}}
         {{end}}
+        {{if eq (printf "%s" .Kind) "robot"}}<a href="/robots/{{.UserID}}">Tokens and keys</a>{{else}}
         <a href="/users/{{.UserID}}/tokens">Tokens</a>
         <form method="post" action="/users/{{.UserID}}/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="text" name="public_key" placeholder="ssh-ed25519 AAAA..." required>
           <button type="submit">Add key</button>
-        </form>
+        </form>{{end}}
       </td>
     </tr>
   {{end}}
@@ -86,7 +91,7 @@
         <input type="text" name="email" placeholder="alice@example.org">
       </div>
       <div>
-        <label>Display name (optional for people, required for robots)</label>
+        <label>Display name (optional)</label>
         <input type="text" name="name">
       </div>
     </div>
@@ -100,11 +105,8 @@
         </select>
       </div>
       <div>
-        <label>Kind</label>
-        <select name="kind">
-          <option value="human">person</option>
-          <option value="robot">robot (CI; tokens and keys only)</option>
-        </select>
+        <input type="hidden" name="kind" value="human">
+        <p class="muted">CI jobs and other machines: create a <a href="/robots">robot</a>.</p>
       </div>
     </div>
     <p class="muted">A new person gets a set-password link (24 hours) to send them. People in the company directory (LDAP) need no account here: it is created when they first sign in.</p>

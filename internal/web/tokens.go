@@ -36,30 +36,36 @@ func (t tokenRequest) validate(owner auth.Account) (auth.NewToken, error) {
 	if err != nil {
 		return auth.NewToken{}, err
 	}
-	if t.ExpiresInDays < 0 || t.ExpiresInDays > 3650 {
+	days := t.ExpiresInDays
+	if owner.Kind == auth.KindRobot {
+		// A robot token always expires (spec §5.6): 0 means the default.
+		if days, err = auth.RobotTokenDays(days); err != nil {
+			return auth.NewToken{}, err
+		}
+	} else if days < 0 || days > 3650 {
 		return auth.NewToken{}, errors.New("expiry must be between 0 (never) and 3650 days")
 	}
-	nt := auth.NewToken{UserID: owner.UserID, Name: name, Scopes: scopes}
-	if t.ExpiresInDays > 0 {
-		nt.ExpiresAt = time.Now().Add(time.Duration(t.ExpiresInDays) * 24 * time.Hour)
+	nt := auth.NewToken{UserID: owner.UserID, Name: name, Scopes: scopes, LifetimeDays: days}
+	if days > 0 {
+		nt.ExpiresAt = time.Now().Add(time.Duration(days) * 24 * time.Hour)
 	}
 	return nt, nil
 }
 
 // mintToken creates a token and returns its secret (shown once).
-func (s *Server) mintToken(r *http.Request, by auth.Identity, owner auth.Account, req tokenRequest) (string, auth.NewToken, error) {
+func (s *Server) mintToken(r *http.Request, by auth.Identity, owner auth.Account, req tokenRequest) (string, int64, auth.NewToken, error) {
 	nt, err := req.validate(owner)
 	if err != nil {
-		return "", nt, err
+		return "", 0, nt, err
 	}
 	raw, err := newToken()
 	if err != nil {
-		return "", nt, err
+		return "", 0, nt, err
 	}
 	nt.Hash = auth.HashToken(raw)
 	id, err := s.store.CreateToken(r.Context(), nt)
 	if err != nil {
-		return "", nt, err
+		return "", 0, nt, err
 	}
 	scopes := make([]string, len(nt.Scopes))
 	for i, sc := range nt.Scopes {
@@ -67,7 +73,7 @@ func (s *Server) mintToken(r *http.Request, by auth.Identity, owner auth.Account
 	}
 	s.audit(r, "token-create", "success", by.Login, by.UserID, "target.user.id", owner.UserID,
 		"token.id", id, "token.name", nt.Name, "token.scopes", strings.Join(scopes, ","))
-	return raw, nt, nil
+	return raw, id, nt, nil
 }
 
 func formTokenRequest(r *http.Request) tokenRequest {
@@ -158,7 +164,7 @@ func (s *Server) tokensCreate(ofPath bool) handlerFunc {
 		if !ok {
 			return
 		}
-		raw, nt, err := s.mintToken(r, me, owner, formTokenRequest(r))
+		raw, _, nt, err := s.mintToken(r, me, owner, formTokenRequest(r))
 		if err != nil {
 			s.renderTokens(w, r, me, owner, http.StatusBadRequest, tokensView{Error: err.Error()})
 			return
@@ -203,6 +209,20 @@ type tokenJSON struct {
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
 	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	// Robots (spec §5.6): the lifetime it was created with, and the token
+	// that replaced it (it lives on until expires_at, the grace period).
+	LifetimeDays int   `json:"lifetime_days,omitempty"`
+	RotatedTo    int64 `json:"rotated_to,omitempty"`
+}
+
+func tokenJSONOf(t auth.TokenInfo) tokenJSON {
+	sc := make([]string, len(t.Scopes))
+	for k, x := range t.Scopes {
+		sc[k] = string(x)
+	}
+	return tokenJSON{ID: t.ID, Name: t.Name, Scopes: sc, CreatedAt: t.CreatedAt.UTC(),
+		LastUsedAt: optTime(t.LastUsedAt), ExpiresAt: optTime(t.ExpiresAt), RevokedAt: optTime(t.RevokedAt),
+		LifetimeDays: t.LifetimeDays, RotatedTo: t.RotatedTo}
 }
 
 func optTime(t time.Time) *time.Time {
@@ -226,12 +246,7 @@ func (s *Server) apiTokensList(ofPath bool) handlerFunc {
 		}
 		out := make([]tokenJSON, len(list))
 		for i, t := range list {
-			sc := make([]string, len(t.Scopes))
-			for k, x := range t.Scopes {
-				sc[k] = string(x)
-			}
-			out[i] = tokenJSON{ID: t.ID, Name: t.Name, Scopes: sc, CreatedAt: t.CreatedAt.UTC(),
-				LastUsedAt: optTime(t.LastUsedAt), ExpiresAt: optTime(t.ExpiresAt), RevokedAt: optTime(t.RevokedAt)}
+			out[i] = tokenJSONOf(t)
 		}
 		writeJSON(w, http.StatusOK, out)
 	}
@@ -273,7 +288,7 @@ func (s *Server) apiTokensCreate(ofPath bool) handlerFunc {
 				return
 			}
 		}
-		raw, _, err := s.mintToken(r, me, owner, req)
+		raw, _, _, err := s.mintToken(r, me, owner, req)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return

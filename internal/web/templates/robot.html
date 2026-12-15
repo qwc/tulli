@@ -1,0 +1,105 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Robot {{.Robot.Name}}
+  {{if eq (printf "%s" .Robot.Role) "admin"}}<span class="badge bad" title="This robot can change everything an admin can">admin robot</span>{{end}}
+  {{if .Robot.Disabled}}<span class="badge bad">disabled</span>{{end}}</h1>
+<p class="muted"><a href="/robots">All robots</a> · created {{when .Robot.CreatedAt}} · last used {{if .Robot.LastUsedAt.IsZero}}never{{else}}{{when .Robot.LastUsedAt}}{{end}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{if .NewSecret}}
+<div class="banner ok">
+  New token <strong>{{.NewName}}</strong>. Shown once; copy it now:
+  <br><code id="secret">{{.NewSecret}}</code>
+</div>
+{{end}}
+
+<fieldset>
+  <legend>Settings</legend>
+  <form method="post" action="/robots/{{.Robot.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "robotfields" (dict "R" .Robot "CSRF" $.CSRF)}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+  {{if .Robot.Disabled}}
+  <form method="post" action="/robots/{{.Robot.ID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button type="submit">Enable</button>
+  </form>
+  {{else}}
+  <form method="post" action="/robots/{{.Robot.ID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <button class="danger" type="submit" title="Its tokens and SSH keys stop working until you enable it again">Disable</button>
+  </form>
+  {{end}}
+</fieldset>
+
+<h2>Tokens</h2>
+<table>
+  <thead><tr><th>Name</th><th>Scopes</th><th>Created</th><th>Last used</th><th>Expires</th><th>State</th><th></th></tr></thead>
+  <tbody>
+  {{range .Tokens}}
+    <tr>
+      <td>{{.Name}}</td>
+      <td>{{range $i, $s := .Scopes}}{{if $i}}, {{end}}<code>{{$s}}</code>{{end}}</td>
+      <td>{{when .CreatedAt}}</td>
+      <td>{{when .LastUsedAt}}</td>
+      <td>{{if .ExpiresAt.IsZero}}never{{else}}{{when .ExpiresAt}}{{end}}</td>
+      <td>{{if eq .State "rotated"}}rotated, valid until {{when .ExpiresAt}}{{else if eq .State "expiring"}}<span class="bad">expiring soon</span>{{else}}{{.State}}{{end}}</td>
+      <td>{{if or (eq .State "live") (eq .State "expiring")}}
+        <form method="post" action="/robots/{{$.Data.Robot.ID}}/tokens/{{.ID}}/rotate"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <input type="number" name="grace_hours" value="{{$.Data.Defaults.Grace}}" min="0" max="{{$.Data.Defaults.MaxGrace}}" aria-label="grace hours" title="How many hours the old token keeps working (0 = stop now)"> h
+          <button type="submit" title="A new token with the same name and scopes; the old one works for the grace period">Rotate</button>
+        </form>{{end}}
+        {{if or (eq .State "live") (eq .State "expiring") (eq .State "rotated")}}
+        <form method="post" action="/robots/{{$.Data.Robot.ID}}/tokens/{{.ID}}/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button class="danger" type="submit">Revoke</button>
+        </form>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="7" class="muted">No tokens yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New token</legend>
+  <form method="post" action="/robots/{{.Robot.ID}}/tokens"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="grid2">
+      <div><label>Name</label><input type="text" name="name" placeholder="the job or machine it is for" maxlength="100" required></div>
+      <div><label>Expires in (days, 1 to {{.Defaults.MaxDays}})</label>
+        <input type="number" name="expires_in_days" value="{{.Defaults.Days}}" min="1" max="{{.Defaults.MaxDays}}" required></div>
+    </div>
+    <label>Scopes</label>
+    {{range .Scopes}}<label><input type="checkbox" name="scope" value="{{.}}" {{if eq (printf "%s" .) "git"}}checked{{end}}> <code>{{.}}</code></label>{{end}}
+    <p class="muted"><code>git</code>: fetch through tulli. <code>api:read</code>: read the API. <code>api</code>: the API with this robot's role ({{.Robot.Role}}).</p>
+    <p><button class="primary" type="submit">Create token</button></p>
+  </form>
+</fieldset>
+
+<h2>SSH keys</h2>
+<table>
+  <thead><tr><th>Fingerprint</th><th>Key</th><th>Added</th><th></th></tr></thead>
+  <tbody>
+  {{range .Keys}}
+    <tr>
+      <td><code>{{.Fingerprint}}</code></td>
+      <td class="muted">{{printf "%.60s" .PublicKey}}…</td>
+      <td>{{when .AddedAt}}</td>
+      <td><form method="post" action="/robots/{{$.Data.Robot.ID}}/keys/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="danger" type="submit">Remove</button></form></td>
+    </tr>
+  {{else}}
+    <tr><td colspan="4" class="muted">No SSH keys.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+<form method="post" action="/robots/{{.Robot.ID}}/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="text" name="public_key" placeholder="ssh-ed25519 AAAA... ci@example" required aria-label="public key">
+  <button type="submit">Add key</button>
+</form>
+
+<h2>Delete</h2>
+<form method="post" action="/robots/{{.Robot.ID}}/delete" onsubmit="return confirm('Delete this robot with all its tokens and keys?');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="danger" type="submit">Delete this robot</button>
+  <span class="muted">Its tokens and keys go with it. Past fetches stay in the log, without the account.</span>
+</form>
+{{end}}
+{{end}}

@@ -1,0 +1,37 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Robots</h1>
+<p class="muted">Robots are accounts for machines: CI jobs, mirrors, automation. They fetch and call the API with
+   tokens and SSH keys and never sign in to this site. Their tokens always expire (at most 365 days).</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>#</th><th>Robot</th><th>Role</th><th>Owner / purpose</th><th>Last used</th><th>Tokens</th><th>Keys</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Robots}}
+    <tr>
+      <td>{{.ID}}</td>
+      <td><a href="/robots/{{.ID}}">{{.Name}}</a></td>
+      <td><span class="badge role">{{.Role}}</span>{{if eq (printf "%s" .Role) "admin"}} <span class="badge bad" title="This robot can change everything an admin can">admin robot</span>{{end}}</td>
+      <td>{{.Description}}</td>
+      <td>{{if .LastUsedAt.IsZero}}never{{else}}{{when .LastUsedAt}}{{end}}</td>
+      <td>{{.LiveTokens}}</td>
+      <td>{{.Keys}}</td>
+      <td>{{if .Disabled}}<span class="bad">disabled</span>{{else}}active{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="8" class="muted">No robots yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>Create a robot</legend>
+  <form method="post" action="/robots"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "robotfields" (dict "R" .Form "CSRF" $.CSRF)}}
+    <p><button class="primary" type="submit">Create robot</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}
