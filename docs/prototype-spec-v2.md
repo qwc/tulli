@@ -1612,7 +1612,7 @@ the **prompt version**: `builtin:<n>` for the built-in prompt, or
 `custom:<first 12 hex of SHA-256 of the prompt>`, so a changed prompt is
 visible on every suggestion without a counter to keep.
 
-**When a review runs.** After a fast-lane scan, each open MEDIUM or HIGH
+**When a review runs.** After each fast-lane scan (a rescan too), each open MEDIUM or HIGH
 secret (grouped by leak, §6.6; not waived, not confirmed) without a
 suggestion is queued for the enabled reviewer. A reviewer can also ask for
 a review or a fresh one: `POST /api/repos/{id}/ai-reviews` with `leak_id`
@@ -1661,8 +1661,14 @@ CREATE TABLE ai_reviews (            -- the latest review per finding group
     next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     last_error     TEXT,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    queued_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),  -- the 24 h retry window starts here
     finished_at    TIMESTAMPTZ,
     UNIQUE (repo_id, key)
+);
+
+CREATE TABLE ai_review_runs (        -- every finished review: the daily budget
+    reviewer_id BIGINT NOT NULL REFERENCES ai_reviewers(id) ON DELETE CASCADE,
+    at          TIMESTAMPTZ NOT NULL
 );
 ```
 
