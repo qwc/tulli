@@ -14,7 +14,7 @@ func (m *Mem) PutOverride(_ context.Context, repoID int64, ref, fingerprint, rea
 	defer m.mu.Unlock()
 	for i, o := range m.overrides[repoID] {
 		if o.Ref == ref && o.Fingerprint == fingerprint {
-			o.Reason, o.Actor, o.CreatedAt = reason, actor, time.Now()
+			o.Reason, o.Actor, o.CreatedAt, o.AutoWaiverID = reason, actor, time.Now(), 0 // a human's now
 			m.overrides[repoID][i] = o
 			return o, nil
 		}
@@ -49,12 +49,16 @@ func (m *Mem) OverrideByID(_ context.Context, repoID, id int64) (core.Override, 
 	return core.Override{}, false, nil
 }
 
+// DeleteOverride deletes a waiver and remembers its key in ai_waive_blocks.
 func (m *Mem) DeleteOverride(_ context.Context, repoID, id int64) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, o := range m.overrides[repoID] {
 		if o.ID == id {
 			m.overrides[repoID] = append(m.overrides[repoID][:i], m.overrides[repoID][i+1:]...)
+			// A deleted waiver means a human un-waived it: the AI never
+			// waives that key again (spec §6.8 stage 2b).
+			m.blockAIWaiveLocked(repoID, o.Fingerprint)
 			return true, nil
 		}
 	}

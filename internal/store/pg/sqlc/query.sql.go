@@ -35,6 +35,43 @@ func (q *Queries) AIReviewerByID(ctx context.Context, id int64) (AiReviewer, err
 	return i, err
 }
 
+const aIWaiveBlocked = `-- name: AIWaiveBlocked :one
+SELECT EXISTS (SELECT 1 FROM ai_waive_blocks WHERE repo_id = $1 AND key = $2)
+`
+
+type AIWaiveBlockedParams struct {
+	RepoID int64
+	Key    string
+}
+
+func (q *Queries) AIWaiveBlocked(ctx context.Context, arg AIWaiveBlockedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, aIWaiveBlocked, arg.RepoID, arg.Key)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
+const aIWaiveRuleByID = `-- name: AIWaiveRuleByID :one
+SELECT id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at FROM ai_waive_rules WHERE id = $1
+`
+
+func (q *Queries) AIWaiveRuleByID(ctx context.Context, id int64) (AiWaiveRule, error) {
+	row := q.db.QueryRow(ctx, aIWaiveRuleByID, id)
+	var i AiWaiveRule
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RuleIds,
+		&i.PathClasses,
+		&i.MinConfidence,
+		&i.DailyLimit,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const accountByEmail = `-- name: AccountByEmail :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE lower(email) = lower($1)
@@ -365,6 +402,22 @@ func (q *Queries) ConsumeAccountLink(ctx context.Context, arg ConsumeAccountLink
 	return user_id, err
 }
 
+const countAIAutoWaivers = `-- name: CountAIAutoWaivers :one
+SELECT COUNT(*)::int FROM ai_auto_waivers WHERE rule_id = $1 AND at > $2
+`
+
+type CountAIAutoWaiversParams struct {
+	RuleID *int64
+	At     pgtype.Timestamptz
+}
+
+func (q *Queries) CountAIAutoWaivers(ctx context.Context, arg CountAIAutoWaiversParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAIAutoWaivers, arg.RuleID, arg.At)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countAIReviewRuns = `-- name: CountAIReviewRuns :one
 SELECT COUNT(*)::int FROM ai_review_runs WHERE reviewer_id = $1 AND at > $2
 `
@@ -393,6 +446,45 @@ func (q *Queries) CountLiveCredentials(ctx context.Context, userID int64) (int32
 	var n int32
 	err := row.Scan(&n)
 	return n, err
+}
+
+const createAIWaiveRule = `-- name: CreateAIWaiveRule :one
+INSERT INTO ai_waive_rules (name, rule_ids, path_classes, min_confidence, daily_limit, enabled)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at
+`
+
+type CreateAIWaiveRuleParams struct {
+	Name          string
+	RuleIds       []string
+	PathClasses   []string
+	MinConfidence float64
+	DailyLimit    int32
+	Enabled       bool
+}
+
+func (q *Queries) CreateAIWaiveRule(ctx context.Context, arg CreateAIWaiveRuleParams) (AiWaiveRule, error) {
+	row := q.db.QueryRow(ctx, createAIWaiveRule,
+		arg.Name,
+		arg.RuleIds,
+		arg.PathClasses,
+		arg.MinConfidence,
+		arg.DailyLimit,
+		arg.Enabled,
+	)
+	var i AiWaiveRule
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RuleIds,
+		&i.PathClasses,
+		&i.MinConfidence,
+		&i.DailyLimit,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const createOIDCProvider = `-- name: CreateOIDCProvider :one
@@ -562,6 +654,18 @@ func (q *Queries) DeleteAIReviewer(ctx context.Context, id int64) (int64, error)
 	return result.RowsAffected(), nil
 }
 
+const deleteAIWaiveRule = `-- name: DeleteAIWaiveRule :execrows
+DELETE FROM ai_waive_rules WHERE id = $1
+`
+
+func (q *Queries) DeleteAIWaiveRule(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAIWaiveRule, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteAck = `-- name: DeleteAck :execrows
 DELETE FROM secret_acks WHERE repo_id = $1 AND id = $2
 `
@@ -579,21 +683,20 @@ func (q *Queries) DeleteAck(ctx context.Context, arg DeleteAckParams) (int64, er
 	return result.RowsAffected(), nil
 }
 
-const deleteOverride = `-- name: DeleteOverride :execrows
-DELETE FROM overrides WHERE repo_id = $1 AND id = $2
+const deleteOverrideReturning = `-- name: DeleteOverrideReturning :one
+DELETE FROM overrides WHERE repo_id = $1 AND id = $2 RETURNING fingerprint
 `
 
-type DeleteOverrideParams struct {
+type DeleteOverrideReturningParams struct {
 	RepoID int64
 	ID     int64
 }
 
-func (q *Queries) DeleteOverride(ctx context.Context, arg DeleteOverrideParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteOverride, arg.RepoID, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
+func (q *Queries) DeleteOverrideReturning(ctx context.Context, arg DeleteOverrideReturningParams) (string, error) {
+	row := q.db.QueryRow(ctx, deleteOverrideReturning, arg.RepoID, arg.ID)
+	var fingerprint string
+	err := row.Scan(&fingerprint)
+	return fingerprint, err
 }
 
 const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
@@ -1019,6 +1122,55 @@ func (q *Queries) IdentitiesOfUser(ctx context.Context, userID int64) ([]Identit
 	return items, nil
 }
 
+const insertAIAutoWaiver = `-- name: InsertAIAutoWaiver :one
+INSERT INTO ai_auto_waivers (rule_id, rule_name, repo_id, key, refs, reviewer, prompt_version, confidence, rationale, at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, rule_id, rule_name, repo_id, key, refs, reviewer, prompt_version, confidence, rationale, at
+`
+
+type InsertAIAutoWaiverParams struct {
+	RuleID        *int64
+	RuleName      string
+	RepoID        int64
+	Key           string
+	Refs          []string
+	Reviewer      string
+	PromptVersion string
+	Confidence    float64
+	Rationale     string
+	At            pgtype.Timestamptz
+}
+
+func (q *Queries) InsertAIAutoWaiver(ctx context.Context, arg InsertAIAutoWaiverParams) (AiAutoWaiver, error) {
+	row := q.db.QueryRow(ctx, insertAIAutoWaiver,
+		arg.RuleID,
+		arg.RuleName,
+		arg.RepoID,
+		arg.Key,
+		arg.Refs,
+		arg.Reviewer,
+		arg.PromptVersion,
+		arg.Confidence,
+		arg.Rationale,
+		arg.At,
+	)
+	var i AiAutoWaiver
+	err := row.Scan(
+		&i.ID,
+		&i.RuleID,
+		&i.RuleName,
+		&i.RepoID,
+		&i.Key,
+		&i.Refs,
+		&i.Reviewer,
+		&i.PromptVersion,
+		&i.Confidence,
+		&i.Rationale,
+		&i.At,
+	)
+	return i, err
+}
+
 const insertAIReview = `-- name: InsertAIReview :execrows
 INSERT INTO ai_reviews (repo_id, key, state, next_attempt_at, created_at, queued_at)
 VALUES ($1, $2, 'pending', $3::timestamptz, $3::timestamptz, $3::timestamptz)
@@ -1096,6 +1248,20 @@ func (q *Queries) InsertAIReviewer(ctx context.Context, arg InsertAIReviewerPara
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const insertAIWaiveBlock = `-- name: InsertAIWaiveBlock :exec
+INSERT INTO ai_waive_blocks (repo_id, key) VALUES ($1, $2) ON CONFLICT DO NOTHING
+`
+
+type InsertAIWaiveBlockParams struct {
+	RepoID int64
+	Key    string
+}
+
+func (q *Queries) InsertAIWaiveBlock(ctx context.Context, arg InsertAIWaiveBlockParams) error {
+	_, err := q.db.Exec(ctx, insertAIWaiveBlock, arg.RepoID, arg.Key)
+	return err
 }
 
 const insertAccessEvent = `-- name: InsertAccessEvent :exec
@@ -1241,6 +1407,57 @@ func (q *Queries) InsertManualBlock(ctx context.Context, arg InsertManualBlockPa
 		arg.Ref,
 	)
 	return err
+}
+
+const insertOverrideIfAbsent = `-- name: InsertOverrideIfAbsent :one
+INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor, auto_waiver_id)
+VALUES ($1, $6, $2, $3, $4, $5)
+ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint) DO NOTHING
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id
+`
+
+type InsertOverrideIfAbsentParams struct {
+	RepoID       int64
+	Fingerprint  string
+	Reason       string
+	Actor        string
+	AutoWaiverID *int64
+	Ref          *string
+}
+
+type InsertOverrideIfAbsentRow struct {
+	ID           int64
+	RepoID       int64
+	Ref          *string
+	Fingerprint  string
+	Reason       string
+	Actor        string
+	CreatedAt    pgtype.Timestamptz
+	AutoWaiverID *int64
+}
+
+// An automatic waiver never replaces an existing one (no row = there was one).
+func (q *Queries) InsertOverrideIfAbsent(ctx context.Context, arg InsertOverrideIfAbsentParams) (InsertOverrideIfAbsentRow, error) {
+	row := q.db.QueryRow(ctx, insertOverrideIfAbsent,
+		arg.RepoID,
+		arg.Fingerprint,
+		arg.Reason,
+		arg.Actor,
+		arg.AutoWaiverID,
+		arg.Ref,
+	)
+	var i InsertOverrideIfAbsentRow
+	err := row.Scan(
+		&i.ID,
+		&i.RepoID,
+		&i.Ref,
+		&i.Fingerprint,
+		&i.Reason,
+		&i.Actor,
+		&i.CreatedAt,
+		&i.AutoWaiverID,
+	)
+	return i, err
 }
 
 const insertRecoveryCode = `-- name: InsertRecoveryCode :exec
@@ -1533,6 +1750,48 @@ func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) 
 	return err
 }
 
+const listAIAutoWaivers = `-- name: ListAIAutoWaivers :many
+SELECT id, rule_id, rule_name, repo_id, key, refs, reviewer, prompt_version, confidence, rationale, at FROM ai_auto_waivers WHERE ($1::bigint = 0 OR repo_id = $1::bigint)
+ORDER BY id DESC LIMIT $2::int
+`
+
+type ListAIAutoWaiversParams struct {
+	RepoID int64
+	Lim    int32
+}
+
+func (q *Queries) ListAIAutoWaivers(ctx context.Context, arg ListAIAutoWaiversParams) ([]AiAutoWaiver, error) {
+	rows, err := q.db.Query(ctx, listAIAutoWaivers, arg.RepoID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AiAutoWaiver
+	for rows.Next() {
+		var i AiAutoWaiver
+		if err := rows.Scan(
+			&i.ID,
+			&i.RuleID,
+			&i.RuleName,
+			&i.RepoID,
+			&i.Key,
+			&i.Refs,
+			&i.Reviewer,
+			&i.PromptVersion,
+			&i.Confidence,
+			&i.Rationale,
+			&i.At,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAIReviewers = `-- name: ListAIReviewers :many
 
 SELECT id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at FROM ai_reviewers ORDER BY id
@@ -1601,6 +1860,42 @@ func (q *Queries) ListAIReviews(ctx context.Context, repoID int64) ([]AiReview, 
 			&i.CreatedAt,
 			&i.QueuedAt,
 			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAIWaiveRules = `-- name: ListAIWaiveRules :many
+
+SELECT id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at FROM ai_waive_rules ORDER BY id
+`
+
+// AI auto-waive rules (spec §6.8 stage 2b).
+func (q *Queries) ListAIWaiveRules(ctx context.Context) ([]AiWaiveRule, error) {
+	rows, err := q.db.Query(ctx, listAIWaiveRules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AiWaiveRule
+	for rows.Next() {
+		var i AiWaiveRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.RuleIds,
+			&i.PathClasses,
+			&i.MinConfidence,
+			&i.DailyLimit,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -2351,7 +2646,7 @@ func (q *Queries) OverriddenFingerprints(ctx context.Context, arg OverriddenFing
 }
 
 const overrideByID = `-- name: OverrideByID :one
-SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 AND id = $2
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id FROM overrides WHERE repo_id = $1 AND id = $2
 `
 
 type OverrideByIDParams struct {
@@ -2360,13 +2655,14 @@ type OverrideByIDParams struct {
 }
 
 type OverrideByIDRow struct {
-	ID          int64
-	RepoID      int64
-	Ref         *string
-	Fingerprint string
-	Reason      string
-	Actor       string
-	CreatedAt   pgtype.Timestamptz
+	ID           int64
+	RepoID       int64
+	Ref          *string
+	Fingerprint  string
+	Reason       string
+	Actor        string
+	CreatedAt    pgtype.Timestamptz
+	AutoWaiverID *int64
 }
 
 func (q *Queries) OverrideByID(ctx context.Context, arg OverrideByIDParams) (OverrideByIDRow, error) {
@@ -2380,22 +2676,24 @@ func (q *Queries) OverrideByID(ctx context.Context, arg OverrideByIDParams) (Ove
 		&i.Reason,
 		&i.Actor,
 		&i.CreatedAt,
+		&i.AutoWaiverID,
 	)
 	return i, err
 }
 
 const overridesForRepo = `-- name: OverridesForRepo :many
-SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 ORDER BY id
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id FROM overrides WHERE repo_id = $1 ORDER BY id
 `
 
 type OverridesForRepoRow struct {
-	ID          int64
-	RepoID      int64
-	Ref         *string
-	Fingerprint string
-	Reason      string
-	Actor       string
-	CreatedAt   pgtype.Timestamptz
+	ID           int64
+	RepoID       int64
+	Ref          *string
+	Fingerprint  string
+	Reason       string
+	Actor        string
+	CreatedAt    pgtype.Timestamptz
+	AutoWaiverID *int64
 }
 
 // Every recorded waiver for a repo (all refs), with reason + actor, so the UI
@@ -2417,6 +2715,7 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 			&i.Reason,
 			&i.Actor,
 			&i.CreatedAt,
+			&i.AutoWaiverID,
 		); err != nil {
 			return nil, err
 		}
@@ -3133,6 +3432,48 @@ func (q *Queries) UpdateAIReviewer(ctx context.Context, arg UpdateAIReviewerPara
 	return i, err
 }
 
+const updateAIWaiveRule = `-- name: UpdateAIWaiveRule :one
+UPDATE ai_waive_rules SET name = $2, rule_ids = $3, path_classes = $4, min_confidence = $5,
+    daily_limit = $6, enabled = $7, updated_at = NOW()
+WHERE id = $1
+RETURNING id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at
+`
+
+type UpdateAIWaiveRuleParams struct {
+	ID            int64
+	Name          string
+	RuleIds       []string
+	PathClasses   []string
+	MinConfidence float64
+	DailyLimit    int32
+	Enabled       bool
+}
+
+func (q *Queries) UpdateAIWaiveRule(ctx context.Context, arg UpdateAIWaiveRuleParams) (AiWaiveRule, error) {
+	row := q.db.QueryRow(ctx, updateAIWaiveRule,
+		arg.ID,
+		arg.Name,
+		arg.RuleIds,
+		arg.PathClasses,
+		arg.MinConfidence,
+		arg.DailyLimit,
+		arg.Enabled,
+	)
+	var i AiWaiveRule
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.RuleIds,
+		&i.PathClasses,
+		&i.MinConfidence,
+		&i.DailyLimit,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateOIDCProvider = `-- name: UpdateOIDCProvider :one
 UPDATE oidc_providers SET name = $2, issuer = $3, tenant_id = $4, client_id = $5, secret_ref = $6, scopes = $7,
     groups_claim = $8, allowed = $9, role_map = $10, trusted_email_domains = $11, require_mfa = $12,
@@ -3332,8 +3673,8 @@ const upsertOverride = `-- name: UpsertOverride :one
 INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor)
 VALUES ($1, $5, $2, $3, $4)
 ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint)
-DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
-RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at
+DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW(), auto_waiver_id = NULL
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id
 `
 
 type UpsertOverrideParams struct {
@@ -3345,13 +3686,14 @@ type UpsertOverrideParams struct {
 }
 
 type UpsertOverrideRow struct {
-	ID          int64
-	RepoID      int64
-	Ref         *string
-	Fingerprint string
-	Reason      string
-	Actor       string
-	CreatedAt   pgtype.Timestamptz
+	ID           int64
+	RepoID       int64
+	Ref          *string
+	Fingerprint  string
+	Reason       string
+	Actor        string
+	CreatedAt    pgtype.Timestamptz
+	AutoWaiverID *int64
 }
 
 // One waiver per repo, scope and key (migration 00015): posting again updates
@@ -3373,6 +3715,7 @@ func (q *Queries) UpsertOverride(ctx context.Context, arg UpsertOverrideParams) 
 		&i.Reason,
 		&i.Actor,
 		&i.CreatedAt,
+		&i.AutoWaiverID,
 	)
 	return i, err
 }

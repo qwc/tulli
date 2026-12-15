@@ -45,8 +45,8 @@ func newAIAPIReply(t *testing.T, reply string) (*httptest.Server, *store.Mem, *a
 	w := aireview.NewWorker(mem, mem, nil, log).WithClientFactory(
 		func(aireview.Reviewer, string, *http.Client) (aireview.Client, error) {
 			return fakeModelAPI{reply}, nil
-		})
-	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("k"), false, log).WithAIReview(mem, w)
+		}).WithAutoWaive(mem)
+	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("k"), false, log).WithAIReview(mem, w).WithAIAutoWaive(mem)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, mem, w, buf

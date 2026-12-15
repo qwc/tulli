@@ -11,8 +11,12 @@ import (
 )
 
 func overrideRow(r sqlc.OverridesForRepoRow) core.Override {
-	return core.Override{ID: r.ID, RepoID: r.RepoID, Ref: str(r.Ref), Fingerprint: r.Fingerprint,
+	o := core.Override{ID: r.ID, RepoID: r.RepoID, Ref: str(r.Ref), Fingerprint: r.Fingerprint,
 		Reason: r.Reason, Actor: r.Actor, CreatedAt: ts(r.CreatedAt)}
+	if r.AutoWaiverID != nil {
+		o.AutoWaiverID = *r.AutoWaiverID
+	}
+	return o
 }
 
 // OverridesForRepo returns every recorded waiver for a repo (all refs), with the
@@ -57,7 +61,25 @@ func (s *Store) OverrideByID(ctx context.Context, repoID, id int64) (core.Overri
 	return overrideRow(sqlc.OverridesForRepoRow(r)), true, nil
 }
 
+// DeleteOverride deletes a waiver and, in the same transaction, remembers
+// its key in ai_waive_blocks: a human un-waived it, so the AI never waives
+// that key again (spec §6.8 stage 2b).
 func (s *Store) DeleteOverride(ctx context.Context, repoID, id int64) (bool, error) {
-	n, err := s.q.DeleteOverride(ctx, sqlc.DeleteOverrideParams{RepoID: repoID, ID: id})
-	return n > 0, err
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	key, err := q.DeleteOverrideReturning(ctx, sqlc.DeleteOverrideReturningParams{RepoID: repoID, ID: id})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := q.InsertAIWaiveBlock(ctx, sqlc.InsertAIWaiveBlockParams{RepoID: repoID, Key: key}); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
 }

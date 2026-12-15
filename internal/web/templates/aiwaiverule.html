@@ -1,0 +1,21 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Auto-waive rule {{.Rule.Name}}</h1>
+<p class="muted"><a href="/ai-waive-rules">All rules</a> · created {{when .Rule.CreatedAt}} · changed {{when .Rule.UpdatedAt}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+
+<fieldset>
+  <legend>Settings</legend>
+  <form method="post" action="/ai-waive-rules/{{.Rule.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "aiwaiverulefields" (dict "R" .Rule "PathClasses" .PathClasses)}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+</fieldset>
+
+<form method="post" action="/ai-waive-rules/{{.Rule.ID}}/delete" onsubmit="return confirm('Delete this rule? Waivers it wrote stay until removed.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="danger" type="submit">Delete this rule</button>
+</form>
+{{end}}
+{{end}}

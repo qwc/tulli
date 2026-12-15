@@ -32,6 +32,20 @@ type AccountLink struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type AiAutoWaiver struct {
+	ID            int64
+	RuleID        *int64
+	RuleName      string
+	RepoID        int64
+	Key           string
+	Refs          []string
+	Reviewer      string
+	PromptVersion string
+	Confidence    float64
+	Rationale     string
+	At            pgtype.Timestamptz
+}
+
 type AiReview struct {
 	ID            int64
 	RepoID        int64
@@ -68,6 +82,24 @@ type AiReviewer struct {
 	Enabled     bool
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+}
+
+type AiWaiveBlock struct {
+	RepoID    int64
+	Key       string
+	CreatedAt pgtype.Timestamptz
+}
+
+type AiWaiveRule struct {
+	ID            int64
+	Name          string
+	RuleIds       []string
+	PathClasses   []string
+	MinConfidence float64
+	DailyLimit    int32
+	Enabled       bool
+	CreatedAt     pgtype.Timestamptz
+	UpdatedAt     pgtype.Timestamptz
 }
 
 type Component struct {
@@ -146,14 +178,15 @@ type OidcProvider struct {
 }
 
 type Override struct {
-	ID          int64
-	RepoID      int64
-	Ref         *string
-	Fingerprint string
-	VexStatus   *string
-	Reason      string
-	Actor       string
-	CreatedAt   pgtype.Timestamptz
+	ID           int64
+	RepoID       int64
+	Ref          *string
+	Fingerprint  string
+	VexStatus    *string
+	Reason       string
+	Actor        string
+	CreatedAt    pgtype.Timestamptz
+	AutoWaiverID *int64
 }
 
 type RefUpdate struct {

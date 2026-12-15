@@ -539,6 +539,35 @@ echo '[{"kind":"secret","repo_id":3,"leak_id":"…"}, …]' | tullictl ai-summar
 tullictl ai-waive test fixtures with placeholder keys < summary.json
 ```
 
+**Automatic waivers (off by default).** An admin may let the AI waive within
+*auto-waive rules* (under **AI**, *auto-waive rules*; `/api/ai-waive-rules`;
+`tullictl ai-waive-rule-create`). A rule names gitleaks rule IDs (no
+wildcards), path classes (`code` only if you list it), a minimum confidence
+(0.80 to 1.00, default 0.95) and a daily limit (default 20 secrets). It
+starts disabled. When a review finishes with *likely false positive* at or
+above the confidence, and every place of the secret matches the rule, the AI
+writes one waiver per open ref, never repo-wide. The waiver is written as
+`ai:<provider>/<model>`, and its reason names the rule, the prompt version,
+the confidence and the rationale.
+
+The AI never waives:
+- a confirmed secret;
+- a secret whose waiver someone removed;
+- on a ref a person blocked;
+- beyond the daily limit (the rest stay suggestions, and the audit log says
+  so).
+
+Enabling a rule waives nothing that was already reviewed. Each automatic
+waiver is audited (`finding-waive`, `user.name=ai:…`, `tulli.ai.rule`) and
+shows an *AI* badge on the repo page, which can filter to *waived by AI
+only*. Remove one like any waiver, and the AI never waives that secret
+again. `tullictl ai-auto-waivers [repo]` lists what the AI waived.
+
+```sh
+echo '{"name":"test fixtures","rule_ids":["generic-api-key"],"path_classes":["test"],"enabled":true}' \
+  | tullictl ai-waive-rule-create -
+```
+
 `prompt` replaces the built-in instructions. A fixed guard that marks the
 finding as untrusted data is always added after it. Each suggestion records
 the reviewer and the prompt version (`builtin:1`, or `custom:` plus a

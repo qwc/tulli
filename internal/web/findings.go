@@ -134,6 +134,7 @@ type groupRef struct {
 	Waived       bool   `json:"waived"`
 	WaiverReason string `json:"waiver_reason,omitempty"`
 	WaivedBy     string `json:"waived_by,omitempty"`
+	WaivedByAI   bool   `json:"waived_by_ai,omitempty"` // an auto-waive rule wrote it (§6.8 stage 2b)
 }
 
 // OpenRefs are the refs not yet waived (the per-ref waiver choices).
@@ -200,12 +201,12 @@ func groupFindings(fs []findingView, upstream, defaultRef string) []findingGroup
 		}
 		r := &g.Refs[k]
 		if !f.Waived {
-			r.Waived, r.WaiverReason, r.WaivedBy = false, "", ""
+			r.Waived, r.WaiverReason, r.WaivedBy, r.WaivedByAI = false, "", "", false
 		} else if r.Waived && r.WaiverReason == "" {
-			r.WaiverReason, r.WaivedBy = f.WaiverReason, f.WaivedBy
+			r.WaiverReason, r.WaivedBy, r.WaivedByAI = f.WaiverReason, f.WaivedBy, f.WaivedByAI
 		}
 		if f.Waived && f.WaiverRepoWide && g.RepoWaiver == nil {
-			g.RepoWaiver = &groupRef{Waived: true, WaiverReason: f.WaiverReason, WaivedBy: f.WaivedBy}
+			g.RepoWaiver = &groupRef{Waived: true, WaiverReason: f.WaiverReason, WaivedBy: f.WaivedBy, WaivedByAI: f.WaivedByAI}
 		}
 	}
 	for i := range out {

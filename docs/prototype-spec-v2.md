@@ -1740,6 +1740,30 @@ rationale, the prompt version and the rule name as reason. Guardrails:
 - Rules are evaluated when a review finishes, never retroactively; enabling
   a rule waives nothing that is already reviewed.
 
+Details (PR 5):
+- The daily limit counts secrets (finding groups), not refs: one waived
+  secret on three refs counts once. Rules are tried in ID order. The first
+  enabled rule that covers the review, meets its confidence and has room
+  applies. A rule at its limit is audited (`ai-auto-waive-limit`), and the
+  next rule is tried.
+- "Never touching manual blocks": a ref with an active manual block gets no
+  automatic waiver, and an active repo-wide block stops the AI for the whole
+  repo. A waiver never lifts a manual block anyway.
+- Any deleted override, a human's or the AI's, records its key in
+  `ai_waive_blocks`. The store writes it in the same transaction as the
+  delete, so every delete path counts. `AutoWaive` checks the block again
+  in its own transaction, never replaces an existing override, and records
+  the waiver (`ai_auto_waivers`) together with its overrides.
+- An AI override links to its record (`overrides.auto_waiver_id`). Display
+  names are free text, so a person named `ai:…` is not taken for the AI. A
+  human waiving the same scope again takes the override over (the link is
+  cleared). The API marks overrides `"ai": true`. `GET
+  /api/repos/{id}/overrides?by=ai` and the repo page's *waived by AI only*
+  filter (`?waivers=ai`) list only those. `GET /api/ai-auto-waivers[?repo=]`
+  lists the records.
+- Deleting a rule keeps the waivers it wrote and their records (the rule
+  name stays; `rule_id` becomes empty).
+
 **PRs.** (1) this section; (2) shape at scan time, reviewer objects with
 API, the queue and worker, both providers, the built-in prompt; (3) the
 suggestions in the UI, `/triage` filter, review buttons, `tullictl`;

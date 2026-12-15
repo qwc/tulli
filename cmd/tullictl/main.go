@@ -54,6 +54,12 @@
 //	tullictl ai-review <repoID> <leak_id|fingerprint> (reviewer; ask for a review now, or a fresh one)
 //	tullictl ai-summary < items.json                  (reviewer; AI summary before a bulk waive, §6.8 stage 2a)
 //	tullictl ai-waive <reason...> < summary.json      (reviewer; waive the items left in ai-summary's output)
+//	tullictl ai-waive-rules                           (admin; auto-waive rules, §6.8 stage 2b)
+//	tullictl ai-waive-rule <id>                       (admin)
+//	tullictl ai-waive-rule-create <file.json>         (admin; - reads stdin; off unless "enabled": true)
+//	tullictl ai-waive-rule-set <id> <file.json>       (admin; replaces it)
+//	tullictl ai-waive-rule-rm <id>                    (admin; its waivers stay)
+//	tullictl ai-auto-waivers [repoID]                 (viewer; what the AI waived)
 package main
 
 import (
@@ -254,6 +260,34 @@ func main() {
 		err = c.post("/api/triage/ai-summary", map[string]any{"items": items})
 	case "ai-waive":
 		err = needN(args, 1, "ai-waive <reason...> < summary.json", func() error { return aiWaive(c, strings.Join(args, " ")) })
+	case "ai-waive-rules":
+		err = c.get("/api/ai-waive-rules")
+	case "ai-waive-rule":
+		err = needN(args, 1, "ai-waive-rule <id>", func() error { return c.get("/api/ai-waive-rules/" + url.PathEscape(args[0])) })
+	case "ai-waive-rule-create":
+		err = needN(args, 1, "ai-waive-rule-create <file.json|->", func() error {
+			body, err := readJSONArg(args[0])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/ai-waive-rules", body)
+		})
+	case "ai-waive-rule-set":
+		err = needN(args, 2, "ai-waive-rule-set <id> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, "/api/ai-waive-rules/"+url.PathEscape(args[0]), body)
+		})
+	case "ai-waive-rule-rm":
+		err = needN(args, 1, "ai-waive-rule-rm <id>", func() error { return c.del("/api/ai-waive-rules/" + url.PathEscape(args[0])) })
+	case "ai-auto-waivers":
+		q := ""
+		if len(args) > 0 {
+			q = "?repo=" + url.QueryEscape(args[0])
+		}
+		err = c.get("/api/ai-auto-waivers" + q)
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -485,6 +519,10 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   ai-review  <repoID> <leak_id|fingerprint>      (reviewer; ask for a review now)
   ai-summary < items.json                        (reviewer; AI summary before a bulk waive)
   ai-waive <reason...> < summary.json            (reviewer; waive the items left in ai-summary's output)
+  ai-waive-rules | ai-waive-rule <id> | ai-waive-rule-rm <id>      (admin; auto-waive rules)
+  ai-waive-rule-create <file.json|->             (admin; off unless "enabled": true)
+  ai-waive-rule-set <id> <file.json|->           (admin; replaces it)
+  ai-auto-waivers [repoID]                       (viewer; what the AI waived)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

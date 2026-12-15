@@ -116,13 +116,14 @@ type Server struct {
 	webhooks      WebhookTester  // nil = webhooks can't be tested from here
 	aiStore       aireview.Store // nil = AI pre-review off (§6.8)
 	aiWorker      AIReviewer
-	oidcSecrets   secretref.Resolver // resolves provider secret_refs
-	oidcRP        *oidcRP            // discovery cache + HTTP client for sign-in
-	production    bool               // TULLI_ENV=production: providers need public_web_url
-	rescanner     Rescanner          // nil = no rescans (#59)
-	totpBox       *totp.Box          // nil = TOTP cannot be set up (§5.5)
-	pending       *sessions          // the pending second-step cookie (§5.5)
-	now           func() time.Time   // TOTP clock (nil = time.Now; WithClock)
+	aiWaive       aireview.WaiveStore // nil = auto-waive rules not available (§6.8 stage 2b)
+	oidcSecrets   secretref.Resolver  // resolves provider secret_refs
+	oidcRP        *oidcRP             // discovery cache + HTTP client for sign-in
+	production    bool                // TULLI_ENV=production: providers need public_web_url
+	rescanner     Rescanner           // nil = no rescans (#59)
+	totpBox       *totp.Box           // nil = TOTP cannot be set up (§5.5)
+	pending       *sessions           // the pending second-step cookie (§5.5)
+	now           func() time.Time    // TOTP clock (nil = time.Now; WithClock)
 	// defaultBranch reads a mirror's HEAD branch for the ref categories
 	// (spec §6.6); nil or an error = unknown (main/master count as default).
 	defaultBranch func(ctx context.Context, mirrorPath string) (string, error)
@@ -247,6 +248,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/ai-reviewers/{id}", s.guard(auth.RoleAdmin, s.apiAIReviewerPut))
 	mux.HandleFunc("DELETE /api/ai-reviewers/{id}", s.guard(auth.RoleAdmin, s.apiAIReviewerDelete))
 	mux.HandleFunc("POST /api/ai-reviewers/{id}/test", s.guard(auth.RoleAdmin, s.apiAIReviewerTest))
+	mux.HandleFunc("GET /api/ai-waive-rules", s.guard(auth.RoleAdmin, s.apiAIWaiveRulesList))
+	mux.HandleFunc("POST /api/ai-waive-rules", s.guard(auth.RoleAdmin, s.apiAIWaiveRuleCreate))
+	mux.HandleFunc("GET /api/ai-waive-rules/{id}", s.guard(auth.RoleAdmin, s.apiAIWaiveRuleGet))
+	mux.HandleFunc("PUT /api/ai-waive-rules/{id}", s.guard(auth.RoleAdmin, s.apiAIWaiveRulePut))
+	mux.HandleFunc("DELETE /api/ai-waive-rules/{id}", s.guard(auth.RoleAdmin, s.apiAIWaiveRuleDelete))
+	mux.HandleFunc("GET /api/ai-auto-waivers", s.guard(auth.RoleViewer, s.apiAIAutoWaivers))
 	mux.HandleFunc("GET /api/repos/{id}/ai-reviews", s.guard(auth.RoleViewer, s.apiAIReviewsList))
 	mux.HandleFunc("POST /api/repos/{id}/ai-reviews", s.guard(auth.RoleReviewer, s.apiAIReviewRequest))
 	mux.HandleFunc("GET /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhooksList))
@@ -324,6 +331,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderPage))
 	mux.HandleFunc("POST /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderUpdate))
 	mux.HandleFunc("POST /oidc-providers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.oidcProviderDelete))
+	mux.HandleFunc("GET /ai-waive-rules", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulesPage))
+	mux.HandleFunc("POST /ai-waive-rules", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulesCreate))
+	mux.HandleFunc("GET /ai-waive-rules/{id}", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulePage))
+	mux.HandleFunc("POST /ai-waive-rules/{id}", s.guardHTML(auth.RoleAdmin, s.aiWaiveRuleUpdate))
+	mux.HandleFunc("POST /ai-waive-rules/{id}/delete", s.guardHTML(auth.RoleAdmin, s.aiWaiveRuleDelete))
 	mux.HandleFunc("GET /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersPage))
 	mux.HandleFunc("POST /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersCreate))
 	mux.HandleFunc("GET /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.aiReviewerPage))
@@ -517,6 +529,7 @@ type findingView struct {
 	WaiverReason   string `json:"waiver_reason,omitempty"`
 	WaivedBy       string `json:"waived_by,omitempty"`
 	WaiverRepoWide bool   `json:"waiver_repo_wide,omitempty"`
+	WaivedByAI     bool   `json:"waived_by_ai,omitempty"` // an auto-waive rule wrote the waiver
 }
 
 // vulnView is one CVE match on the repo page — informational, never gating.
@@ -605,6 +618,7 @@ func (s *Server) findingGroups(ctx context.Context, rp core.RepoInfo, defaultRef
 						continue
 					}
 					fv.Waived, fv.WaiverReason, fv.WaivedBy, fv.WaiverRepoWide = true, o.Reason, o.Actor, o.Ref == ""
+					fv.WaivedByAI = o.AutoWaiverID != 0
 				}
 			}
 			findings = append(findings, fv)

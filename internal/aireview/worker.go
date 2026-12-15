@@ -141,6 +141,7 @@ type Worker struct {
 	log      *slog.Logger
 	now      func() time.Time
 	http     *http.Client
+	waive    WaiveStore // nil = suggestions only (stage 2b off)
 	// newClient is NewClient; tests replace it with a fake model.
 	newClient     func(r Reviewer, key string, hc *http.Client) (Client, error)
 	defaultBranch func(repoID int64) string
@@ -323,6 +324,9 @@ func (w *Worker) attempt(ctx context.Context, r Reviewer, rv Review) {
 	if err := w.store.FinishAIReview(ctx, rv.ID, res); err != nil {
 		w.log.Error("ai review: record result", "review_id", rv.ID, "err", err)
 		return
+	}
+	if res.State == StateDone {
+		w.autoWaive(ctx, r, rv, res.Answer)
 	}
 	attrs := []any{"repo_id", rv.RepoID, "key", rv.Key, "reviewer", res.Reviewer, "state", res.State}
 	if res.State == StateDone {

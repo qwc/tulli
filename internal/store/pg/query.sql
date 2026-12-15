@@ -245,7 +245,7 @@ SELECT fingerprint FROM overrides WHERE repo_id = $1 AND (ref IS NULL OR ref = $
 -- name: OverridesForRepo :many
 -- Every recorded waiver for a repo (all refs), with reason + actor, so the UI
 -- can annotate findings as waived (#21).
-SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 ORDER BY id;
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id FROM overrides WHERE repo_id = $1 ORDER BY id;
 
 -- name: UpsertOverride :one
 -- One waiver per repo, scope and key (migration 00015): posting again updates
@@ -253,14 +253,11 @@ SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides W
 INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor)
 VALUES ($1, sqlc.narg('ref'), $2, $3, $4)
 ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint)
-DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW()
-RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at;
+DO UPDATE SET reason = EXCLUDED.reason, actor = EXCLUDED.actor, created_at = NOW(), auto_waiver_id = NULL
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id;
 
 -- name: OverrideByID :one
-SELECT id, repo_id, ref, fingerprint, reason, actor, created_at FROM overrides WHERE repo_id = $1 AND id = $2;
-
--- name: DeleteOverride :execrows
-DELETE FROM overrides WHERE repo_id = $1 AND id = $2;
+SELECT id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id FROM overrides WHERE repo_id = $1 AND id = $2;
 
 -- name: InsertManualBlock :exec
 INSERT INTO manual_blocks (repo_id, ref, active, reason, actor)
@@ -710,3 +707,53 @@ SELECT COUNT(*)::int FROM ai_review_runs WHERE reviewer_id = $1 AND at > $2;
 
 -- name: ListAIReviews :many
 SELECT * FROM ai_reviews WHERE repo_id = $1 ORDER BY id;
+
+-- AI auto-waive rules (spec §6.8 stage 2b).
+
+-- name: ListAIWaiveRules :many
+SELECT * FROM ai_waive_rules ORDER BY id;
+
+-- name: AIWaiveRuleByID :one
+SELECT * FROM ai_waive_rules WHERE id = $1;
+
+-- name: CreateAIWaiveRule :one
+INSERT INTO ai_waive_rules (name, rule_ids, path_classes, min_confidence, daily_limit, enabled)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING *;
+
+-- name: UpdateAIWaiveRule :one
+UPDATE ai_waive_rules SET name = $2, rule_ids = $3, path_classes = $4, min_confidence = $5,
+    daily_limit = $6, enabled = $7, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteAIWaiveRule :execrows
+DELETE FROM ai_waive_rules WHERE id = $1;
+
+-- name: CountAIAutoWaivers :one
+SELECT COUNT(*)::int FROM ai_auto_waivers WHERE rule_id = $1 AND at > $2;
+
+-- name: ListAIAutoWaivers :many
+SELECT * FROM ai_auto_waivers WHERE (sqlc.arg(repo_id)::bigint = 0 OR repo_id = sqlc.arg(repo_id)::bigint)
+ORDER BY id DESC LIMIT sqlc.arg(lim)::int;
+
+-- name: InsertAIAutoWaiver :one
+INSERT INTO ai_auto_waivers (rule_id, rule_name, repo_id, key, refs, reviewer, prompt_version, confidence, rationale, at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING *;
+
+-- name: AIWaiveBlocked :one
+SELECT EXISTS (SELECT 1 FROM ai_waive_blocks WHERE repo_id = $1 AND key = $2);
+
+-- name: InsertAIWaiveBlock :exec
+INSERT INTO ai_waive_blocks (repo_id, key) VALUES ($1, $2) ON CONFLICT DO NOTHING;
+
+-- name: InsertOverrideIfAbsent :one
+-- An automatic waiver never replaces an existing one (no row = there was one).
+INSERT INTO overrides (repo_id, ref, fingerprint, reason, actor, auto_waiver_id)
+VALUES ($1, sqlc.narg('ref'), $2, $3, $4, $5)
+ON CONFLICT (repo_id, (COALESCE(ref, '')), fingerprint) DO NOTHING
+RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_id;
+
+-- name: DeleteOverrideReturning :one
+DELETE FROM overrides WHERE repo_id = $1 AND id = $2 RETURNING fingerprint;

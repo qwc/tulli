@@ -935,6 +935,49 @@ create; 15 mutants killed.
   standing-out items unticked, reason prefilled, the panel's form waives.
   Token: every field bound, order-free, expiry, own key.
 
+**AI pre-review: auto-waive rules (§6.8 stage 2b, #55, PR 5 of 5).**
+- Migration 00024: `ai_waive_rules` (CHECKs on confidence, limit and
+  non-empty lists), `ai_auto_waivers` (one row per waived secret),
+  `ai_waive_blocks` (repo, key), `overrides.auto_waiver_id`.
+- `aireview`: `WaiveRule`, `NormalizeRule` (rule IDs without wildcards,
+  known path classes, 0.80–1.00, 1–1000), `WaiveStore`,
+  `Worker.WithAutoWaive`. `autoWaive` runs right after a review finishes
+  `done`: suggestion and confidence, enabled rules in ID order, the group
+  still open (not waived, not confirmed), not blocked, no repo-wide manual
+  block, refs without a manual block, every occurrence covered (rule ID and
+  path class), the daily limit (`ai-auto-waive-limit` audit). Then
+  `AutoWaive`, and `finding-waive` audits per override with
+  `user.name=ai:…` and `tulli.ai.rule`.
+- Stores (Mem, PG, `storetest.AIAutoWaive`): rule CRUD; `AutoWaive` in one
+  transaction (block re-checked, record first, overrides linked, never over
+  an existing one); `DeleteOverride` records the block in the same
+  transaction; `PutOverride` clears the link (a human takes it over).
+- Web: `/api/ai-waive-rules` CRUD (admin), `GET /api/ai-auto-waivers`
+  (viewer), overrides `ai` and `auto_waiver_id`, `?by=ai`; finding views
+  `waived_by_ai`. Pages `/ai-waive-rules` (with the recent automatic
+  waivers) and `/ai-waive-rules/{id}`. Repo page: *AI* badges, *waived by AI
+  only* (`?waivers=ai`). `cmd/tulli` wires it, with every rule off.
+- `tullictl ai-waive-rules|ai-waive-rule|ai-waive-rule-create|
+  ai-waive-rule-set|ai-waive-rule-rm|ai-auto-waivers`.
+- Tests:
+  - within a rule: one override per open ref, never repo-wide, by `ai:…`,
+    the reason, the audit;
+  - nothing below the confidence, for `likely_real` or `needs_human`, for
+    another rule ID, when one occurrence is in `code`, or with the rule
+    disabled;
+  - manual blocks: per ref, and repo-wide;
+  - the daily limit, its audit, and its release after 24 h;
+  - not retroactive;
+  - undone for good (an AI waiver removed, or a human's);
+  - never for a confirmed secret;
+  - rule validation;
+  - the store contract on Mem and real PG: link, takeover, block on any
+    delete, rule delete keeps the record, cascade;
+  - API CRUD, 404, 409, 400, admins only, audit;
+  - end to end through the API: badge, filter, list, removal blocks;
+  - a person named `ai:…` is not marked AI;
+  - the admin pages.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

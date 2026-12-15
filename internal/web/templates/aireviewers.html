@@ -3,7 +3,8 @@
 <h1>AI reviewers</h1>
 <p class="muted">An AI reviewer looks at open secret findings and suggests whether they are real. A suggestion is never a decision:
    it changes no verdict, waiver or confirmation. The model sees the rule, the path, the masked snippet and the secret's shape,
-   never the secret itself or the repo's name. At most one reviewer is enabled.</p>
+   never the secret itself or the repo's name. At most one reviewer is enabled.
+   To let the AI waive within strict limits, see <a href="/ai-waive-rules">auto-waive rules</a> (off by default).</p>
 {{if not .Running}}<div class="banner err">AI pre-review is not running in this process; reviewers can be set up but nothing is reviewed.</div>{{end}}
 
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}

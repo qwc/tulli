@@ -25,10 +25,14 @@ type overrideJSON struct {
 	Reason      string    `json:"reason"`
 	Actor       string    `json:"actor"`
 	CreatedAt   time.Time `json:"created_at"`
+	// AI: written by an auto-waive rule (spec §6.8 stage 2b), linked to its
+	// record; not judged by the actor's name.
+	AI           bool  `json:"ai"`
+	AutoWaiverID int64 `json:"auto_waiver_id,omitempty"`
 }
 
 func toOverrideJSON(o core.Override) overrideJSON {
-	j := overrideJSON{ID: o.ID, Ref: o.Ref, Reason: o.Reason, Actor: o.Actor, CreatedAt: o.CreatedAt}
+	j := overrideJSON{ID: o.ID, Ref: o.Ref, Reason: o.Reason, Actor: o.Actor, CreatedAt: o.CreatedAt, AI: o.AutoWaiverID != 0, AutoWaiverID: o.AutoWaiverID}
 	if id, ok := strings.CutPrefix(o.Fingerprint, verdict.LeakOverridePrefix); ok {
 		j.LeakID = id
 	} else {
@@ -68,8 +72,12 @@ func (s *Server) apiListOverrides(w http.ResponseWriter, r *http.Request, _ auth
 		writeErr(w, http.StatusInternalServerError, "list failed")
 		return
 	}
+	byAI := r.URL.Query().Get("by") == "ai" // the "Waived by AI" filter
 	out := make([]overrideJSON, 0, len(ovs))
 	for _, o := range ovs {
+		if byAI && o.AutoWaiverID == 0 {
+			continue
+		}
 		out = append(out, toOverrideJSON(o))
 	}
 	writeJSON(w, http.StatusOK, out)

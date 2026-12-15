@@ -58,8 +58,9 @@
 <p class="muted">No findings recorded.</p>
 {{end}}
 
-{{if .Data.Overrides}}
-<h2>Waivers <span class="muted" style="font-weight:400">({{len .Data.Overrides}}: findings judged not to block)</span></h2>
+{{if or .Data.Overrides .Data.AIWaiversOnly}}
+<h2 id="waivers">Waivers <span class="muted" style="font-weight:400">({{len .Data.Overrides}}{{if .Data.AIWaiversOnly}} by AI{{end}}: findings judged not to block)</span></h2>
+<p class="muted">{{if .Data.AIWaiversOnly}}<a href="/repos/{{.Data.ID}}#waivers">show all waivers</a>{{else if .Data.HasAIWaivers}}<a href="/repos/{{.Data.ID}}?waivers=ai#waivers">waived by AI only</a>{{end}}</p>
 <table>
   <thead><tr><th>Scope</th><th>Waives</th><th>Reason</th><th>By</th>{{if $edit}}<th></th>{{end}}</tr></thead>
   <tbody>
@@ -68,10 +69,10 @@
       <td class="mono">{{if .Ref}}{{.Ref}}{{else}}all refs{{end}}</td>
       <td class="mono">{{if .LeakID}}secret <span title="leak {{.LeakID}}">{{short .LeakID}}</span>{{else}}{{.Fingerprint}}{{end}}</td>
       <td>{{.Reason}}</td>
-      <td class="muted">{{.Actor}}, {{when .CreatedAt}}</td>
+      <td class="muted">{{if .AI}}<span class="badge hint" title="waived automatically under an auto-waive rule">AI</span> {{end}}{{.Actor}}, {{when .CreatedAt}}</td>
       {{if $edit}}<td>
         <form method="post" action="/repos/{{$.Data.ID}}/overrides/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger" type="submit" title="the findings it covers block again at the next sweep">Remove waiver</button>
+          <button class="danger" type="submit" title="the findings it covers block again at the next sweep; the AI never waives them again">Remove waiver</button>
         </form></td>{{end}}
     </tr>
   {{end}}
@@ -248,7 +249,7 @@
         <ul class="refs">
         {{range $g.Refs}}
           <li><code>{{if .Ref}}{{.Ref}}{{else}}(repo-wide){{end}}</code>{{if and .Class (ne .Class "branch") (ne .Class "other")}} <span class="badge ref">{{.Class}}</span>{{end}}
-            {{if .Waived}}<span class="badge role">waived</span> <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
+            {{if .Waived}}<span class="badge role">waived</span>{{if .WaivedByAI}} <span class="badge hint" title="waived automatically under an auto-waive rule">AI</span>{{end}} <span class="muted">{{.WaiverReason}}{{if .WaivedBy}} &mdash; {{.WaivedBy}}{{end}}</span>{{end}}</li>
         {{end}}
         </ul>
         {{if gt (len $g.Refs) 3}}</details>{{end}}

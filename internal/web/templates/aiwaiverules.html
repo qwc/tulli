@@ -1,0 +1,59 @@
+{{define "content"}}
+{{with .Data}}
+<h1>AI auto-waive rules</h1>
+<p class="muted">Off unless you enable a rule. When an AI review finishes with <em>likely false positive</em> at or above a rule's
+   confidence, and every place of the secret matches the rule's rule IDs and path classes, the AI waives it:
+   one waiver per open ref, never repo-wide. It never waives a confirmed secret, a secret whose waiver someone removed,
+   or on a ref a person blocked, and at most the daily limit per rule. Rules apply when a review finishes;
+   enabling one waives nothing already reviewed. Each automatic waiver is audited and shows an <span class="badge hint">AI</span> badge;
+   remove it like any waiver, and the AI never waives that secret again. <a href="/ai-reviewers">AI reviewers</a></p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>Name</th><th>Rule IDs</th><th>Path classes</th><th>Min. confidence</th><th>Daily limit</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Rules}}
+    <tr>
+      <td><a href="/ai-waive-rules/{{.ID}}">{{.Name}}</a></td>
+      <td>{{range $i, $r := .RuleIDs}}{{if $i}}, {{end}}<code>{{$r}}</code>{{end}}</td>
+      <td>{{range $i, $c := .PathClasses}}{{if $i}}, {{end}}{{if eq $c "code"}}<strong>{{$c}}</strong>{{else}}{{$c}}{{end}}{{end}}</td>
+      <td>{{printf "%.2f" .MinConfidence}}</td>
+      <td>{{.DailyLimit}}</td>
+      <td>{{if .Enabled}}<strong>enabled</strong>{{else}}<span class="muted">disabled</span>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="6" class="muted">No rules: the AI only suggests.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New rule</legend>
+  <form method="post" action="/ai-waive-rules"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "aiwaiverulefields" (dict "R" .Form "PathClasses" .PathClasses)}}
+    <p><button class="primary" type="submit">Create rule</button></p>
+  </form>
+</fieldset>
+
+<h2>Recent automatic waivers</h2>
+<table>
+  <thead><tr><th>When</th><th>Repo</th><th>Secret</th><th>Refs</th><th>Rule</th><th>Confidence</th><th>Rationale</th></tr></thead>
+  <tbody>
+  {{range .Recent}}
+    <tr>
+      <td>{{when .At}}</td>
+      <td><a class="mono" href="/repos/{{.RepoID}}?waivers=ai#waivers">{{if .Repo}}{{.Repo}}{{else}}repo {{.RepoID}}{{end}}</a></td>
+      <td class="mono">{{if .LeakID}}<span title="leak {{.LeakID}}">{{short .LeakID}}</span>{{else}}{{.Fingerprint}}{{end}}</td>
+      <td class="mono">{{range .Refs}}{{.}} {{end}}</td>
+      <td>{{.RuleName}}{{if not .RuleID}} <span class="muted">(deleted)</span>{{end}}</td>
+      <td>{{percent .Confidence}} <span class="muted" title="{{.Reviewer}} · prompt {{.PromptVersion}}">{{.Reviewer}}</span></td>
+      <td class="muted">{{.Rationale}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="7" class="muted">The AI has waived nothing.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+{{end}}

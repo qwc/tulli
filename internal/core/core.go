@@ -80,6 +80,9 @@ type Override struct {
 	Reason      string
 	Actor       string
 	CreatedAt   time.Time
+	// AutoWaiverID: the AI wrote it under an auto-waive rule (spec §6.8
+	// stage 2b); 0 for a human's. A human waiving the scope again clears it.
+	AutoWaiverID int64
 }
 
 // Ack is a reviewer's confirmation that a secret finding is real (spec §6.6,

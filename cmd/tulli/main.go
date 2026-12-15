@@ -68,6 +68,7 @@ type backend interface {
 	oidc.AccountStore
 	oidc.WindowStore
 	aireview.Store
+	aireview.WaiveStore
 }
 
 func envOr(key, def string) string {
@@ -320,7 +321,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			return ""
 		}
 		return ref
-	})
+	}).WithAutoWaive(st) // rules are off until an admin enables one (§6.8 stage 2b)
 	go aiWorker.Run(ctx)
 	worker := scan.NewWorker(gitleaks, st, git.RefsContaining, reconciler, log).
 		WithTriageNotifier(hooks).WithAIQueue(aiWorker)
@@ -400,7 +401,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
-			WithAIReview(st, aiWorker).
+			WithAIReview(st, aiWorker).WithAIAutoWaive(st).
 			WithOIDCSecrets(envOr("TULLI_OIDC_SECRETS_DIR", secretref.DefaultDir)).
 			WithProduction(production).
 			WithRescanner(worker).

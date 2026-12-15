@@ -79,12 +79,15 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
 		if p == "webhooks" || p == "webhook" {
 			files = append(files, "templates/webhookform.html") // the shared create/edit fields
+		}
+		if p == "aiwaiverules" || p == "aiwaiverule" {
+			files = append(files, "templates/aiwaiveruleform.html")
 		}
 		if p == "aireviewers" || p == "aireviewer" {
 			files = append(files, "templates/aireviewerform.html")
@@ -367,14 +370,18 @@ type repoPageView struct {
 	Findings    []findingView
 	Groups      []findingGroup
 	Overrides   []overrideJSON
-	ByPath      []pathGroup // set when the page groups by path (?group=path)
-	Hidden      []hiddenRef
-	Vulns       []vulnView
-	Packages    []vulnPackage
-	Summary     []severityCount
-	Refresh     refreshView
-	Error       string
-	CanEdit     bool // reviewer+ sees the action forms
+	// AIWaiversOnly: the "Waived by AI" filter (?waivers=ai) is on;
+	// HasAIWaivers: there is something to filter for.
+	AIWaiversOnly bool
+	HasAIWaivers  bool
+	ByPath        []pathGroup // set when the page groups by path (?group=path)
+	Hidden        []hiddenRef
+	Vulns         []vulnView
+	Packages      []vulnPackage
+	Summary       []severityCount
+	Refresh       refreshView
+	Error         string
+	CanEdit       bool // reviewer+ sees the action forms
 	// Rescan: the button is offered (CanRescan) and a rescan is running.
 	CanRescan bool
 	// AIOn: an AI reviewer is enabled; groups offer "Ask AI" (spec §6.8).
@@ -401,6 +408,18 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		http.Error(w, "repo lookup failed", http.StatusInternalServerError)
 		return
 	}
+	ovs, aiOnly, hasAI := detail.Overrides, r.URL.Query().Get("waivers") == "ai", false
+	for _, o := range detail.Overrides {
+		hasAI = hasAI || o.AI
+	}
+	if aiOnly {
+		ovs = nil
+		for _, o := range detail.Overrides {
+			if o.AI {
+				ovs = append(ovs, o)
+			}
+		}
+	}
 	var byPath []pathGroup
 	if r.URL.Query().Get("group") == "path" {
 		byPath = groupByPath(detail.FindingGroups)
@@ -413,7 +432,9 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		HiddenRefs:    detail.HiddenRefs,
 		Findings:      detail.Findings,
 		Groups:        detail.FindingGroups,
-		Overrides:     detail.Overrides,
+		Overrides:     ovs,
+		AIWaiversOnly: aiOnly,
+		HasAIWaivers:  hasAI,
 		ByPath:        byPath,
 		Hidden:        hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
 		Vulns:         detail.Vulns,

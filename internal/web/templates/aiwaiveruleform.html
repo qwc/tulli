@@ -1,0 +1,12 @@
+{{define "aiwaiverulefields"}}
+<div class="grid2">
+  <div><label>Name</label><input type="text" name="name" value="{{.R.Name}}" maxlength="100" required placeholder="test fixtures"></div>
+  <div><label>Gitleaks rule IDs</label><input type="text" name="rule_ids" value="{{range $i, $r := .R.RuleIDs}}{{if $i}} {{end}}{{$r}}{{end}}" required placeholder="generic-api-key jwt (no wildcards)"></div>
+  <div><label>Minimum confidence</label><input type="number" name="min_confidence" value="{{printf "%.2f" .R.MinConfidence}}" min="0.80" max="1" step="0.01"></div>
+  <div><label>Daily limit</label><input type="number" name="daily_limit" value="{{.R.DailyLimit}}" min="1" max="1000" title="automatic waivers (secrets) per 24 hours under this rule"></div>
+  <div><label>Path classes</label>
+    {{range .PathClasses}}<label><input type="checkbox" name="path_class" value="{{.}}" {{if has $.R.PathClasses .}}checked{{end}}> {{.}}{{if eq . "code"}} <span class="muted">(ordinary source: think twice)</span>{{end}}</label>{{end}}</div>
+  <div><label><input type="checkbox" name="enabled" {{if .R.Enabled}}checked{{end}}> enabled</label>
+    <p class="muted">Every place of a secret must be in one of the checked path classes and match one of the rule IDs.</p></div>
+</div>
+{{end}}
