@@ -1,0 +1,24 @@
+{{define "aireviewerfields"}}
+<div class="grid2">
+  <div><label>Name</label><input type="text" name="name" value="{{.R.Name}}" maxlength="100" required placeholder="claude, local model, ..."></div>
+  <div><label>Provider</label>
+    <select name="provider">
+      {{range .Providers}}<option value="{{.}}" {{if eq . $.R.Provider}}selected{{end}}>{{.}}</option>{{end}}
+    </select></div>
+  <div><label>Model</label><input type="text" name="model" value="{{.R.Model}}" required placeholder="claude-opus-5-5"></div>
+  <div><label>Base URL</label><input type="url" name="base_url" value="{{.R.BaseURL}}" placeholder="openai: required, e.g. http://llm.internal:8000/v1; anthropic: empty"></div>
+  <div><label>Secret reference</label><input type="text" name="secret_ref" value="{{.R.SecretRef}}" placeholder="env:TULLI_AI_SECRET_CLAUDE or file:claude_key"></div>
+  <div><label>Daily budget</label><input type="number" name="daily_budget" value="{{.R.DailyBudget}}" min="1" title="reviews per 24 hours; more wait for the next day"></div>
+  <div style="grid-column:1/-1"><label>Prompt</label>
+    <textarea name="prompt" rows="6" placeholder="empty = the built-in prompt (below)">{{.R.Prompt}}</textarea>
+    <label><input type="checkbox" name="enabled" {{if .R.Enabled}}checked{{end}}> enabled (at most one reviewer)</label></div>
+</div>
+<details class="muted"><summary>The built-in prompt</summary><pre class="snippet">{{.Default}}</pre>
+  A custom prompt replaces it; tulli always adds its own rules for the answer's form after it.</details>
+<p class="muted">
+  <strong>anthropic</strong>: the Claude API; the secret is the API key.<br>
+  <strong>openai</strong>: any OpenAI-compatible endpoint (a local model too); the secret is optional.<br>
+  Secrets are never stored: <code>env:TULLI_AI_SECRET_&lt;NAME&gt;</code> reads that environment variable,
+  <code>file:&lt;name&gt;</code> reads a file in tulli's AI secrets directory.
+</p>
+{{end}}

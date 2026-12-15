@@ -1,0 +1,28 @@
+{{define "content"}}
+{{with .Data}}
+<h1>AI reviewer {{.Reviewer.Name}}</h1>
+<p class="muted"><a href="/ai-reviewers">All AI reviewers</a> · <code>{{.Reviewer.Label}}</code> · prompt <code>{{.Reviewer.PromptVersion}}</code>
+  · created {{when .Reviewer.CreatedAt}} · changed {{when .Reviewer.UpdatedAt}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{with .Test}}<div class="banner ok">Test answer for a sample finding (a placeholder key in a README):
+  <strong>{{.Suggestion}}</strong> {{printf "%.2f" .Confidence}} &mdash; {{.Rationale}}</div>{{end}}
+
+<form class="inline" method="post" action="/ai-reviewers/{{.Reviewer.ID}}/test"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button type="submit" title="reviews a built-in sample finding; counts as one call to the provider, not against the daily budget">Test with a sample finding</button>
+</form>
+
+<fieldset>
+  <legend>Settings</legend>
+  <form method="post" action="/ai-reviewers/{{.Reviewer.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "aireviewerfields" (dict "R" .Reviewer "Providers" .Providers "Default" .Default)}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+</fieldset>
+
+<form method="post" action="/ai-reviewers/{{.Reviewer.ID}}/delete" onsubmit="return confirm('Delete this AI reviewer? Its past suggestions stay.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="danger" type="submit">Delete this AI reviewer</button>
+</form>
+{{end}}
+{{end}}

@@ -33,6 +33,14 @@
       <option value="">any</option>
       {{range $c := (list "code" "test" "docs" "example" "vendor")}}<option value="{{$c}}" {{if eq $.Data.Filter.PathClass $c}}selected{{end}}>{{$c}}</option>{{end}}
     </select></div>
+  {{if .Data.AIAvailable}}<div><label for="ai">AI suggestion</label>
+    <select id="ai" name="ai" title="secrets only; a suggestion is not a decision">
+      <option value="">any</option>
+      <option value="likely_false_positive" {{if eq .Data.Filter.AI "likely_false_positive"}}selected{{end}}>likely false positive</option>
+      <option value="likely_real" {{if eq .Data.Filter.AI "likely_real"}}selected{{end}}>likely real</option>
+      <option value="needs_human" {{if eq .Data.Filter.AI "needs_human"}}selected{{end}}>needs a human</option>
+      <option value="none" {{if eq .Data.Filter.AI "none"}}selected{{end}}>no suggestion yet</option>
+    </select></div>{{end}}
   <div><label for="repo">Repo</label>
     <select id="repo" name="repo">
       <option value="">all</option>
@@ -82,10 +90,11 @@
   <table>
     <tbody>
     {{range .Secrets}}
-      <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{.PathClass}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
+      <tr class="trow" data-search="{{$repo.Repo}} {{.RuleID}} {{.Description}} {{.PathClass}} {{.AISuggestion}} {{range .Paths}}{{.}} {{end}}{{range .Refs}}{{.Ref}} {{end}}">
         <td style="width:7rem"><input type="checkbox" class="bulk-item" form="bulk" name="item" value="s:{{$repo.RepoID}}:{{.AckKey}}" aria-label="select {{.RuleID}} {{.FilePath}}"> <span class="sev {{.Severity}}">{{.Severity}}</span></td>
         <td><span class="mono">{{.RuleID}}</span>{{if .Description}} <span class="muted">{{.Description}}</span>{{end}}
           {{template "categories" .}}
+          {{template "aireview" (dict "G" . "On" $.Data.AIOn "Edit" true "CSRF" $.CSRF "RepoID" $repo.RepoID "Return" $ret)}}
           <div class="mono">{{if .SourceURL}}<a href="{{.SourceURL}}" target="_blank" rel="noopener noreferrer">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</a>{{else}}{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}{{end}}
             <span class="muted">{{if gt (len .Occurrences) 1}}{{len .Occurrences}} places, {{end}}{{len .Refs}} ref(s){{with .OpenRefs}}, {{len .}} open{{end}}</span></div>
           {{if .Snippet}}<pre class="snippet">{{.Snippet}}</pre>{{end}}

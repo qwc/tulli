@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/aireview"
@@ -80,6 +81,16 @@ func toAIReviewJSON(r aireview.Review) aiReviewJSON {
 		out.Confidence = &c
 	}
 	return out
+}
+
+// aiEnabled reports whether a reviewer is enabled, so review buttons make
+// sense.
+func (s *Server) aiEnabled(ctx context.Context) bool {
+	if s.aiStore == nil || s.aiWorker == nil {
+		return false
+	}
+	_, ok, err := s.aiStore.EnabledAIReviewer(ctx)
+	return err == nil && ok
 }
 
 func (s *Server) aiReady(w http.ResponseWriter) bool {
@@ -273,12 +284,37 @@ func (s *Server) apiAIReviewsList(w http.ResponseWriter, r *http.Request, _ auth
 	writeJSON(w, http.StatusOK, out)
 }
 
-// apiAIReviewRequest queues a review of one finding group now, or a fresh
-// one: body {"leak_id": "…"} or {"fingerprint": "…"}.
-func (s *Server) apiAIReviewRequest(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	if !s.aiReady(w) {
-		return
+// applyAIReviewRequest queues a review of one finding group now, or a
+// fresh one (shared by the API and the pages).
+func (s *Server) applyAIReviewRequest(ctx context.Context, repoID int64, leakID, fingerprint, actor string) (string, *intentError) {
+	if s.aiStore == nil || s.aiWorker == nil {
+		return "", &intentError{http.StatusServiceUnavailable, "AI pre-review is not running in this process"}
 	}
+	key, ie := ackKey(strings.TrimSpace(leakID), strings.TrimSpace(fingerprint))
+	if ie != nil {
+		return "", &intentError{http.StatusBadRequest, "a review request needs either a leak_id or a fingerprint"}
+	}
+	if _, found, err := s.store.RepoByID(ctx, repoID); err != nil {
+		return "", &intentError{http.StatusInternalServerError, "repo lookup failed"}
+	} else if !found {
+		return "", &intentError{http.StatusNotFound, "no such repo"}
+	}
+	switch err := s.aiWorker.Request(ctx, repoID, key); {
+	case errors.Is(err, aireview.ErrNoReviewer):
+		return "", &intentError{http.StatusConflict, err.Error()}
+	case errors.Is(err, aireview.ErrNotOpen):
+		return "", &intentError{http.StatusNotFound, err.Error()}
+	case err != nil:
+		return "", &intentError{http.StatusInternalServerError, "queueing the review failed"}
+	}
+	logging.Audit(ctx, s.log, "ai-review-request", logging.Success, "user.name", actor,
+		"tulli.repo.id", repoID, "tulli.ai.key", key)
+	return key, nil
+}
+
+// apiAIReviewRequest queues a review: body {"leak_id": "…"} or
+// {"fingerprint": "…"}.
+func (s *Server) apiAIReviewRequest(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	repoID, ok := pathID(w, r)
 	if !ok {
 		return
@@ -287,27 +323,180 @@ func (s *Server) apiAIReviewRequest(w http.ResponseWriter, r *http.Request, me a
 	if !decode(w, r, &req) {
 		return
 	}
-	key, ie := ackKey(req.LeakID, req.Fingerprint)
+	key, ie := s.applyAIReviewRequest(r.Context(), repoID, req.LeakID, req.Fingerprint, me.Login)
 	if ie != nil {
 		writeErr(w, ie.code, ie.msg)
 		return
 	}
-	if _, found, err := s.store.RepoByID(r.Context(), repoID); err != nil || !found {
-		writeErr(w, http.StatusNotFound, "no such repo")
-		return
-	}
-	switch err := s.aiWorker.Request(r.Context(), repoID, key); {
-	case errors.Is(err, aireview.ErrNoReviewer):
-		writeErr(w, http.StatusConflict, err.Error())
-		return
-	case errors.Is(err, aireview.ErrNotOpen):
-		writeErr(w, http.StatusNotFound, err.Error())
-		return
-	case err != nil:
-		writeErr(w, http.StatusInternalServerError, "queueing the review failed")
-		return
-	}
-	logging.Audit(r.Context(), s.log, "ai-review-request", logging.Success, "user.name", me.Login,
-		"tulli.repo.id", repoID, "tulli.ai.key", key)
 	writeJSON(w, http.StatusAccepted, map[string]string{"key": key, "state": aireview.StatePending})
+}
+
+// htmlAIReviewRequest is the page's "Ask AI" button.
+func (s *Server) htmlAIReviewRequest(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	id, ok := pathIDVal(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if _, ie := s.applyAIReviewRequest(r.Context(), id, r.FormValue("leak_id"), r.FormValue("fingerprint"), me.Login); ie != nil {
+		s.renderRepo(w, r, me, id, ie.msg, ie.code)
+		return
+	}
+	http.Redirect(w, r, safeReturn(r.FormValue("return"), repoPath(id)), http.StatusSeeOther)
+}
+
+// --- HTML: the reviewer admin pages ---
+
+type aiReviewersView struct {
+	Reviewers []aireview.Reviewer
+	Form      aireview.Reviewer // the create form's values (kept on error)
+	Error     string
+	Running   bool // the worker runs in this process
+	Providers []string
+	Default   string // the built-in prompt, shown for reference
+}
+
+type aiReviewerView struct {
+	Reviewer  aireview.Reviewer
+	Error     string
+	Message   string
+	Test      *aireview.Answer // the last test's answer, shown once
+	Providers []string
+	Default   string
+}
+
+// aiReviewerMessages are the fixed confirmations a redirect can ask for.
+var aiReviewerMessages = map[string]string{"saved": "Saved."}
+
+func formAIReviewer(r *http.Request, id int64) aireview.Reviewer {
+	budget, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("daily_budget")))
+	return aireview.Reviewer{ID: id, Name: r.FormValue("name"), Provider: r.FormValue("provider"),
+		Model: r.FormValue("model"), BaseURL: r.FormValue("base_url"), SecretRef: r.FormValue("secret_ref"),
+		Prompt: r.FormValue("prompt"), DailyBudget: budget, Enabled: r.FormValue("enabled") == "on"}
+}
+
+var aiProviders = []string{aireview.ProviderAnthropic, aireview.ProviderOpenAI}
+
+func (s *Server) renderAIReviewers(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v aiReviewersView) {
+	if s.aiStore == nil {
+		http.Error(w, "AI pre-review is not running in this process", http.StatusServiceUnavailable)
+		return
+	}
+	list, err := s.aiStore.ListAIReviewers(r.Context())
+	if err != nil {
+		http.Error(w, "list AI reviewers failed", http.StatusInternalServerError)
+		return
+	}
+	v.Reviewers, v.Running, v.Providers, v.Default = list, s.aiWorker != nil, aiProviders, aireview.BuiltinPrompt
+	if v.Form.Provider == "" {
+		v.Form = aireview.Reviewer{Provider: aireview.ProviderAnthropic, Model: aireview.DefaultAnthropicModel,
+			DailyBudget: aireview.DefaultDailyBudget}
+	}
+	s.render(w, r, status, "aireviewers", me, "AI reviewers", v)
+}
+
+func (s *Server) renderAIReviewer(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, id int64, v aiReviewerView) {
+	if s.aiStore == nil {
+		http.Error(w, "AI pre-review is not running in this process", http.StatusServiceUnavailable)
+		return
+	}
+	rv, found, err := s.aiStore.AIReviewerByID(r.Context(), id)
+	if err != nil || !found {
+		http.NotFound(w, r)
+		return
+	}
+	if v.Reviewer.ID == 0 {
+		v.Reviewer = rv
+	}
+	v.Reviewer.CreatedAt, v.Reviewer.UpdatedAt = rv.CreatedAt, rv.UpdatedAt
+	v.Providers, v.Default = aiProviders, aireview.BuiltinPrompt
+	s.render(w, r, status, "aireviewer", me, "AI reviewer "+rv.Name, v)
+}
+
+func (s *Server) aiReviewersPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	s.renderAIReviewers(w, r, me, http.StatusOK, aiReviewersView{})
+}
+
+func (s *Server) aiReviewersCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	if s.aiStore == nil {
+		http.Error(w, "AI pre-review is not running in this process", http.StatusServiceUnavailable)
+		return
+	}
+	rv := formAIReviewer(r, 0)
+	saved, code, err := s.saveAIReviewer(r, me, rv)
+	if err != nil {
+		s.renderAIReviewers(w, r, me, code, aiReviewersView{Form: rv, Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/ai-reviewers/"+strconv.FormatInt(saved.ID, 10), http.StatusSeeOther)
+}
+
+func (s *Server) aiReviewerPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	id, ok := pathIDVal(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	s.renderAIReviewer(w, r, me, http.StatusOK, id, aiReviewerView{Message: aiReviewerMessages[r.URL.Query().Get("msg")]})
+}
+
+func (s *Server) aiReviewerUpdate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	id, ok := pathIDVal(r)
+	if !ok || s.aiStore == nil {
+		http.NotFound(w, r)
+		return
+	}
+	rv := formAIReviewer(r, id)
+	if _, code, err := s.saveAIReviewer(r, me, rv); err != nil {
+		if code == http.StatusNotFound {
+			http.NotFound(w, r)
+			return
+		}
+		s.renderAIReviewer(w, r, me, code, id, aiReviewerView{Reviewer: rv, Error: err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/ai-reviewers/"+strconv.FormatInt(id, 10)+"?msg=saved", http.StatusSeeOther)
+}
+
+func (s *Server) aiReviewerDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	id, ok := pathIDVal(r)
+	if !ok || s.aiStore == nil {
+		http.NotFound(w, r)
+		return
+	}
+	done, err := s.aiStore.DeleteAIReviewer(r.Context(), id)
+	if err != nil {
+		http.Error(w, "delete AI reviewer failed", http.StatusInternalServerError)
+		return
+	}
+	if done {
+		s.audit(r, "ai-reviewer-delete", "success", me.Login, me.UserID, "tulli.ai.reviewer.id", id)
+	}
+	http.Redirect(w, r, "/ai-reviewers", http.StatusSeeOther)
+}
+
+// aiReviewerTest reviews the built-in sample and shows the answer on the
+// page; nothing is stored.
+func (s *Server) aiReviewerTest(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	id, ok := pathIDVal(r)
+	if !ok || s.aiStore == nil {
+		http.NotFound(w, r)
+		return
+	}
+	rv, found, err := s.aiStore.AIReviewerByID(r.Context(), id)
+	if err != nil || !found {
+		http.NotFound(w, r)
+		return
+	}
+	if s.aiWorker == nil {
+		s.renderAIReviewer(w, r, me, http.StatusServiceUnavailable, id, aiReviewerView{Error: "AI pre-review is not running in this process"})
+		return
+	}
+	a, err := s.aiWorker.Test(r.Context(), rv)
+	if err != nil {
+		s.renderAIReviewer(w, r, me, http.StatusBadGateway, id, aiReviewerView{Error: "the test review failed: " + err.Error()})
+		return
+	}
+	s.audit(r, "ai-reviewer-test", "success", me.Login, me.UserID, "tulli.ai.reviewer.id", rv.ID)
+	s.renderAIReviewer(w, r, me, http.StatusOK, id, aiReviewerView{Test: &a})
 }

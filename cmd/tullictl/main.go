@@ -44,6 +44,14 @@
 //	tullictl sso-link-rm <user-id>                    (admin; cancel the mark)
 //	tullictl totp <user-id>                           (admin; is two-factor sign-in on, recovery codes left)
 //	tullictl totp-reset <user-id>                     (admin; remove it and sign them out; not your own)
+//	tullictl ai-reviewers                             (admin; AI pre-review, spec §6.8)
+//	tullictl ai-reviewer <id>                         (admin)
+//	tullictl ai-reviewer-create <file.json>           (admin; - reads stdin)
+//	tullictl ai-reviewer-set <id> <file.json>         (admin; replaces it)
+//	tullictl ai-reviewer-rm <id>                      (admin)
+//	tullictl ai-reviewer-test <id>                    (admin; reviews a built-in sample)
+//	tullictl ai-reviews <repoID>                      (viewer; the repo's AI suggestions)
+//	tullictl ai-review <repoID> <leak_id|fingerprint> (reviewer; ask for a review now, or a fresh one)
 package main
 
 import (
@@ -205,6 +213,36 @@ func main() {
 		err = needN(args, 1, "totp <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/totp") })
 	case "totp-reset":
 		err = needN(args, 1, "totp-reset <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/totp") })
+	case "ai-reviewers":
+		err = c.get("/api/ai-reviewers")
+	case "ai-reviewer":
+		err = needN(args, 1, "ai-reviewer <id>", func() error { return c.get("/api/ai-reviewers/" + url.PathEscape(args[0])) })
+	case "ai-reviewer-create":
+		err = needN(args, 1, "ai-reviewer-create <file.json|->", func() error {
+			body, err := readJSONArg(args[0])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/ai-reviewers", body)
+		})
+	case "ai-reviewer-set":
+		err = needN(args, 2, "ai-reviewer-set <id> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, "/api/ai-reviewers/"+url.PathEscape(args[0]), body)
+		})
+	case "ai-reviewer-rm":
+		err = needN(args, 1, "ai-reviewer-rm <id>", func() error { return c.del("/api/ai-reviewers/" + url.PathEscape(args[0])) })
+	case "ai-reviewer-test":
+		err = needN(args, 1, "ai-reviewer-test <id>", func() error { return c.post("/api/ai-reviewers/"+url.PathEscape(args[0])+"/test", nil) })
+	case "ai-reviews":
+		err = needN(args, 1, "ai-reviews <repoID>", func() error { return c.get("/api/repos/" + url.PathEscape(args[0]) + "/ai-reviews") })
+	case "ai-review":
+		err = needN(args, 2, "ai-review <repoID> <leak_id|fingerprint>", func() error {
+			return c.post("/api/repos/"+url.PathEscape(args[0])+"/ai-reviews", findingTarget(args[1], map[string]any{}))
+		})
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -407,6 +445,12 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   sso-link-rm <user-id>                          (admin)
   totp <user-id>                                 (admin; two-factor sign-in status)
   totp-reset <user-id>                           (admin; remove it, sign them out; not your own)
+  ai-reviewers                                   (admin; AI pre-review, spec §6.8)
+  ai-reviewer <id> | ai-reviewer-rm <id> | ai-reviewer-test <id>   (admin)
+  ai-reviewer-create <file.json|->               (admin)
+  ai-reviewer-set <id> <file.json|->             (admin; replaces it)
+  ai-reviews <repoID>                            (viewer; the repo's AI suggestions)
+  ai-review  <repoID> <leak_id|fingerprint>      (reviewer; ask for a review now)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

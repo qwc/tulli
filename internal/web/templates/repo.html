@@ -38,13 +38,13 @@
   <h3 class="mono" style="font-size:1rem;margin-bottom:.3rem">{{.Path}} <span class="muted" style="font-weight:400">({{.Open}} open of {{len .Groups}})</span></h3>
   <table>
     <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
-    <tbody>{{range .Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID)}}{{end}}</tbody>
+    <tbody>{{range .Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID "AIOn" $.Data.AIOn)}}{{end}}</tbody>
   </table>
   {{end}}
 {{else}}
 <table>
   <thead><tr><th>Severity</th><th>Finding</th><th>Where</th><th>Refs</th></tr></thead>
-  <tbody>{{range .Data.Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID)}}{{end}}</tbody>
+  <tbody>{{range .Data.Groups}}{{template "findinggroup" (dict "G" . "Edit" $edit "CSRF" $.CSRF "RepoID" $.Data.ID "AIOn" $.Data.AIOn)}}{{end}}</tbody>
 </table>
 {{end}}
 {{if and $edit .Data.CanRescan (not .Data.RescanPending)}}
@@ -239,7 +239,8 @@
       <td>{{if $g.Waived}}<span class="badge role">WAIVED</span>{{else}}<span class="sev {{$g.Severity}}">{{$g.Severity}}</span>{{if $g.Ack}}<div><span class="badge bad" title="confirmed as a real secret; stays blocked">CONFIRMED</span></div>{{end}}{{end}}</td>
       <td><span class="mono">{{$g.RuleID}}</span> <span class="muted">{{$g.Scanner}}</span>
         {{if $g.Description}}<div class="muted">{{$g.Description}}</div>{{end}}
-        {{template "categories" $g}}</td>
+        {{template "categories" $g}}
+        {{template "aireview" (dict "G" $g "On" .AIOn "Edit" .Edit "CSRF" .CSRF "RepoID" .RepoID)}}</td>
       <td class="mono">{{if $g.SourceURL}}<a href="{{$g.SourceURL}}" target="_blank" rel="noopener noreferrer" title="open this line upstream">{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}</a>{{else}}{{$g.FilePath}}{{if $g.Line}}:{{$g.Line}}{{end}}{{end}}
         <div class="muted">commit {{short $g.Commit}}{{if gt (len $g.Occurrences) 1}} &middot; {{len $g.Occurrences}} places{{end}}</div></td>
       <td>

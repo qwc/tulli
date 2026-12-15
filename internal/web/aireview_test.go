@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -23,12 +24,18 @@ func (f fakeModelAPI) Complete(context.Context, string, string) (string, error) 
 
 func newAIAPI(t *testing.T) (*httptest.Server, *store.Mem, *aireview.Worker, *syncBuf) {
 	t.Helper()
+	return newAIAPIReply(t, `{"suggestion":"likely_false_positive","confidence":0.93,"rationale":"a sample"}`)
+}
+
+// newAIAPIReply is newAIAPI with the model's reply given.
+func newAIAPIReply(t *testing.T, reply string) (*httptest.Server, *store.Mem, *aireview.Worker, *syncBuf) {
+	t.Helper()
 	buf := &syncBuf{}
 	log, _, _ := logging.New(buf, logging.Config{Format: "json"})
 	mem := store.NewMem()
 	w := aireview.NewWorker(mem, mem, nil, log).WithClientFactory(
 		func(aireview.Reviewer, string, *http.Client) (aireview.Client, error) {
-			return fakeModelAPI{`{"suggestion":"likely_false_positive","confidence":0.93,"rationale":"a sample"}`}, nil
+			return fakeModelAPI{reply}, nil
 		})
 	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("k"), false, log).WithAIReview(mem, w)
 	ts := httptest.NewServer(srv.Handler())
@@ -205,5 +212,188 @@ func TestAPI_AIReviewOff(t *testing.T) {
 	defer ts.Close()
 	if code, _ := req(t, ts, "GET", "/api/ai-reviewers", adminTok, nil); code != http.StatusServiceUnavailable {
 		t.Errorf("off: %d", code)
+	}
+}
+
+// The suggestion shows on the group in the API, the page and /triage, the
+// ai= filter selects by it, and the page's button queues a fresh review.
+// The rationale is model output about untrusted content: it is escaped.
+func TestUI_AIReviewBadgeFilterAndButton(t *testing.T) {
+	ts, mem, w, _ := newAIAPIReply(t, `{"suggestion":"likely_false_positive","confidence":0.93,"rationale":"<script>alert(1)</script> a test key"}`)
+	ctx := context.Background()
+	repo, _ := mem.UpsertRepo(ctx, "https://example.org/r.git", "/m/r.git")
+	reviewed, other := "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	for i, leak := range []string{reviewed, other} {
+		_ = mem.InsertFinding(ctx, 1, repo, "refs/heads/main", verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityHigh,
+			RuleID: "github-pat", FilePath: fmt.Sprintf("f%d.go", i), Commit: "c1", Fingerprint: "fp" + leak[:4], LeakID: leak})
+	}
+	on := map[string]any{"enabled": true}
+	for k, v := range localReviewer {
+		on[k] = v
+	}
+	if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, on); code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/ai-reviews", repo), adminTok, map[string]string{"leak_id": reviewed}); code != http.StatusAccepted {
+		t.Fatalf("request: %d %s", code, body)
+	}
+	w.RunOnce(ctx)
+
+	// API: the group carries ai_review; the other has none.
+	_, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d", repo), adminTok, nil)
+	var detail struct {
+		Groups []struct {
+			LeakID string `json:"leak_id"`
+			AI     *struct {
+				Suggestion string  `json:"suggestion"`
+				Confidence float64 `json:"confidence"`
+			} `json:"ai_review"`
+		} `json:"finding_groups"`
+	}
+	_ = json.Unmarshal(body, &detail)
+	seen := 0
+	for _, g := range detail.Groups {
+		switch {
+		case g.LeakID == reviewed && g.AI != nil && g.AI.Suggestion == "likely_false_positive" && g.AI.Confidence == 0.93:
+			seen++
+		case g.LeakID == other && g.AI == nil:
+			seen++
+		}
+	}
+	if seen != 2 {
+		t.Errorf("ai_review on groups: %s", body)
+	}
+
+	// The ai= filter.
+	for q, want := range map[string]string{"likely_false_positive": reviewed, "none": other} {
+		_, body := req(t, ts, "GET", "/api/triage?ai="+q, adminTok, nil)
+		var res struct {
+			Repos []struct {
+				Secrets []struct {
+					LeakID string `json:"leak_id"`
+				} `json:"secrets"`
+			} `json:"repos"`
+		}
+		_ = json.Unmarshal(body, &res)
+		if len(res.Repos) != 1 || len(res.Repos[0].Secrets) != 1 || res.Repos[0].Secrets[0].LeakID != want {
+			t.Errorf("ai=%s: %s", q, body)
+		}
+	}
+	if _, body := req(t, ts, "GET", "/api/triage?ai=likely_real", adminTok, nil); strings.Contains(string(body), reviewed) || strings.Contains(string(body), other) {
+		t.Errorf("ai=likely_real matched: %s", body)
+	}
+
+	// The pages: badge with confidence, escaped rationale, buttons.
+	c := browserLogin(t, ts, adminTok)
+	for _, page := range []string{fmt.Sprintf("/repos/%d", repo), "/triage"} {
+		code, html := getBody(t, c, ts.URL+page)
+		if code != http.StatusOK || !strings.Contains(html, "AI: likely false positive 93%") ||
+			!strings.Contains(html, "Ask AI again") || !strings.Contains(html, ">Ask AI<") {
+			t.Errorf("%s: badge or buttons missing (%d)", page, code)
+		}
+		if strings.Contains(html, "<script>alert(1)") || !strings.Contains(html, "&lt;script&gt;alert(1)") {
+			t.Errorf("%s: rationale not escaped", page)
+		}
+	}
+	resp, err := postForm(t, c, ts, fmt.Sprintf("/repos/%d/ai-reviews", repo), url.Values{"leak_id": {other}, "return": {"/triage"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != "/triage" {
+		t.Errorf("button: %d %s", resp.StatusCode, resp.Header.Get("Location"))
+	}
+	rs, _ := mem.ListAIReviews(ctx, repo)
+	if len(rs) != 2 {
+		t.Errorf("button queued nothing: %+v", rs)
+	}
+	if _, html := getBody(t, c, ts.URL+fmt.Sprintf("/repos/%d", repo)); !strings.Contains(html, "AI review queued") {
+		t.Error("queued review not shown")
+	}
+}
+
+// Without an enabled reviewer, no button is offered.
+func TestUI_AIReviewNoButtonWithoutReviewer(t *testing.T) {
+	ts, mem, _, _ := newAIAPI(t)
+	ctx := context.Background()
+	repo, _ := mem.UpsertRepo(ctx, "https://example.org/r.git", "/m/r.git")
+	_ = mem.InsertFinding(ctx, 1, repo, "refs/heads/main", verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityHigh,
+		RuleID: "github-pat", FilePath: "a.go", Commit: "c1", Fingerprint: "fp", LeakID: "0123456789abcdef0123456789abcdef"})
+	c := browserLogin(t, ts, adminTok)
+	for _, page := range []string{fmt.Sprintf("/repos/%d", repo), "/triage"} {
+		if _, html := getBody(t, c, ts.URL+page); strings.Contains(html, "Ask AI") {
+			t.Errorf("%s offers Ask AI without an enabled reviewer", page)
+		}
+	}
+}
+
+// The admin pages: create, edit, test, delete; admins only.
+func TestUI_AIReviewerPages(t *testing.T) {
+	ts, mem, _, buf := newAIAPI(t)
+	ctx := context.Background()
+	_, revTok := mkUser(t, ts, "rita", "reviewer", "human")
+	if code, _ := getBody(t, browserLogin(t, ts, revTok), ts.URL+"/ai-reviewers"); code != http.StatusForbidden {
+		t.Errorf("reviewer sees /ai-reviewers: %d", code)
+	}
+	c := browserLogin(t, ts, adminTok)
+	if code, html := getBody(t, c, ts.URL+"/ai-reviewers"); code != http.StatusOK || !strings.Contains(html, "No AI reviewer yet") {
+		t.Fatalf("GET /ai-reviewers: %d", code)
+	}
+	form := url.Values{"name": {"local"}, "provider": {"openai"}, "model": {"llama3.1:8b"},
+		"base_url": {"http://ollama:11434/v1"}, "daily_budget": {"50"}, "enabled": {"on"}}
+	// A bad form shows the error and keeps the values.
+	bad := url.Values{}
+	for k, v := range form {
+		bad[k] = v
+	}
+	bad.Del("base_url")
+	resp, err := postForm(t, c, ts, "/ai-reviewers", bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := readAll(resp)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(page, "llama3.1:8b") {
+		t.Errorf("bad create: %d", resp.StatusCode)
+	}
+	resp, err = postForm(t, c, ts, "/ai-reviewers", form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	loc := resp.Header.Get("Location")
+	list, _ := mem.ListAIReviewers(ctx)
+	if resp.StatusCode != http.StatusSeeOther || len(list) != 1 || loc != fmt.Sprintf("/ai-reviewers/%d", list[0].ID) ||
+		!list[0].Enabled || list[0].DailyBudget != 50 {
+		t.Fatalf("create: %d %s %+v", resp.StatusCode, loc, list)
+	}
+	form.Set("model", "qwen3:14b")
+	form.Del("enabled")
+	resp, err = postForm(t, c, ts, loc, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if rv, _, _ := mem.AIReviewerByID(ctx, list[0].ID); rv.Model != "qwen3:14b" || rv.Enabled {
+		t.Errorf("update: %+v", rv)
+	}
+	resp, err = postForm(t, c, ts, loc+"/test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page := readAll(resp); resp.StatusCode != http.StatusOK || !strings.Contains(page, "likely_false_positive") {
+		t.Errorf("test: %d", resp.StatusCode)
+	}
+	resp, err = postForm(t, c, ts, loc+"/delete", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if list, _ := mem.ListAIReviewers(ctx); len(list) != 0 {
+		t.Errorf("delete left %+v", list)
+	}
+	for _, a := range []string{"ai-reviewer-create", "ai-reviewer-update", "ai-reviewer-test", "ai-reviewer-delete"} {
+		if !strings.Contains(buf.String(), `"event.action":"`+a+`"`) {
+			t.Errorf("no audit record %s", a)
+		}
 	}
 }

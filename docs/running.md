@@ -475,8 +475,9 @@ class, the ref classes, the masked snippet and the secret's *shape*
 which tulli records at scan time. It does not get the repo or upstream name.
 Findings scanned before this feature have no shape until a rescan.
 
-An admin adds a reviewer through the API (UI to follow). At most one is
-enabled. Providers:
+An admin adds a reviewer under **AI** in the navigation (`/ai-reviewers`:
+create, edit, delete, and *Test with a sample finding*), through the API,
+or with `tullictl ai-reviewer-create`. At most one is enabled. Providers:
 
 - `anthropic`: the Claude API. Default model `claude-opus-5-5`. Needs an
   API key.
@@ -510,6 +511,16 @@ fails at once. A reviewer can ask for a review, or a fresh one:
 curl -X POST …/api/repos/3/ai-reviews -d '{"leak_id":"…"}'   # or "fingerprint"
 curl …/api/repos/3/ai-reviews                               # results
 ```
+
+On the repo page and in `/triage`, each reviewed secret shows a badge such
+as *AI: likely false positive 93%* with the rationale next to it; hover for
+the reviewer, prompt version and time. *Ask AI* (or *Ask AI again*) queues
+a review; it is offered to reviewers while a reviewer is enabled. In
+`/triage`, the *AI suggestion* filter (`ai=likely_false_positive`,
+`likely_real`, `needs_human`, or `none` for not reviewed yet) narrows the
+secrets. The API puts the same suggestion on each finding group as
+`ai_review`. `tullictl ai-reviews <repo>` and `tullictl ai-review <repo>
+<leak_id>` do the same from the shell.
 
 `prompt` replaces the built-in instructions. A fixed guard that marks the
 finding as untrusted data is always added after it. Each suggestion records

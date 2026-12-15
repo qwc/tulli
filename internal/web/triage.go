@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"codeberg.org/qwc/tulli/internal/aireview"
 	"context"
 	"net/http"
 	"net/url"
@@ -24,7 +25,13 @@ type triageFilter struct {
 	Repo      int64  `json:"repo,omitempty"`
 	RefClass  string `json:"ref,omitempty"`  // default, release, tag, branch (spec §6.6 categories)
 	PathClass string `json:"path,omitempty"` // code, test, docs, example, vendor; secrets only
+	// AI is the AI suggestion (spec §6.8): likely_false_positive,
+	// likely_real, needs_human, or "none" (no suggestion yet); secrets only.
+	AI string `json:"ai,omitempty"`
 }
+
+// aiFilterValues are the accepted values of the ai= filter.
+var aiFilterValues = append(slices.Clone(aireview.Suggestions), "none")
 
 func parseTriageFilter(q url.Values) triageFilter {
 	f := triageFilter{
@@ -45,16 +52,30 @@ func parseTriageFilter(q url.Values) triageFilter {
 	if c := strings.ToLower(strings.TrimSpace(q.Get("path"))); slices.Contains(pathClasses, c) {
 		f.PathClass = c
 	}
+	if c := strings.ToLower(strings.TrimSpace(q.Get("ai"))); slices.Contains(aiFilterValues, c) {
+		f.AI = c
+	}
 	return f
+}
+
+// aiOK reports whether a secret group passes the ai= filter.
+func (f triageFilter) aiOK(g findingGroup) bool {
+	switch f.AI {
+	case "":
+		return true
+	case "none":
+		return g.AISuggestion() == ""
+	}
+	return g.AISuggestion() == f.AI
 }
 
 // Active reports whether any filter is set (the page offers a reset).
 func (f triageFilter) Active() bool { return f != triageFilter{} }
 
-// wants: the kind is selected; a path filter selects secrets only (CVEs and
-// held tags have no path).
+// wants: the kind is selected; a path or AI filter selects secrets only
+// (CVEs and held tags have neither).
 func (f triageFilter) wants(kind string) bool {
-	return (f.Kind == "" || f.Kind == kind) && (f.PathClass == "" || kind == "secret")
+	return (f.Kind == "" || f.Kind == kind) && ((f.PathClass == "" && f.AI == "") || kind == "secret")
 }
 
 func (f triageFilter) refOK(ref, defaultRef string) bool {
@@ -101,6 +122,10 @@ type triageResult struct {
 	Counts triageCounts `json:"counts"`
 	Repos  []triageRepo `json:"repos"`
 	All    []repoOption `json:"-"` // every repo, for the page's repo filter
+	// AIAvailable: AI pre-review runs here (the ai= filter is offered);
+	// AIOn: a reviewer is enabled (review buttons are offered).
+	AIAvailable bool `json:"-"`
+	AIOn        bool `json:"-"`
 }
 
 type repoOption struct {
@@ -109,7 +134,7 @@ type repoOption struct {
 }
 
 func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult, error) {
-	res := triageResult{Filter: f}
+	res := triageResult{Filter: f, AIAvailable: s.aiStore != nil, AIOn: s.aiEnabled(ctx)}
 	repos, err := s.store.ListRepos(ctx)
 	if err != nil {
 		return res, err
@@ -151,7 +176,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 				}
 				if g.Open() && !g.Placeholder() && f.sevOK(g.Severity) &&
 					(f.PathClass == "" || g.PathClass == f.PathClass) &&
-					(f.RefClass == "" || slices.Contains(g.RefClasses, f.RefClass)) &&
+					(f.RefClass == "" || slices.Contains(g.RefClasses, f.RefClass)) && f.aiOK(g) &&
 					f.match(append([]string{name, g.RuleID, g.Description, g.Scanner}, append(g.Paths, refs...)...)...) {
 					tr.Secrets = append(tr.Secrets, g)
 				}

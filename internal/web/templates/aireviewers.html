@@ -1,0 +1,36 @@
+{{define "content"}}
+{{with .Data}}
+<h1>AI reviewers</h1>
+<p class="muted">An AI reviewer looks at open secret findings and suggests whether they are real. A suggestion is never a decision:
+   it changes no verdict, waiver or confirmation. The model sees the rule, the path, the masked snippet and the secret's shape,
+   never the secret itself or the repo's name. At most one reviewer is enabled.</p>
+{{if not .Running}}<div class="banner err">AI pre-review is not running in this process; reviewers can be set up but nothing is reviewed.</div>{{end}}
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>Name</th><th>Reviewer</th><th>Prompt</th><th>Daily budget</th><th>State</th></tr></thead>
+  <tbody>
+  {{range .Reviewers}}
+    <tr>
+      <td><a href="/ai-reviewers/{{.ID}}">{{.Name}}</a></td>
+      <td><code>{{.Label}}</code>{{if .BaseURL}} <span class="muted">{{.BaseURL}}</span>{{end}}</td>
+      <td><code>{{.PromptVersion}}</code></td>
+      <td>{{.DailyBudget}}</td>
+      <td>{{if .Enabled}}enabled{{else}}<span class="muted">disabled</span>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="5" class="muted">No AI reviewer yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>New AI reviewer</legend>
+  <form method="post" action="/ai-reviewers"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    {{template "aireviewerfields" (dict "R" .Form "Providers" .Providers "Default" .Default)}}
+    <p><button class="primary" type="submit">Create AI reviewer</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}

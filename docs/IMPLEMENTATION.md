@@ -891,6 +891,25 @@ create; 15 mutants killed.
   real gitleaks; API CRUD, 409s, roles, 503 when off; store contract on Mem
   and real PG.
 
+**AI pre-review: the UI (§6.8, #55, PR 3 of 5).**
+- Finding groups carry `ai_review` (API, repo page, `/triage`), attached in
+  `findingGroups` by the ack key. Template `aireview.html`: a badge with the
+  suggestion and confidence; the rationale is shown as escaped text; hover
+  shows reviewer, prompt version and time; *queued* and *failed* states.
+- *Ask AI* / *Ask AI again* (`POST /repos/{id}/ai-reviews`, reviewer, CSRF),
+  offered only while a reviewer is enabled and the group is open; shares
+  `applyAIReviewRequest` with the API.
+- `/triage?ai=likely_false_positive|likely_real|needs_human|none`
+  (secrets only; `none` = no suggestion yet).
+- Admin pages `/ai-reviewers` and `/ai-reviewers/{id}` (create, edit,
+  delete, test with the sample, the built-in prompt shown), nav link *AI*.
+- `tullictl ai-reviewers|ai-reviewer|ai-reviewer-create|ai-reviewer-set|
+  ai-reviewer-rm|ai-reviewer-test|ai-reviews|ai-review`.
+- Tests: `ai_review` on groups, the filter, the badge with an HTML
+  rationale escaped, the button queues and redirects back, no button
+  without an enabled reviewer, the admin pages (bad form keeps values,
+  create, update, test, delete, audit, admin only).
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

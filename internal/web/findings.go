@@ -2,6 +2,7 @@ package web
 
 import (
 	"cmp"
+	"codeberg.org/qwc/tulli/internal/aireview"
 	"net/url"
 	"slices"
 	"strconv"
@@ -49,6 +50,9 @@ type findingGroup struct {
 	// PathClass and RefClasses are the categories (spec §6.6): view-only.
 	PathClass  string   `json:"path_class"`
 	RefClasses []string `json:"ref_classes"`
+	// AI is the latest AI pre-review of the group (spec §6.8): a suggestion
+	// only, it changes nothing. nil = none.
+	AI *aiReviewJSON `json:"ai_review,omitempty"`
 }
 
 // AckKey is what a waiver or acknowledgement of the group is keyed by.
@@ -90,6 +94,28 @@ func attachAcks(gs []findingGroup, acks []core.Ack) {
 			gs[i].Ack = &j
 		}
 	}
+}
+
+// attachAIReviews puts each group's latest AI review on it.
+func attachAIReviews(gs []findingGroup, rs []aireview.Review) {
+	by := make(map[string]aireview.Review, len(rs))
+	for _, r := range rs {
+		by[r.Key] = r
+	}
+	for i := range gs {
+		if r, ok := by[gs[i].AckKey()]; ok && gs[i].AckKey() != "" {
+			j := toAIReviewJSON(r)
+			gs[i].AI = &j
+		}
+	}
+}
+
+// AISuggestion is the group's AI suggestion, "" when there is none (yet).
+func (g findingGroup) AISuggestion() string {
+	if g.AI == nil {
+		return ""
+	}
+	return g.AI.Suggestion
 }
 
 // occurrence is one finding of a group: a place (commit, file, line).

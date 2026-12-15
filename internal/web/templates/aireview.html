@@ -1,0 +1,16 @@
+{{/* The AI pre-review of a finding group (spec §6.8): a suggestion, never a
+     decision. Arguments: G (the group), On (a reviewer is enabled), Edit
+     (reviewer+), CSRF, RepoID, Return. The rationale is model output about
+     untrusted repo content: shown as text, escaped like everything else. */}}
+{{define "aireview"}}{{$g := .G}}{{with $g.AI}}<div class="ai-review" style="margin:.2rem 0">
+  {{if .Suggestion}}<span class="badge {{if eq .Suggestion "likely_false_positive"}}clean{{else if eq .Suggestion "likely_real"}}bad{{else}}hint{{end}}"
+      title="{{.Reviewer}} · prompt {{.PromptVersion}}{{if .FinishedAt}} · {{when .FinishedAt}}{{end}} — a suggestion only; it changes nothing">AI: {{if eq .Suggestion "likely_false_positive"}}likely false positive{{else if eq .Suggestion "likely_real"}}likely real{{else}}needs a human{{end}}{{with .Confidence}} {{percent .}}{{end}}</span>
+    <span class="muted">{{.Rationale}}</span>{{end}}
+  {{if eq .State "pending"}}<span class="badge ref" title="queued; it runs within the reviewer's daily budget">AI review {{if .Suggestion}}again {{end}}queued</span>{{end}}
+  {{if and (eq .State "failed") .LastError}}<span class="badge ref" title="{{.LastError}}">AI review failed</span>{{end}}
+</div>{{end}}{{if and .On .Edit $g.Open (not $g.Placeholder) (eq $g.Scanner "gitleaks")}}{{if or (not $g.AI) (ne $g.AI.State "pending")}}
+<form class="inline" method="post" action="/repos/{{.RepoID}}/ai-reviews" style="margin:.2rem 0"><input type="hidden" name="csrf" value="{{.CSRF}}">
+  {{if .Return}}<input type="hidden" name="return" value="{{.Return}}">{{end}}
+  {{if $g.LeakID}}<input type="hidden" name="leak_id" value="{{$g.LeakID}}">{{else}}<input type="hidden" name="fingerprint" value="{{$g.Fingerprint}}">{{end}}
+  <button type="submit" title="ask the AI reviewer for a suggestion; it never decides">{{if $g.AI}}Ask AI again{{else}}Ask AI{{end}}</button>
+</form>{{end}}{{end}}{{end}}

@@ -277,6 +277,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
 	mux.HandleFunc("POST /repos/{id}/rescan", s.guardHTML(auth.RoleReviewer, s.htmlRescan))
 	mux.HandleFunc("POST /repos/{id}/acks", s.guardHTML(auth.RoleReviewer, s.htmlPutAck))
+	mux.HandleFunc("POST /repos/{id}/ai-reviews", s.guardHTML(auth.RoleReviewer, s.htmlAIReviewRequest))
 	mux.HandleFunc("POST /repos/{id}/acks/{ack}/delete", s.guardHTML(auth.RoleReviewer, s.htmlDeleteAck))
 	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
@@ -321,6 +322,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderPage))
 	mux.HandleFunc("POST /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderUpdate))
 	mux.HandleFunc("POST /oidc-providers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.oidcProviderDelete))
+	mux.HandleFunc("GET /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersPage))
+	mux.HandleFunc("POST /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersCreate))
+	mux.HandleFunc("GET /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.aiReviewerPage))
+	mux.HandleFunc("POST /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.aiReviewerUpdate))
+	mux.HandleFunc("POST /ai-reviewers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.aiReviewerDelete))
+	mux.HandleFunc("POST /ai-reviewers/{id}/test", s.guardHTML(auth.RoleAdmin, s.aiReviewerTest))
 	mux.HandleFunc("GET /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksPage))
 	mux.HandleFunc("POST /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksCreate))
 	mux.HandleFunc("GET /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookPage))
@@ -607,6 +614,13 @@ func (s *Server) findingGroups(ctx context.Context, rp core.RepoInfo, defaultRef
 		return nil, nil, err
 	}
 	attachAcks(groups, acks)
+	if s.aiStore != nil {
+		rs, err := s.aiStore.ListAIReviews(ctx, id)
+		if err != nil {
+			return nil, nil, err
+		}
+		attachAIReviews(groups, rs)
+	}
 	return findings, groups, nil
 }
 

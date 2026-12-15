@@ -48,7 +48,13 @@ func parseTemplates() map[string]*template.Template {
 			}
 			return "—"
 		},
-		"has":  slices.Contains[[]string],
+		"has": slices.Contains[[]string],
+		"percent": func(f *float64) string { // a confidence 0..1 as "93%"
+			if f == nil {
+				return ""
+			}
+			return strconv.Itoa(int(*f*100+0.5)) + "%"
+		},
 		"list": func(xs ...string) []string { return xs },
 		"dict": func(kv ...any) map[string]any { // named arguments for sub-templates
 			m := make(map[string]any, len(kv)/2)
@@ -64,18 +70,21 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
 		if p == "webhooks" || p == "webhook" {
 			files = append(files, "templates/webhookform.html") // the shared create/edit fields
 		}
+		if p == "aireviewers" || p == "aireviewer" {
+			files = append(files, "templates/aireviewerform.html")
+		}
 		if p == "oidcproviders" || p == "oidcprovider" {
 			files = append(files, "templates/oidcform.html")
 		}
 		if p == "repo" || p == "triage" {
-			files = append(files, "templates/categories.html") // the category badges
+			files = append(files, "templates/categories.html", "templates/aireview.html") // category and AI badges
 		}
 		out[p] = template.Must(template.New(p).Funcs(funcs).ParseFS(templateFS, files...))
 	}
@@ -358,7 +367,9 @@ type repoPageView struct {
 	Error       string
 	CanEdit     bool // reviewer+ sees the action forms
 	// Rescan: the button is offered (CanRescan) and a rescan is running.
-	CanRescan     bool
+	CanRescan bool
+	// AIOn: an AI reviewer is enabled; groups offer "Ask AI" (spec §6.8).
+	AIOn          bool
 	RescanPending bool
 }
 
@@ -403,6 +414,7 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		Error:         formErr,
 		CanEdit:       roleRank(me.Role) >= roleRank(auth.RoleReviewer),
 		CanRescan:     s.rescanner != nil,
+		AIOn:          s.aiEnabled(ctx),
 		RescanPending: detail.RescanPending,
 	})
 }
