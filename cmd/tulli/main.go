@@ -41,6 +41,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/sshsrv"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/store/pg"
+	"codeberg.org/qwc/tulli/internal/totp"
 	"codeberg.org/qwc/tulli/internal/web"
 	"codeberg.org/qwc/tulli/internal/webhook"
 )
@@ -380,6 +381,21 @@ func run(log *slog.Logger, cfg runConfig) int {
 				ref, _, err := git.DefaultBranch(ctx, mirrorPath)
 				return ref, err
 			})
+		// TOTP secrets (spec §5.5) are sealed with a key generated on first
+		// start; like leak.key it lives in the data volume and belongs in the
+		// backup, apart from the database dump.
+		totpKeyFile := envOr("TULLI_TOTP_KEY_FILE", filepath.Join(cfg.data, "totp.key"))
+		totpKey, err := totp.LoadOrCreateKey(totpKeyFile)
+		if err != nil {
+			log.Error("totp key", "path", totpKeyFile, "err", err)
+			os.Exit(1)
+		}
+		totpBox, err := totp.NewBox(totpKey)
+		if err != nil {
+			log.Error("totp key", "path", totpKeyFile, "err", err)
+			os.Exit(1)
+		}
+		websrv.WithTOTP(totpBox)
 		if mailer != nil {
 			websrv.WithMailer(mailer)
 		}

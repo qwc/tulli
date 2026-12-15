@@ -36,6 +36,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/oidc"
 	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
+	"codeberg.org/qwc/tulli/internal/totp"
 	"codeberg.org/qwc/tulli/internal/verdict"
 	"codeberg.org/qwc/tulli/internal/webhook"
 )
@@ -93,6 +94,8 @@ type Store interface {
 	oidc.AccountStore
 	// The sign-in window (§5.4): banner and Account/Tokens notice.
 	oidc.WindowStore
+	// TOTP second factor (§5.5), see totp.go.
+	totp.Store
 }
 
 type Server struct {
@@ -114,6 +117,9 @@ type Server struct {
 	oidcRP        *oidcRP            // discovery cache + HTTP client for sign-in
 	production    bool               // TULLI_ENV=production: providers need public_web_url
 	rescanner     Rescanner          // nil = no rescans (#59)
+	totpBox       *totp.Box          // nil = TOTP cannot be set up (§5.5)
+	pending       *sessions          // the pending second-step cookie (§5.5)
+	now           func() time.Time   // TOTP clock (nil = time.Now; WithClock)
 	// defaultBranch reads a mirror's HEAD branch for the ref categories
 	// (spec §6.6); nil or an error = unknown (main/master count as default).
 	defaultBranch func(ctx context.Context, mirrorPath string) (string, error)
@@ -147,6 +153,7 @@ func New(store Store, authr auth.Authenticator, adminToken string, sessionSecret
 		authr:         authr,
 		adminToken:    adminToken,
 		sessions:      newSessions(sessionSecret, sessionTTL),
+		pending:       newSessions(pendingSecret(sessionSecret), pendingTTL),
 		secureCookies: secureCookies,
 		tmpl:          parseTemplates(),
 		log:           log,
@@ -219,6 +226,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiGetSSOLink))
 	mux.HandleFunc("PUT /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiPutSSOLink))
 	mux.HandleFunc("DELETE /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiDeleteSSOLink))
+	mux.HandleFunc("GET /api/users/{id}/totp", s.guard(auth.RoleAdmin, s.apiGetTOTP))
+	mux.HandleFunc("DELETE /api/users/{id}/totp", s.guard(auth.RoleAdmin, s.apiDeleteTOTP))
 	mux.HandleFunc("GET /api/settings", s.guard(auth.RoleAdmin, s.apiSettingsList))
 	mux.HandleFunc("GET /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingGet))
 	mux.HandleFunc("PUT /api/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingPut))
@@ -240,6 +249,8 @@ func (s *Server) Handler() http.Handler {
 	// Browser UI (6b-ui) — session-cookie auth, server-rendered html/template.
 	mux.HandleFunc("GET /login", s.getLogin)
 	mux.HandleFunc("POST /login", s.postLogin)
+	mux.HandleFunc("GET /login/totp", s.getLoginTOTP)
+	mux.HandleFunc("POST /login/totp", s.postLoginTOTP)
 	mux.HandleFunc("GET /login/oidc/{slug}", s.getOIDCStart)
 	mux.HandleFunc("GET /login/oidc/{slug}/callback", s.getOIDCCallback)
 	mux.HandleFunc("POST /logout", s.postLogout)
@@ -262,6 +273,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/password", s.guardHTML(auth.RoleViewer, s.accountChangePassword))
 	mux.HandleFunc("POST /account/signout-all", s.guardHTML(auth.RoleViewer, s.accountSignOutAll))
+	mux.HandleFunc("GET /account/totp", s.guardHTML(auth.RoleViewer, s.totpSetupPage))
+	mux.HandleFunc("POST /account/totp", s.guardHTML(auth.RoleViewer, s.totpSetupConfirm))
+	mux.HandleFunc("POST /account/totp/recovery-codes", s.guardHTML(auth.RoleViewer, s.totpNewCodes))
+	mux.HandleFunc("POST /account/totp/disable", s.guardHTML(auth.RoleViewer, s.totpDisable))
 	mux.HandleFunc("POST /account/test-mail", s.guardHTML(auth.RoleAdmin, s.accountTestMail))
 	mux.HandleFunc("GET /set-password", s.getSetPassword)
 	mux.HandleFunc("POST /set-password", s.postSetPassword)
@@ -284,6 +299,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
+	mux.HandleFunc("POST /users/{id}/totp/reset", s.guardHTML(auth.RoleAdmin, s.usersResetTOTP))
 	mux.HandleFunc("GET /settings", s.guardHTML(auth.RoleAdmin, s.settingsPage))
 	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.settingUpdate))
 	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.settingReset))

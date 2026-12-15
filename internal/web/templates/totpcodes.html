@@ -1,0 +1,8 @@
+{{define "content"}}
+<h1>Recovery codes</h1>
+<div class="banner ok">Two-factor sign-in is on. Keep these codes somewhere safe, apart from your phone. Each works once in place of a code. They are shown only now.</div>
+<pre>{{range .Data.Codes}}{{.}}
+{{end}}</pre>
+<p class="muted">Lost them? Generate new ones on the Account page; that voids these.</p>
+<p><a class="button primary" href="/account">Done</a></p>
+{{end}}

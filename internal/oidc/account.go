@@ -29,4 +29,7 @@ type AccountStore interface {
 	PutSSOMark(ctx context.Context, m SSOMark) error
 	SSOMarkByUser(ctx context.Context, userID int64) (SSOMark, bool, error)
 	DeleteSSOMark(ctx context.Context, userID int64) (bool, error)
+	// DeleteTOTP removes tulli's second factor when an account converts to
+	// SSO: the IdP owns MFA from then on (spec §5.5).
+	DeleteTOTP(ctx context.Context, userID int64) (bool, error)
 }

@@ -52,6 +52,7 @@ type accountView struct {
 	Account        auth.Account
 	CanPassword    bool // local account (change password here)
 	Bootstrap      bool
+	TOTP           *totpAccountView // nil = not offered (no password, or TOTP not configured)
 }
 
 func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v accountView) {
@@ -60,14 +61,18 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.I
 	} else if a, ok, err := s.store.AccountByID(r.Context(), me.UserID); err == nil && ok {
 		v.Account = a
 		v.CanPassword = a.Source == auth.SourceLocal && a.PasswordHash != ""
+		v.TOTP = s.totpAccount(r.Context(), a)
 	}
 	s.render(w, r, status, "account", me, "Account", v)
 }
 
 func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	v := accountView{}
-	if r.URL.Query().Get("done") == "password" {
+	switch r.URL.Query().Get("done") {
+	case "password":
 		v.Message = "Password changed. Your other sessions are signed out."
+	case "totp-off":
+		v.Message = "Two-factor sign-in is off. Your recovery codes no longer work."
 	}
 	s.renderAccount(w, r, me, http.StatusOK, v)
 }
@@ -219,6 +224,16 @@ func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "password-set", "success", a.Login, uid, "via", "link")
+	// A reset link is not a way around the second factor (§5.5).
+	if second, err := s.needsSecondStep(ctx, a); err != nil || second {
+		if a2, ok, err2 := s.store.AccountByID(ctx, uid); err == nil && err2 == nil && ok {
+			s.setPending(w, uid, a2.SessionEpoch)
+			http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
+			return
+		}
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
 	if err := s.renewSession(ctx, w, uid); err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
@@ -303,6 +318,7 @@ type userRow struct {
 	auth.Account
 	State string       // "password set", "no password yet", "directory", "robot", "disabled ..."
 	Self  bool         // the signed-in admin (cannot disable themselves)
+	TOTP  bool         // two-factor sign-in is on (§5.5)
 	SSO   *ssoLinkJSON // pending conversion to single sign-on (§5.4)
 }
 
@@ -335,6 +351,7 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 			continue
 		}
 		row := userRow{Account: a, Self: a.UserID == me.UserID}
+		_, row.TOTP, _ = s.store.TOTPByUser(ctx, a.UserID)
 		if a.Source == auth.SourceLocal {
 			if m, ok, err := s.store.SSOMarkByUser(ctx, a.UserID); err == nil && ok {
 				sv := s.ssoLinkView(r, m)

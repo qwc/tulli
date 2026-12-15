@@ -992,6 +992,44 @@ validates them; PR 2 (below) signs in through them.
   as a clone without it; v0/v1 clones, ls-remote, a no-op fetch and
   anonymous clones get nothing. Eleven mutants of the writer and the wiring
   are killed.
+
+**TOTP for password accounts (spec §5.5, PR 1 of 2).**
+- Migration 00020: `user_totp` (sealed secret, `enabled_at`, `last_step`;
+  a row means on) and `totp_recovery_codes` (SHA-256, `used_at`). Store:
+  `totp.Store` (`TOTPByUser`, `EnableTOTP` replaces secret and codes in one
+  transaction, `UseTOTPStep` is a conditional UPDATE so a step works once
+  even under concurrent use, `UseRecoveryCode`, `ReplaceRecoveryCodes`,
+  `RecoveryCodesLeft`, `DeleteTOTP`); contract `storetest.TOTP`.
+- `internal/totp`: RFC 6238 (`Code`, `Match` with ±1 step and the last used
+  step), `URI` for the QR code, recovery codes, `Box` (AES-256-GCM, AAD =
+  user ID; `SetupToken` carries an unconfirmed secret in the form for 15
+  minutes). `internal/keyfile` now creates both `leak.key` and `totp.key`.
+- `internal/web/totp.go`: after a correct password, an account with TOTP
+  gets only the `tulli_2fa` cookie (signed with a key derived from the
+  session secret, path `/login`, 5 minutes, bound to the epoch) and the code
+  form at `/login/totp`, which takes a TOTP or a recovery code. Wrong codes
+  count per account (`uid:N`) in the login limiter. A set-password link
+  continues to the code form. Account page: setup (QR via `rsc.io/qr`,
+  vendored), new recovery codes, turning off, replacing (needs the current
+  code). Users page and `GET`/`DELETE /api/users/{id}/totp`: status and the
+  admin reset (not one's own; bumps the epoch). `tullictl totp`,
+  `totp-reset`. `cmd/tulli`: `TULLI_TOTP_KEY_FILE` (default
+  `<data>/totp.key`). SSO conversion deletes TOTP.
+- Tests: RFC 6238 vectors, skew, replay (same and earlier steps, the
+  setup's step, the same code in two browsers); the box does not open under
+  another user, another key, or tampering; setup tokens expire and are
+  bound to the user. Web: the password alone issues no session; the pending
+  cookie is not a session (cookie and API), is forged-proof, dies with an
+  epoch bump, lasts 5 minutes; 5 wrong codes lock the code step and new
+  password sign-ins; recovery codes work once and regenerating voids them;
+  setup needs a correct code and an own, unexpired token; replacing needs
+  the current code; turning off needs a code; a set-password link does not
+  skip the code; admin reset (admin only, not oneself, 404, idempotent,
+  ends sessions, deletes codes); the secret never shows after setup and is
+  stored sealed; without a key only recovery codes work. Store contract on
+  Mem and Postgres, including concurrent use of one step. 19 mutants
+  killed.
+
 ---
 
 ## 6. Testing

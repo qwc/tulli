@@ -16,6 +16,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/oidc"
 	"codeberg.org/qwc/tulli/internal/settings"
+	"codeberg.org/qwc/tulli/internal/totp"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -44,6 +45,8 @@ type Mem struct {
 	tokens    map[string]*memToken   // token_hash -> token
 	nextTok   int64
 	nextUser  int64
+	totp      map[int64]totp.Record   // user_id -> TOTP (§5.5)
+	recovery  map[int64][]memRecovery // user_id -> recovery codes
 
 	// Deep lane (SBOM / CVE) — spec §8.5, triage/notify §6d.
 	vulns         map[string]int64 // "source|source_id" -> vuln id
@@ -142,6 +145,8 @@ func NewMem() *Mem {
 		ssoMarks:      make(map[int64]oidc.SSOMark),
 		sshKeys:       make(map[string]int64),
 		tokens:        make(map[string]*memToken),
+		totp:          make(map[int64]totp.Record),
+		recovery:      make(map[int64][]memRecovery),
 		vulns:         make(map[string]int64),
 		vulnByID:      make(map[int64]memVuln),
 		comps:         make(map[string]int64),

@@ -599,3 +599,35 @@ WHERE t.token_hash = $1 AND u.disabled_reason = 'stale'
 -- name: StaleUserByFingerprint :one
 SELECT u.id FROM ssh_keys k JOIN users u ON u.id = k.user_id
 WHERE k.fingerprint = $1 AND u.disabled_reason = 'stale';
+
+-- TOTP (spec §5.5) ------------------------------------------------------------
+
+-- name: TOTPByUser :one
+SELECT secret_enc, enabled_at, last_step FROM user_totp WHERE user_id = $1;
+
+-- name: UpsertTOTP :exec
+INSERT INTO user_totp (user_id, secret_enc, enabled_at, last_step)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE
+    SET secret_enc = EXCLUDED.secret_enc, enabled_at = EXCLUDED.enabled_at, last_step = EXCLUDED.last_step;
+
+-- name: UseTOTPStep :execrows
+UPDATE user_totp SET last_step = $2 WHERE user_id = $1 AND last_step < $2;
+
+-- name: DeleteTOTP :execrows
+DELETE FROM user_totp WHERE user_id = $1;
+
+-- name: DeleteRecoveryCodes :exec
+DELETE FROM totp_recovery_codes WHERE user_id = $1;
+
+-- name: InsertRecoveryCode :exec
+INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES ($1, $2);
+
+-- name: UseRecoveryCode :execrows
+-- Codes are 80 random bits, so a hash is unique per user. Under concurrent
+-- use the second UPDATE re-checks used_at after the first commits: one wins.
+UPDATE totp_recovery_codes SET used_at = $3
+WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL;
+
+-- name: RecoveryCodesLeft :one
+SELECT count(*) FROM totp_recovery_codes WHERE user_id = $1 AND used_at IS NULL;

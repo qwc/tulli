@@ -42,4 +42,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("OIDCProviders", func(t *testing.T) { storetest.OIDCProviders(t, s) })
 	t.Run("OIDCSignIn", func(t *testing.T) { storetest.OIDCSignIn(t, s) })
 	t.Run("OIDCWindow", func(t *testing.T) { storetest.OIDCWindow(t, s) })
+	t.Run("TOTP", func(t *testing.T) { storetest.TOTP(t, s) })
 }

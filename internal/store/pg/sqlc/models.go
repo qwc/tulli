@@ -210,6 +210,13 @@ type Token struct {
 	RevokedAt  pgtype.Timestamptz
 }
 
+type TotpRecoveryCode struct {
+	ID       int64
+	UserID   int64
+	CodeHash []byte
+	UsedAt   pgtype.Timestamptz
+}
+
 type Triage struct {
 	ID        int64
 	RepoID    int64
@@ -242,6 +249,13 @@ type UserIdentity struct {
 	CreatedAt      pgtype.Timestamptz
 	LastLoginAt    pgtype.Timestamptz
 	WindowNoticeAt pgtype.Timestamptz
+}
+
+type UserTotp struct {
+	UserID    int64
+	SecretEnc []byte
+	EnabledAt pgtype.Timestamptz
+	LastStep  int64
 }
 
 type Verdict struct {

@@ -184,6 +184,9 @@ func SignIn(ctx context.Context, st AccountStore, p Provider, c Claims, now time
 			if _, err := st.DeleteSSOMark(ctx, uid); err != nil {
 				return Result{}, err
 			}
+			if _, err := st.DeleteTOTP(ctx, uid); err != nil {
+				return Result{}, err
+			}
 			res.Converted = true
 		}
 		res.Linked = !res.Created

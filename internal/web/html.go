@@ -64,7 +64,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
@@ -275,6 +275,25 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.succeed(login)
+	// TOTP (§5.5): the password alone issues no session, only the pending
+	// cookie for the code form.
+	second, err := s.needsSecondStep(r.Context(), a)
+	if err != nil {
+		s.log.Error("totp lookup failed", "err", err)
+		s.renderLogin(w, r, http.StatusServiceUnavailable, login, "Signing in is not possible right now. Try again later or ask an admin.")
+		return
+	}
+	if second {
+		if !s.limiter.allowed(uidLimitKey(a.UserID), ip) {
+			s.audit(r, "login", "failure", a.Login, a.UserID, "step", "totp", "reason", "rate-limited")
+			s.renderLogin(w, r, http.StatusTooManyRequests, login, "Too many wrong codes. Wait 15 minutes and try again.")
+			return
+		}
+		s.audit(r, "login", "pending", a.Login, a.UserID, "provider", provider, "step", "password")
+		s.setPending(w, a.UserID, a.SessionEpoch)
+		http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
+		return
+	}
 	s.audit(r, "login", "success", a.Login, a.UserID, "provider", provider)
 	s.setSession(w, a.UserID, a.SessionEpoch)
 	// Someone with no token and no SSH key can't fetch yet: start at setup.

@@ -58,6 +58,14 @@
           <button class="danger" type="submit" title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
         </form>
         {{end}}
+        {{if .TOTP}}
+        <span class="badge">2FA</span>
+        {{if not .Self}}
+        <form method="post" action="/users/{{.UserID}}/totp/reset"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" title="Removes their two-factor sign-in and recovery codes and signs them out everywhere">Reset 2FA</button>
+        </form>
+        {{end}}
+        {{end}}
         <a href="/users/{{.UserID}}/tokens">Tokens</a>
         <form method="post" action="/users/{{.UserID}}/keys"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <input type="text" name="public_key" placeholder="ssh-ed25519 AAAA..." required>

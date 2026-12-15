@@ -182,6 +182,10 @@ func TestSignIn_SSOConversion(t *testing.T) {
 	_, err = oidc.SignIn(ctx, mem, p, oidc.Claims{Subject: "42", Email: "pat@example.org"}, now)
 	mustRefuse(t, "unverified email with a mark", err)
 
+	// TOTP from the password days goes too: the IdP owns MFA now (§5.5).
+	if err := mem.EnableTOTP(ctx, uid, []byte("sealed"), 0, [][]byte{[]byte("h")}, now); err != nil {
+		t.Fatal(err)
+	}
 	before, _, _ := mem.AccountByID(ctx, uid)
 	r, err := oidc.SignIn(ctx, mem, p, claims, now)
 	if err != nil || !r.Converted || r.Account.UserID != uid {
@@ -192,6 +196,9 @@ func TestSignIn_SSOConversion(t *testing.T) {
 	}
 	if _, ok, _ := mem.SSOMarkByUser(ctx, uid); ok {
 		t.Error("the mark is still there")
+	}
+	if _, ok, _ := mem.TOTPByUser(ctx, uid); ok {
+		t.Error("TOTP survived the conversion to SSO")
 	}
 	if _, out, _ := (auth.Local{Store: mem}).CheckPassword(ctx, "pat@example.org", "anything"); out == auth.Granted {
 		t.Error("the local password still signs in")

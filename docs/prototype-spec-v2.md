@@ -1022,8 +1022,8 @@ code seen over a shoulder cannot be replayed. The secret is 20 random bytes
 1. tulli creates a secret and shows it as a QR code (an `otpauth://totp/`
    URI with issuer `tulli` and the account's email) and as base32 text.
 2. The person enters a code from the app. Only a correct code turns TOTP
-   on; until then the pending secret signs in nothing, and starting again
-   replaces it.
+   on; until then nothing is stored (the secret waits, sealed, in the setup
+   form), and starting again makes a new one.
 3. tulli shows **10 recovery codes**, once. Each works once in place of a
    code. They are stored hashed (SHA-256; each has 80 random bits, so a slow
    hash adds nothing). The Account page shows how many are left; generating
@@ -1081,8 +1081,11 @@ with them and set TOTP up again; an admin reset also works. The key file
 belongs in the backup, separate from the database dump.
 
 **API** (#50). The policy is an ordinary setting, with the settings API.
-`GET /api/users/{id}` gains `totp_enabled` (read-only). The admin reset is
-`DELETE /api/users/{id}/totp`: `204`, idempotent, `404` for an unknown user.
+`GET /api/users/{id}/totp` returns `{"user_id", "enabled", "enabled_at",
+"recovery_codes_left"}` (admin; there is no `GET /api/users/{id}` yet). The
+admin reset is `DELETE /api/users/{id}/totp`: `204`, idempotent, `404` for
+an unknown user, `403` for one's own. `tullictl totp` and `totp-reset`
+call them.
 Setting TOTP up and turning it off are not in the API: like a password,
 it is a personal credential, and a leaked API token must not be able to put
 a second factor on someone's account and lock them out. It is not
@@ -1118,18 +1121,37 @@ dependencies), vendored, rendered as a PNG `data:` URL.
 - the secret does not decrypt under another user ID or another key, and is
   never in an API response or a log line.
 
+Details settled in the implementation (PR 1):
+- A setup that is not confirmed yet is stored nowhere. The new secret
+  travels in the setup form, sealed with the same key and bound to the user,
+  and expires after 15 minutes. So a row in `user_totp` always means TOTP is
+  on, and setting up a new phone replaces the old secret only once the new
+  one is confirmed.
+- Replacing an authenticator that is on ("move to a new phone") needs a code
+  from the current one (or a recovery code): a stolen session alone must not
+  swap the second factor.
+- Turning TOTP on signs out the person's other sessions (they were signed
+  in without it). Turning it off does not.
+- Code checks on the Account page (new recovery codes, turning off,
+  replacing) count wrong codes in the same per-account limiter as the
+  sign-in.
+- Without a usable key (the file lost or replaced), an account with TOTP
+  still gets the code step and only its recovery codes work; never a
+  password-only sign-in.
+- Converting a local account to SSO (§5.4) deletes its TOTP: the IdP owns
+  MFA from then on.
+
 **PRs:** (1) TOTP for password accounts: storage and key file, setup,
 the code step at sign-in (also after a set-password link), recovery codes,
 turning off, admin reset; (2) the `totp_required` policy and the forced
 setup.
 
 ```sql
-CREATE TABLE user_totp (
-    user_id      BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-    secret_enc   BYTEA NOT NULL,          -- AES-256-GCM, key <data>/totp.key, AAD = user id
-    confirmed_at TIMESTAMPTZ,             -- NULL = setup started, not yet confirmed
-    last_step    BIGINT NOT NULL DEFAULT 0,
-    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+CREATE TABLE user_totp (                  -- a row = TOTP is on
+    user_id    BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret_enc BYTEA NOT NULL,            -- AES-256-GCM, key <data>/totp.key, AAD = user id
+    enabled_at TIMESTAMPTZ NOT NULL,
+    last_step  BIGINT NOT NULL DEFAULT 0
 );
 
 CREATE TABLE totp_recovery_codes (
@@ -1138,7 +1160,7 @@ CREATE TABLE totp_recovery_codes (
     code_hash  BYTEA NOT NULL,            -- SHA-256
     used_at    TIMESTAMPTZ
 );
-CREATE INDEX ON totp_recovery_codes (user_id) WHERE used_at IS NULL;
+CREATE INDEX totp_recovery_codes_user ON totp_recovery_codes (user_id) WHERE used_at IS NULL;
 ```
 ---
 

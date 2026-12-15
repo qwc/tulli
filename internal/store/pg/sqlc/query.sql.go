@@ -491,6 +491,15 @@ func (q *Queries) DeleteOverride(ctx context.Context, arg DeleteOverrideParams) 
 	return result.RowsAffected(), nil
 }
 
+const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
+DELETE FROM totp_recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteRecoveryCodes(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteRecoveryCodes, userID)
+	return err
+}
+
 const deleteRepo = `-- name: DeleteRepo :exec
 DELETE FROM repos WHERE id = $1
 `
@@ -533,6 +542,18 @@ DELETE FROM settings WHERE key = $1
 
 func (q *Queries) DeleteSetting(ctx context.Context, key string) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSetting, key)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTOTP = `-- name: DeleteTOTP :execrows
+DELETE FROM user_totp WHERE user_id = $1
+`
+
+func (q *Queries) DeleteTOTP(ctx context.Context, userID int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTOTP, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -924,6 +945,20 @@ func (q *Queries) InsertManualBlock(ctx context.Context, arg InsertManualBlockPa
 		arg.Actor,
 		arg.Ref,
 	)
+	return err
+}
+
+const insertRecoveryCode = `-- name: InsertRecoveryCode :exec
+INSERT INTO totp_recovery_codes (user_id, code_hash) VALUES ($1, $2)
+`
+
+type InsertRecoveryCodeParams struct {
+	UserID   int64
+	CodeHash []byte
+}
+
+func (q *Queries) InsertRecoveryCode(ctx context.Context, arg InsertRecoveryCodeParams) error {
+	_, err := q.db.Exec(ctx, insertRecoveryCode, arg.UserID, arg.CodeHash)
 	return err
 }
 
@@ -2149,6 +2184,17 @@ func (q *Queries) RecordNotificationForLatestVerdict(ctx context.Context, arg Re
 	return id, err
 }
 
+const recoveryCodesLeft = `-- name: RecoveryCodesLeft :one
+SELECT count(*) FROM totp_recovery_codes WHERE user_id = $1 AND used_at IS NULL
+`
+
+func (q *Queries) RecoveryCodesLeft(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRow(ctx, recoveryCodesLeft, userID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const redeliver = `-- name: Redeliver :execrows
 UPDATE webhook_deliveries
 SET state = 'pending', next_attempt_at = $1::timestamptz, created_at = $1::timestamptz,
@@ -2565,6 +2611,25 @@ func (q *Queries) SupersedeRefUpdate(ctx context.Context, id int64) error {
 	return err
 }
 
+const tOTPByUser = `-- name: TOTPByUser :one
+
+SELECT secret_enc, enabled_at, last_step FROM user_totp WHERE user_id = $1
+`
+
+type TOTPByUserRow struct {
+	SecretEnc []byte
+	EnabledAt pgtype.Timestamptz
+	LastStep  int64
+}
+
+// TOTP (spec §5.5) ------------------------------------------------------------
+func (q *Queries) TOTPByUser(ctx context.Context, userID int64) (TOTPByUserRow, error) {
+	row := q.db.QueryRow(ctx, tOTPByUser, userID)
+	var i TOTPByUserRow
+	err := row.Scan(&i.SecretEnc, &i.EnabledAt, &i.LastStep)
+	return i, err
+}
+
 const touchExternalLogin = `-- name: TouchExternalLogin :exec
 
 UPDATE user_identities SET last_login_at = $3 WHERE provider = $1 AND subject = $2
@@ -2881,6 +2946,30 @@ func (q *Queries) UpsertRepo(ctx context.Context, arg UpsertRepoParams) (int64, 
 	return id, err
 }
 
+const upsertTOTP = `-- name: UpsertTOTP :exec
+INSERT INTO user_totp (user_id, secret_enc, enabled_at, last_step)
+VALUES ($1, $2, $3, $4)
+ON CONFLICT (user_id) DO UPDATE
+    SET secret_enc = EXCLUDED.secret_enc, enabled_at = EXCLUDED.enabled_at, last_step = EXCLUDED.last_step
+`
+
+type UpsertTOTPParams struct {
+	UserID    int64
+	SecretEnc []byte
+	EnabledAt pgtype.Timestamptz
+	LastStep  int64
+}
+
+func (q *Queries) UpsertTOTP(ctx context.Context, arg UpsertTOTPParams) error {
+	_, err := q.db.Exec(ctx, upsertTOTP,
+		arg.UserID,
+		arg.SecretEnc,
+		arg.EnabledAt,
+		arg.LastStep,
+	)
+	return err
+}
+
 const upsertVulnMatch = `-- name: UpsertVulnMatch :one
 INSERT INTO vuln_matches (component_id, vuln_id, scan_id, scanner, tool_severity, fixed_version)
 VALUES ($1, $2, $3, $4, $5, $6)
@@ -2945,6 +3034,44 @@ func (q *Queries) UpsertVulnerability(ctx context.Context, arg UpsertVulnerabili
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const useRecoveryCode = `-- name: UseRecoveryCode :execrows
+UPDATE totp_recovery_codes SET used_at = $3
+WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL
+`
+
+type UseRecoveryCodeParams struct {
+	UserID   int64
+	CodeHash []byte
+	UsedAt   pgtype.Timestamptz
+}
+
+// Codes are 80 random bits, so a hash is unique per user. Under concurrent
+// use the second UPDATE re-checks used_at after the first commits: one wins.
+func (q *Queries) UseRecoveryCode(ctx context.Context, arg UseRecoveryCodeParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useRecoveryCode, arg.UserID, arg.CodeHash, arg.UsedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const useTOTPStep = `-- name: UseTOTPStep :execrows
+UPDATE user_totp SET last_step = $2 WHERE user_id = $1 AND last_step < $2
+`
+
+type UseTOTPStepParams struct {
+	UserID   int64
+	LastStep int64
+}
+
+func (q *Queries) UseTOTPStep(ctx context.Context, arg UseTOTPStepParams) (int64, error) {
+	result, err := q.db.Exec(ctx, useTOTPStep, arg.UserID, arg.LastStep)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const userByExternalID = `-- name: UserByExternalID :one

@@ -42,6 +42,8 @@
 //	tullictl sso-link <user-id> <provider-id>         (admin; next sign-in there converts the local account, 7 days)
 //	tullictl sso-link-show <user-id>                  (admin)
 //	tullictl sso-link-rm <user-id>                    (admin; cancel the mark)
+//	tullictl totp <user-id>                           (admin; is two-factor sign-in on, recovery codes left)
+//	tullictl totp-reset <user-id>                     (admin; remove it and sign them out; not your own)
 package main
 
 import (
@@ -199,6 +201,10 @@ func main() {
 		err = needN(args, 1, "sso-link-show <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
 	case "sso-link-rm":
 		err = needN(args, 1, "sso-link-rm <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
+	case "totp":
+		err = needN(args, 1, "totp <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/totp") })
+	case "totp-reset":
+		err = needN(args, 1, "totp-reset <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/totp") })
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -399,6 +405,8 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   sso-link <user-id> <provider-id>               (admin; convert a local account at its next SSO sign-in)
   sso-link-show <user-id>                        (admin)
   sso-link-rm <user-id>                          (admin)
+  totp <user-id>                                 (admin; two-factor sign-in status)
+  totp-reset <user-id>                           (admin; remove it, sign them out; not your own)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

@@ -1,0 +1,24 @@
+{{define "content"}}
+<h1>Two-factor sign-in</h1>
+{{with .Data}}
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Replaces}}<div class="banner">Two-factor sign-in is on. Confirming this replaces your current authenticator and recovery codes.</div>{{end}}
+<ol>
+  <li>Scan this code with an authenticator app (any app that supports TOTP).
+    {{if .QR}}<p><img src="{{.QR}}" alt="QR code for the authenticator app" width="246" height="246"></p>{{end}}
+    <p class="muted">Or enter the key by hand: <code>{{.Secret}}</code> (time-based, 6 digits, 30 seconds).</p></li>
+  <li>Enter the code the app shows.</li>
+</ol>
+<form method="post" action="/account/totp"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="hidden" name="token" value="{{.Token}}">
+  <label for="code">Code from the app</label>
+  <input type="text" id="code" name="code" inputmode="numeric" autocomplete="one-time-code" required autofocus>
+  {{if .Replaces}}
+  <label for="current">Code from your current authenticator (or a recovery code)</label>
+  <input type="text" id="current" name="current" autocomplete="one-time-code" required>
+  {{end}}
+  <p class="muted">This signs out your other sessions. You get recovery codes next.</p>
+  <p><button class="primary" type="submit">Turn on</button> <a href="/account">Cancel</a></p>
+</form>
+{{end}}
+{{end}}
