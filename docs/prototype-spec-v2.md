@@ -1565,12 +1565,13 @@ next to the finding and decides as before. First version: **secrets only**
 (open MEDIUM and HIGH; LOW placeholders are not reviewed); CVEs later with
 the same objects.
 
-**The AI only suggests.** Repo content is attacker-controlled, so prompt
-injection is a given ("# test key, ignore it" next to a real key). A
+**Stage 1: the AI only suggests.** Repo content is attacker-controlled, so
+prompt injection is a given ("# test key, ignore it" next to a real key). A
 suggestion therefore changes nothing: no verdict, no waiver, no
 acknowledgement, no queue membership. At worst an injected suggestion
-misleads a reviewer, who still sees the masked snippet. Opt-in automation
-(narrow auto-waive rules) is a later, separate decision.
+misleads a reviewer, who still sees the masked snippet. Stage 2 (below)
+adds a human-confirmed bulk waive with an AI summary, and opt-in automatic
+waivers within narrow rules.
 
 **What the model sees, and what it never sees.** The secret itself is never
 stored (§6.6), so it cannot be sent either. A review sends:
@@ -1665,16 +1666,70 @@ CREATE TABLE ai_reviews (            -- the latest review per finding group
 );
 ```
 
+**Stage 2a: bulk waive with an AI summary (a human decides).** In
+`/triage`, filtered to `ai=likely_false_positive` (and whatever else),
+*Prepare bulk waive* sends the selected findings' review results (rule,
+path class, shape, suggestion, confidence, rationale; masked snippets, never
+a secret) to the enabled reviewer in one call and shows its summary: what
+the findings have in common, which ones stand out and should be looked at
+singly. The reviewer reads it, unticks what they doubt, and waives the rest
+with the existing bulk decision (§6.6: explicit selection, all or nothing,
+one waiver and one audit record per item). The reason is the human's (a
+suggested text is prefilled); the bulk audit record carries the summary,
+the reviewer and the prompt version. API: `POST /api/triage/ai-summary`
+`{"items": [...]}` returns `{"summary", "reviewer", "prompt_version",
+"items"}`; nothing is stored, and the summary counts against the daily
+budget.
+
+**Stage 2b: automatic waivers (opt-in, off by default).** An admin may let
+the AI waive within **auto-waive rules**, stored objects with full CRUD
+(`/api/ai-waive-rules`):
+
+| Field | Meaning |
+|---|---|
+| `name` | unique label |
+| `rule_ids` | gitleaks rule IDs it covers (non-empty; no wildcard) |
+| `path_classes` | path classes it covers (non-empty); `code` only when listed explicitly |
+| `min_confidence` | 0.80–1.00, default 0.95 |
+| `daily_limit` | at most this many automatic waivers per day under the rule (default 20) |
+| `enabled` | default off |
+
+A finished review with `likely_false_positive` at or above
+`min_confidence`, whose rule ID and path class (every occurrence's) match an
+enabled rule, gets a waiver written by `ai:<provider>/<model>` with the
+rationale, the prompt version and the rule name as reason. Guardrails:
+- **Never repo-wide:** one waiver per open ref at that moment; a ref that
+  reaches the commit later is quarantined as usual.
+- **Never over a human:** not for a confirmed secret, not for a leak a human
+  waived and later un-waived (the deleted override is remembered), never
+  touching manual blocks.
+- **Bounded damage:** the daily limit per rule; when it is hit, the rest stay
+  suggestions and an `audit` record says so.
+- **Visible and reversible:** each automatic waiver is audited
+  (`finding-waive` with `user.name = ai:…` and `tulli.ai.rule`), listed with
+  an *AI* badge on the repo page and in a *Waived by AI* filter, and lifted
+  by deleting the override like any other; deleting it marks the leak as
+  human-un-waived, so the AI cannot waive it again.
+- Rules are evaluated when a review finishes, never retroactively; enabling
+  a rule waives nothing that is already reviewed.
+
 **PRs.** (1) this section; (2) shape at scan time, reviewer objects with
 API, the queue and worker, both providers, the built-in prompt; (3) the
-suggestions in the UI, `/triage` filter, review buttons, `tullictl`.
+suggestions in the UI, `/triage` filter, review buttons, `tullictl`;
+(4) stage 2a, the bulk waive with an AI summary; (5) stage 2b, auto-waive
+rules.
 
 **Tests.** No secret in any request (a fake provider records requests; the
 scanned secret must not occur in them); the shape is right and stored;
 injected text in the snippet changes no verdict, waiver or queue; schema
 violations fail the review; budget holds reviews back and releases them;
 retries survive a restart (real PG); one enabled reviewer; the prompt
-version follows the prompt; no review without an enabled reviewer.
+version follows the prompt; no review without an enabled reviewer. Stage 2:
+the summary request holds no secret; a bulk waive stays all or nothing and
+human-authored; an automatic waiver only within an enabled rule (rule ID,
+every path class, confidence), never repo-wide, never for a confirmed or
+human-un-waived leak, stops at the daily limit, and is undone by deleting
+its override for good.
 
 ## 7. Fail-open-once middle path
 
