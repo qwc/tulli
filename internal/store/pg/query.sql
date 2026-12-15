@@ -484,6 +484,58 @@ ORDER BY t.expires_at, t.id;
 -- name: MarkTokenExpiryNotice :exec
 UPDATE tokens SET expiry_notice_at = $2 WHERE id = $1;
 
+-- ── Teams and repo rules (spec §5.7) ──
+
+-- name: ListTeams :many
+SELECT id, name, description, created_at, updated_at FROM teams ORDER BY id;
+
+-- name: TeamByID :one
+SELECT id, name, description, created_at, updated_at FROM teams WHERE id = $1;
+
+-- name: InsertTeam :one
+INSERT INTO teams (name, description) VALUES ($1, $2)
+RETURNING id, name, description, created_at, updated_at;
+
+-- name: UpdateTeam :one
+UPDATE teams SET name = $2, description = $3, updated_at = NOW() WHERE id = $1
+RETURNING id, name, description, created_at, updated_at;
+
+-- name: DeleteTeam :execrows
+DELETE FROM teams WHERE id = $1;
+
+-- name: ListTeamMembers :many
+SELECT team_id, user_id, source FROM team_members ORDER BY team_id, user_id, source;
+
+-- name: TeamMembersOf :many
+SELECT user_id, source FROM team_members WHERE team_id = $1 ORDER BY user_id, source;
+
+-- name: DeleteTeamMembersBySource :exec
+DELETE FROM team_members WHERE team_id = $1 AND source = $2;
+
+-- name: InsertTeamMember :exec
+INSERT INTO team_members (team_id, user_id, source) VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING;
+
+-- name: TeamsOfUser :many
+SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 ORDER BY team_id;
+
+-- name: ListRepoRules :many
+SELECT id, team_id, pattern, role, created_at, updated_at FROM repo_rules ORDER BY id;
+
+-- name: RepoRuleByID :one
+SELECT id, team_id, pattern, role, created_at, updated_at FROM repo_rules WHERE id = $1;
+
+-- name: InsertRepoRule :one
+INSERT INTO repo_rules (team_id, pattern, role) VALUES ($1, $2, $3)
+RETURNING id, team_id, pattern, role, created_at, updated_at;
+
+-- name: UpdateRepoRule :one
+UPDATE repo_rules SET team_id = $2, pattern = $3, role = $4, updated_at = NOW() WHERE id = $1
+RETURNING id, team_id, pattern, role, created_at, updated_at;
+
+-- name: DeleteRepoRule :execrows
+DELETE FROM repo_rules WHERE id = $1;
+
 -- ── Webhooks (spec §5.2) ──
 
 -- name: ListWebhooks :many

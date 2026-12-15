@@ -79,7 +79,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot", "teams", "team"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
@@ -120,6 +120,9 @@ type page struct {
 	NoHosts bool
 	// Window is the viewer's sign-in window (§5.4); nil if they have none.
 	Window *windowView
+	// Triage: the viewer may open the triage queue (a global reviewer, or a
+	// team reviewer grant, §5.7).
+	Triage bool
 }
 
 // windowView is the sign-in window as the pages state it.
@@ -156,7 +159,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	// Render into a buffer first so a template error yields a clean 500 rather
 	// than a half-written 200.
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me)}); err != nil {
+	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me), Triage: me.UserID != 0 && s.mayTriage(r.Context(), me) || isGlobalReviewer(me)}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
@@ -365,6 +368,7 @@ func (s *Server) reposPage(w http.ResponseWriter, r *http.Request, me auth.Ident
 // embedding) for straightforward template field access, plus an optional form
 // error to re-render after a rejected block/override.
 type repoPageView struct {
+	Owners      []ownerJSON // teams with a matching repo rule (§5.7)
 	ID          int64
 	UpstreamURL string
 	Blocked     bool
@@ -405,6 +409,7 @@ func (s *Server) repoPage(w http.ResponseWriter, r *http.Request, me auth.Identi
 // handlers that re-render on error).
 func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Identity, id int64, formErr string, status int) {
 	ctx := r.Context()
+	canDecide, _, _, _ := s.decideOn(ctx, me, id)
 	detail, err := s.buildRepoDetail(ctx, id)
 	if err != nil {
 		s.log.Error("repo detail failed", "repo", id, "err", err)
@@ -445,7 +450,8 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		Summary:       detail.VulnSummary,
 		Refresh:       detail.Refresh,
 		Error:         formErr,
-		CanEdit:       roleRank(me.Role) >= roleRank(auth.RoleReviewer),
+		CanEdit:       canDecide,
+		Owners:        s.ownersOf(ctx, detail.UpstreamURL),
 		CanRescan:     s.rescanner != nil,
 		AIOn:          s.aiEnabled(ctx),
 		RescanPending: detail.RescanPending,
@@ -544,7 +550,7 @@ type triageView struct {
 }
 
 func (s *Server) triagePage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	res, err := s.buildTriage(r.Context(), parseTriageFilter(r.URL.Query()))
+	res, err := s.buildTriage(r.Context(), parseTriageFilter(r.URL.Query()), me)
 	if err != nil {
 		s.log.Error("triage failed", "err", err)
 		s.render(w, r, http.StatusInternalServerError, "triage", me, "Triage", triageView{Error: "building the triage queue failed"})

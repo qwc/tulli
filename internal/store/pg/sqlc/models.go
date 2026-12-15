@@ -226,6 +226,15 @@ type RepoRef struct {
 	LastScanned pgtype.Timestamptz
 }
 
+type RepoRule struct {
+	ID        int64
+	TeamID    int64
+	Pattern   string
+	Role      string
+	CreatedAt pgtype.Timestamptz
+	UpdatedAt pgtype.Timestamptz
+}
+
 type Scan struct {
 	ID         int64
 	RepoID     int64
@@ -269,6 +278,21 @@ type SsoLinkMark struct {
 	CreatedBy  *int64
 	ExpiresAt  pgtype.Timestamptz
 	CreatedAt  pgtype.Timestamptz
+}
+
+type Team struct {
+	ID          int64
+	Name        string
+	Description string
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
+type TeamMember struct {
+	TeamID  int64
+	UserID  int64
+	Source  string
+	AddedAt pgtype.Timestamptz
 }
 
 type Token struct {

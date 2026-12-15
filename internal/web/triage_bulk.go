@@ -116,6 +116,27 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 	var secrets []secretItem
 	var cves []int64
 	seen := map[string]bool{}
+	// Every item must be in the caller's scope (spec §5.7); one that is not
+	// refuses the whole request with 403.
+	forbidden := false
+	allowed := map[int64]bool{}
+	inScope := func(i int, repoID int64) bool {
+		ok, seenRepo := allowed[repoID]
+		if !seenRepo {
+			ie := s.mayDecide(ctx, me, repoID)
+			ok = ie == nil
+			allowed[repoID] = ok
+			if ie != nil && ie.code != http.StatusForbidden {
+				bad(i, ie.msg)
+				return false
+			}
+		}
+		if !ok {
+			forbidden = true
+			bad(i, "not in your scope: repo "+strconv.FormatInt(repoID, 10))
+		}
+		return ok
+	}
 	for i, it := range req.Items {
 		if strings.ToLower(it.Kind) != kind {
 			bad(i, fmt.Sprintf("a %s item cannot be decided with %q", it.Kind, decision))
@@ -126,6 +147,9 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 			key, ie := ackKey(strings.TrimSpace(it.LeakID), strings.TrimSpace(it.Fingerprint))
 			if ie != nil {
 				bad(i, ie.msg)
+				continue
+			}
+			if !inScope(i, it.RepoID) {
 				continue
 			}
 			keys, ok := openKeys[it.RepoID]
@@ -171,6 +195,14 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 				bad(i, "not a pending CVE match (already decided, or gone)")
 				continue
 			}
+			repoID, _, _, found, err := s.store.TriageByID(ctx, it.ID)
+			if err != nil || !found {
+				bad(i, "not a pending CVE match (already decided, or gone)")
+				continue
+			}
+			if !inScope(i, repoID) {
+				continue
+			}
 			if d := fmt.Sprintf("c%d", it.ID); !seen[d] {
 				seen[d] = true
 				cves = append(cves, it.ID)
@@ -178,7 +210,11 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 		}
 	}
 	if len(invalid) > 0 {
-		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "nothing was decided", invalid: invalid}
+		code := http.StatusBadRequest
+		if forbidden {
+			code = http.StatusForbidden
+		}
+		return bulkResult{}, &bulkError{code: code, msg: "nothing was decided", invalid: invalid}
 	}
 
 	res := bulkResult{Decision: decision}
@@ -289,7 +325,7 @@ func (s *Server) htmlTriageBulk(w http.ResponseWriter, r *http.Request, me auth.
 	ret := safeReturn(r.FormValue("return"), "/triage")
 	if _, be := s.applyBulk(r, req, me); be != nil {
 		// Show the queue as the reviewer saw it, with the reason.
-		res, err := s.buildTriage(r.Context(), parseTriageFilter(queryOf(ret)))
+		res, err := s.buildTriage(r.Context(), parseTriageFilter(queryOf(ret)), me)
 		if err != nil {
 			http.Error(w, be.text(), be.code)
 			return

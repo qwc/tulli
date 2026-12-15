@@ -30,6 +30,7 @@ import (
 
 	"golang.org/x/crypto/ssh"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/logging"
@@ -99,6 +100,8 @@ type Store interface {
 	totp.Store
 	// Robot users (§5.6), see robots.go.
 	auth.RobotStore
+	// Teams and repo rules (§5.7), see scope.go and teams.go.
+	access.Store
 }
 
 type Server struct {
@@ -200,24 +203,24 @@ func (s *Server) Handler() http.Handler {
 	// JSON API (tullictl + programmatic clients) — bearer-token auth.
 	mux.HandleFunc("GET /api/repos", s.guard(auth.RoleViewer, s.listRepos))
 	mux.HandleFunc("GET /api/repos/{id}", s.guard(auth.RoleViewer, s.getRepo))
-	mux.HandleFunc("POST /api/repos/{id}/block", s.guard(auth.RoleReviewer, s.blockRef))
-	mux.HandleFunc("POST /api/repos/{id}/unblock", s.guard(auth.RoleReviewer, s.unblockRef))
-	mux.HandleFunc("POST /api/repos/{id}/overrides", s.guard(auth.RoleReviewer, s.addOverride))
+	mux.HandleFunc("POST /api/repos/{id}/block", s.guardRepo(s.blockRef))
+	mux.HandleFunc("POST /api/repos/{id}/unblock", s.guardRepo(s.unblockRef))
+	mux.HandleFunc("POST /api/repos/{id}/overrides", s.guardRepo(s.addOverride))
 	mux.HandleFunc("GET /api/repos/{id}/overrides", s.guard(auth.RoleViewer, s.apiListOverrides))
 	mux.HandleFunc("GET /api/repos/{id}/overrides/{override}", s.guard(auth.RoleViewer, s.apiGetOverride))
-	mux.HandleFunc("DELETE /api/repos/{id}/overrides/{override}", s.guard(auth.RoleReviewer, s.apiDeleteOverride))
+	mux.HandleFunc("DELETE /api/repos/{id}/overrides/{override}", s.guardRepo(s.apiDeleteOverride))
 	mux.HandleFunc("DELETE /api/repos/{id}", s.guard(auth.RoleAdmin, s.deleteRepo))
-	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guard(auth.RoleReviewer, s.apiRefresh))
-	mux.HandleFunc("POST /api/repos/{id}/rescan", s.guard(auth.RoleReviewer, s.apiRescan))
+	mux.HandleFunc("POST /api/repos/{id}/refresh", s.guardRepo(s.apiRefresh))
+	mux.HandleFunc("POST /api/repos/{id}/rescan", s.guardRepo(s.apiRescan))
 	mux.HandleFunc("GET /api/repos/{id}/acks", s.guard(auth.RoleViewer, s.apiListAcks))
-	mux.HandleFunc("POST /api/repos/{id}/acks", s.guard(auth.RoleReviewer, s.apiPutAck))
+	mux.HandleFunc("POST /api/repos/{id}/acks", s.guardRepo(s.apiPutAck))
 	mux.HandleFunc("GET /api/repos/{id}/acks/{ack}", s.guard(auth.RoleViewer, s.apiGetAck))
-	mux.HandleFunc("DELETE /api/repos/{id}/acks/{ack}", s.guard(auth.RoleReviewer, s.apiDeleteAck))
-	mux.HandleFunc("GET /api/triage", s.guard(auth.RoleReviewer, s.apiTriage))
-	mux.HandleFunc("POST /api/triage/ai-summary", s.guard(auth.RoleReviewer, s.apiTriageAISummary))
-	mux.HandleFunc("POST /api/triage/{id}", s.guard(auth.RoleReviewer, s.apiTriageDecide))
-	mux.HandleFunc("POST /api/triage/bulk", s.guard(auth.RoleReviewer, s.apiTriageBulk))
-	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guard(auth.RoleReviewer, s.apiUpdateDecision))
+	mux.HandleFunc("DELETE /api/repos/{id}/acks/{ack}", s.guardRepo(s.apiDeleteAck))
+	mux.HandleFunc("GET /api/triage", s.guardTriage(s.apiTriage))
+	mux.HandleFunc("POST /api/triage/ai-summary", s.guardTriage(s.apiTriageAISummary))
+	mux.HandleFunc("POST /api/triage/{id}", s.guardTriage(s.apiTriageDecide))
+	mux.HandleFunc("POST /api/triage/bulk", s.guardTriage(s.apiTriageBulk))
+	mux.HandleFunc("POST /api/repos/{id}/updates/{uid}/{action}", s.guardRepo(s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("GET /api/tokens", s.guard(auth.RoleViewer, s.apiTokensList(false)))
@@ -227,6 +230,16 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensCreate(true)))
 	mux.HandleFunc("DELETE /api/users/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiTokensRevoke(true)))
 	mux.HandleFunc("POST /api/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
+	mux.HandleFunc("GET /api/teams", s.guard(auth.RoleAdmin, s.apiTeamsList))
+	mux.HandleFunc("POST /api/teams", s.guard(auth.RoleAdmin, s.apiTeamCreate))
+	mux.HandleFunc("GET /api/teams/{id}", s.guard(auth.RoleAdmin, s.apiTeamGet))
+	mux.HandleFunc("PUT /api/teams/{id}", s.guard(auth.RoleAdmin, s.apiTeamPut))
+	mux.HandleFunc("DELETE /api/teams/{id}", s.guard(auth.RoleAdmin, s.apiTeamDelete))
+	mux.HandleFunc("GET /api/repo-rules", s.guard(auth.RoleAdmin, s.apiRulesList))
+	mux.HandleFunc("POST /api/repo-rules", s.guard(auth.RoleAdmin, s.apiRuleCreate))
+	mux.HandleFunc("GET /api/repo-rules/{id}", s.guard(auth.RoleAdmin, s.apiRuleGet))
+	mux.HandleFunc("PUT /api/repo-rules/{id}", s.guard(auth.RoleAdmin, s.apiRulePut))
+	mux.HandleFunc("DELETE /api/repo-rules/{id}", s.guard(auth.RoleAdmin, s.apiRuleDelete))
 	mux.HandleFunc("GET /api/robots", s.guard(auth.RoleAdmin, s.apiRobotsList))
 	mux.HandleFunc("POST /api/robots", s.guard(auth.RoleAdmin, s.apiRobotCreate))
 	mux.HandleFunc("GET /api/robots/{id}", s.guard(auth.RoleAdmin, s.apiRobotGet))
@@ -269,7 +282,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/ai-waive-rules/{id}", s.guard(auth.RoleAdmin, s.apiAIWaiveRuleDelete))
 	mux.HandleFunc("GET /api/ai-auto-waivers", s.guard(auth.RoleViewer, s.apiAIAutoWaivers))
 	mux.HandleFunc("GET /api/repos/{id}/ai-reviews", s.guard(auth.RoleViewer, s.apiAIReviewsList))
-	mux.HandleFunc("POST /api/repos/{id}/ai-reviews", s.guard(auth.RoleReviewer, s.apiAIReviewRequest))
+	mux.HandleFunc("POST /api/repos/{id}/ai-reviews", s.guardRepo(s.apiAIReviewRequest))
 	mux.HandleFunc("GET /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhooksList))
 	mux.HandleFunc("POST /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhookCreate))
 	mux.HandleFunc("GET /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookGet))
@@ -291,17 +304,17 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /logout", s.postLogout)
 	mux.HandleFunc("GET /{$}", s.guardHTML(auth.RoleViewer, s.reposPage))
 	mux.HandleFunc("GET /repos/{id}", s.guardHTML(auth.RoleViewer, s.repoPage))
-	mux.HandleFunc("POST /repos/{id}/block", s.guardHTML(auth.RoleReviewer, s.htmlBlock))
-	mux.HandleFunc("POST /repos/{id}/unblock", s.guardHTML(auth.RoleReviewer, s.htmlUnblock))
-	mux.HandleFunc("POST /repos/{id}/overrides", s.guardHTML(auth.RoleReviewer, s.htmlOverride))
-	mux.HandleFunc("POST /repos/{id}/overrides/{override}/delete", s.guardHTML(auth.RoleReviewer, s.htmlDeleteOverride))
+	mux.HandleFunc("POST /repos/{id}/block", s.guardRepoHTML(s.htmlBlock))
+	mux.HandleFunc("POST /repos/{id}/unblock", s.guardRepoHTML(s.htmlUnblock))
+	mux.HandleFunc("POST /repos/{id}/overrides", s.guardRepoHTML(s.htmlOverride))
+	mux.HandleFunc("POST /repos/{id}/overrides/{override}/delete", s.guardRepoHTML(s.htmlDeleteOverride))
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
-	mux.HandleFunc("POST /repos/{id}/refresh", s.guardHTML(auth.RoleReviewer, s.htmlRefresh))
-	mux.HandleFunc("POST /repos/{id}/rescan", s.guardHTML(auth.RoleReviewer, s.htmlRescan))
-	mux.HandleFunc("POST /repos/{id}/acks", s.guardHTML(auth.RoleReviewer, s.htmlPutAck))
-	mux.HandleFunc("POST /repos/{id}/ai-reviews", s.guardHTML(auth.RoleReviewer, s.htmlAIReviewRequest))
-	mux.HandleFunc("POST /repos/{id}/acks/{ack}/delete", s.guardHTML(auth.RoleReviewer, s.htmlDeleteAck))
-	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardHTML(auth.RoleReviewer, s.htmlUpdateDecision))
+	mux.HandleFunc("POST /repos/{id}/refresh", s.guardRepoHTML(s.htmlRefresh))
+	mux.HandleFunc("POST /repos/{id}/rescan", s.guardRepoHTML(s.htmlRescan))
+	mux.HandleFunc("POST /repos/{id}/acks", s.guardRepoHTML(s.htmlPutAck))
+	mux.HandleFunc("POST /repos/{id}/ai-reviews", s.guardRepoHTML(s.htmlAIReviewRequest))
+	mux.HandleFunc("POST /repos/{id}/acks/{ack}/delete", s.guardRepoHTML(s.htmlDeleteAck))
+	mux.HandleFunc("POST /repos/{id}/updates/{uid}/{action}", s.guardRepoHTML(s.htmlUpdateDecision))
 	mux.HandleFunc("POST /repos/{id}/cooldown", s.guardHTML(auth.RoleAdmin, s.htmlCooldown))
 	mux.HandleFunc("GET /setup", s.guardHTML(auth.RoleViewer, s.setupPage))
 	mux.HandleFunc("GET /setup/tulli.gitconfig", s.guardGitConfig(s.setupDownload))
@@ -317,10 +330,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /set-password", s.getSetPassword)
 	mux.HandleFunc("POST /set-password", s.postSetPassword)
 	mux.HandleFunc("POST /account/keys", s.guardHTML(auth.RoleViewer, s.accountAddKey))
-	mux.HandleFunc("GET /triage", s.guardHTML(auth.RoleReviewer, s.triagePage))
-	mux.HandleFunc("POST /triage/ai-summary", s.guardHTML(auth.RoleReviewer, s.htmlTriageAISummary))
-	mux.HandleFunc("POST /triage/{id}", s.guardHTML(auth.RoleReviewer, s.triageDecide))
-	mux.HandleFunc("POST /triage/bulk", s.guardHTML(auth.RoleReviewer, s.htmlTriageBulk))
+	mux.HandleFunc("GET /triage", s.guardTriageHTML(s.triagePage))
+	mux.HandleFunc("POST /triage/ai-summary", s.guardTriageHTML(s.htmlTriageAISummary))
+	mux.HandleFunc("POST /triage/{id}", s.guardTriageHTML(s.triageDecide))
+	mux.HandleFunc("POST /triage/bulk", s.guardTriageHTML(s.htmlTriageBulk))
 	mux.HandleFunc("GET /users", s.guardHTML(auth.RoleAdmin, s.usersPage))
 	mux.HandleFunc("POST /users", s.guardHTML(auth.RoleAdmin, s.usersCreate))
 	mux.HandleFunc("GET /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.tokensPage(true)))
@@ -337,6 +350,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
 	mux.HandleFunc("POST /users/{id}/totp/reset", s.guardHTML(auth.RoleAdmin, s.usersResetTOTP))
+	mux.HandleFunc("GET /teams", s.guardHTML(auth.RoleAdmin, s.teamsPage))
+	mux.HandleFunc("POST /teams", s.guardHTML(auth.RoleAdmin, s.teamsCreate))
+	mux.HandleFunc("GET /teams/{id}", s.guardHTML(auth.RoleAdmin, s.teamPage))
+	mux.HandleFunc("POST /teams/{id}", s.guardHTML(auth.RoleAdmin, s.teamUpdate))
+	mux.HandleFunc("POST /teams/{id}/delete", s.guardHTML(auth.RoleAdmin, s.teamDelete))
+	mux.HandleFunc("POST /teams/{id}/rules", s.guardHTML(auth.RoleAdmin, s.teamRuleCreate))
+	mux.HandleFunc("POST /teams/{id}/rules/{rid}/delete", s.guardHTML(auth.RoleAdmin, s.teamRuleDelete))
 	mux.HandleFunc("GET /robots", s.guardHTML(auth.RoleAdmin, s.robotsPage))
 	mux.HandleFunc("POST /robots", s.guardHTML(auth.RoleAdmin, s.robotsCreate))
 	mux.HandleFunc("GET /robots/{id}", s.guardHTML(auth.RoleAdmin, s.robotPage))
@@ -377,7 +397,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /webhooks/{id}/deliveries/{did}/redeliver", s.guardHTML(auth.RoleAdmin, s.webhookRedeliver))
 	// Every request carries its client address for the audit log.
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mux.ServeHTTP(w, r.WithContext(logging.WithSourceIP(r.Context(), s.clientIP(r))))
+		ctx := logging.WithAuthzSlot(logging.WithSourceIP(r.Context(), s.clientIP(r)))
+		mux.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
@@ -589,9 +610,32 @@ type repoDetail struct {
 	RescanPending bool `json:"rescan_pending"`
 	// Overrides: every waiver of the repo (also at GET /api/repos/{id}/overrides).
 	Overrides []overrideJSON `json:"overrides"`
+	// Owners: the teams with a matching repo rule (spec §5.7); CanDecide:
+	// whether the caller may decide about this repo.
+	Owners    []ownerJSON `json:"owners"`
+	CanDecide bool        `json:"can_decide"`
 }
 
-func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
+type ownerJSON struct {
+	TeamID int64       `json:"team_id"`
+	Team   string      `json:"team"`
+	Role   access.Role `json:"role"`
+}
+
+// ownersOf lists a repo's owning teams for the page and the API.
+func (s *Server) ownersOf(ctx context.Context, upstreamURL string) []ownerJSON {
+	owners, err := s.resolver().OwnersOf(ctx, access.RepoName(upstreamURL))
+	if err != nil {
+		s.log.Warn("owners lookup failed", "err", err)
+	}
+	out := make([]ownerJSON, len(owners))
+	for i, o := range owners {
+		out[i] = ownerJSON{o.TeamID, o.Team, o.Role}
+	}
+	return out
+}
+
+func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
@@ -601,6 +645,8 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request, _ auth.Identity
 		writeErr(w, http.StatusInternalServerError, "repo lookup failed")
 		return
 	}
+	detail.Owners = s.ownersOf(r.Context(), detail.UpstreamURL)
+	detail.CanDecide, _, _, _ = s.decideOn(r.Context(), me, id)
 	writeJSON(w, http.StatusOK, detail)
 }
 

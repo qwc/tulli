@@ -209,6 +209,38 @@ tullictl robot-token-rotate 7 12 24                    # new secret; the old one
 tullictl robot-key-add 7 ci.pub
 ```
 
+**Teams** give people a say over some repos without making them global
+reviewers. An admin creates a team under **Teams** (`/api/teams`,
+`tullictl team-create`), adds members (an email for people, the name for
+robots), and gives it repo rules: an upstream pattern with a role.
+
+- **Pattern:** `host/path`, written as the repo appears on its page without
+  `https://` or `.git`. A segment may be `*` (exactly one segment) or `**`
+  (any number, also none). The host is always written out. Matching ignores
+  case. `github.com/kubernetes/*` covers `github.com/kubernetes/kubectl` but
+  not `github.com/kubernetes-sigs/kind`.
+- **reviewer:** members decide about matching repos: waive, confirm, block,
+  unblock, approve or reject held updates, update now, rescan, AI review, and
+  triage decisions, also in bulk. **watcher:** no decisions; the team is
+  listed as an owner (mail routing comes in a later release).
+- Rules add up: whoever holds a reviewer rule on a repo through any team may
+  decide. Global reviewers and admins keep deciding everywhere; admin-only
+  actions (promote-now, removing repos, settings) stay admin-only.
+- A decision outside your scope is refused with 403 naming the repo. A bulk
+  decision with one item outside your scope decides nothing.
+- The audit log says where each decision's permission came from:
+  `tulli.authz` is `global` or `team:<name>`.
+- `/triage` opens for anyone with a reviewer rule and shows only their repos.
+  The repo page (and `GET /api/repos/{id}`) lists the owning teams and
+  whether you may decide (`can_decide`); buttons you cannot use are hidden.
+- Deleting a team deletes its rules; deleting a user drops their memberships.
+
+```sh
+echo '{"name":"platform","members":[4,7]}' | tullictl team-create -
+tullictl repo-rule-create 3 'github.com/kubernetes/*' reviewer
+tullictl repo-rules 3
+```
+
 ### Logs and audit (ELK)
 
 tulli logs to stderr. `TULLI_LOG_FORMAT=json` (the default with
@@ -446,7 +478,8 @@ Operational contract:
 
 ## Triage: what needs a decision
 
-`/triage` (reviewer) lists everything waiting for a human across all repos,
+`/triage` (reviewer, or a team reviewer rule: then only those repos) lists
+everything waiting for a human across all repos,
 grouped by repo, worst first: open secrets, pending CVE matches and held tag
 moves. Filter by text, kind, minimum severity and repo; the filters are in
 the URL, so a filtered view can be bookmarked or shared, and typing in the

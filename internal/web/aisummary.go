@@ -97,7 +97,7 @@ func (s *Server) checkAISummary(ref aiSummaryRef, items []bulkItem, now time.Tim
 }
 
 // applyAISummary validates the items and asks the reviewer.
-func (s *Server) applyAISummary(r *http.Request, items []bulkItem) (aiSummaryJSON, *bulkError) {
+func (s *Server) applyAISummary(r *http.Request, items []bulkItem, me auth.Identity) (aiSummaryJSON, *bulkError) {
 	if s.aiStore == nil || s.aiWorker == nil {
 		return aiSummaryJSON{}, &bulkError{code: http.StatusServiceUnavailable, msg: "AI pre-review is not running in this process"}
 	}
@@ -112,6 +112,9 @@ func (s *Server) applyAISummary(r *http.Request, items []bulkItem) (aiSummaryJSO
 		if ie != nil {
 			invalid = append(invalid, bulkInvalid{i, ie.msg})
 			continue
+		}
+		if ie := s.mayDecide(r.Context(), me, it.RepoID); ie != nil {
+			return aiSummaryJSON{}, &bulkError{code: ie.code, msg: "nothing was summarized: " + ie.msg}
 		}
 		sitems = append(sitems, aireview.SummaryItem{RepoID: it.RepoID, Key: key})
 	}
@@ -161,7 +164,7 @@ func (s *Server) apiTriageAISummary(w http.ResponseWriter, r *http.Request, me a
 	if !decode(w, r, &req) {
 		return
 	}
-	out, be := s.applyAISummary(r, req.Items)
+	out, be := s.applyAISummary(r, req.Items, me)
 	if be != nil {
 		body := map[string]any{"error": be.msg}
 		if be.invalid != nil {
@@ -209,12 +212,12 @@ func (s *Server) htmlTriageAISummary(w http.ResponseWriter, r *http.Request, me 
 		items = append(items, it)
 	}
 	ret := safeReturn(r.FormValue("return"), "/triage")
-	res, err := s.buildTriage(r.Context(), parseTriageFilter(queryOf(ret)))
+	res, err := s.buildTriage(r.Context(), parseTriageFilter(queryOf(ret)), me)
 	if err != nil {
 		http.Error(w, "building the triage queue failed", http.StatusInternalServerError)
 		return
 	}
-	out, be := s.applyAISummary(r, items)
+	out, be := s.applyAISummary(r, items, me)
 	if be != nil {
 		s.render(w, r, be.code, "triage", me, "Triage", triageView{triageResult: res, Return: ret, Error: be.text()})
 		return

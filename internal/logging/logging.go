@@ -178,6 +178,31 @@ func WithSourceIP(ctx context.Context, ip string) context.Context {
 	return context.WithValue(ctx, ctxKey{}, ip)
 }
 
+type authzKey struct{}
+
+// WithAuthzSlot gives a request a place to record where its permission came
+// from (spec §5.7); Audit adds it to every record of the request as
+// tulli.authz once SetAuthz filled it.
+func WithAuthzSlot(ctx context.Context) context.Context {
+	return context.WithValue(ctx, authzKey{}, new(string))
+}
+
+// Authz is what SetAuthz recorded for the request ("" = nothing).
+func Authz(ctx context.Context) string {
+	if p, ok := ctx.Value(authzKey{}).(*string); ok {
+		return *p
+	}
+	return ""
+}
+
+// SetAuthz records the permission source of the request ("global" or
+// "team:<name>[,<name>]"). Without a slot it does nothing.
+func SetAuthz(ctx context.Context, via string) {
+	if p, ok := ctx.Value(authzKey{}).(*string); ok {
+		*p = via
+	}
+}
+
 // Audit writes one audit record: action like "login" or "repo-block",
 // outcome Success or Failure, then ECS attributes (user.name, user.id,
 // target.user.id, ...). The source address comes from the context.
@@ -191,6 +216,9 @@ func Audit(ctx context.Context, log *slog.Logger, action, outcome string, attrs 
 	}
 	if ip, ok := ctx.Value(ctxKey{}).(string); ok && ip != "" {
 		base = append(base, "source.ip", ip)
+	}
+	if p, ok := ctx.Value(authzKey{}).(*string); ok && *p != "" {
+		base = append(base, "tulli.authz", *p)
 	}
 	log.InfoContext(ctx, "audit: "+action+" "+outcome, append(base, attrs...)...)
 }

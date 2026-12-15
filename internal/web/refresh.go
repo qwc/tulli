@@ -172,11 +172,10 @@ func (s *Server) applyUpdateDecision(ctx context.Context, repoID, updateID int64
 	if reason == "" {
 		return &intentError{http.StatusBadRequest, "a decision on a staged update requires a reason"}
 	}
-	need := auth.RoleReviewer
-	if action == actionPromoteNow {
-		need = auth.RoleAdmin
-	}
-	if roleRank(me.Role) < roleRank(need) {
+	// Approve and reject: the route checked the decision permission on the
+	// repo (global reviewer or team grant, §5.7). Promote-now stays
+	// admin-only; no grant reaches it.
+	if action == actionPromoteNow && roleRank(me.Role) < roleRank(auth.RoleAdmin) {
 		return &intentError{http.StatusForbidden, "role " + string(me.Role) + " may not " + action + " an update"}
 	}
 	u, found, err := s.store.RefUpdateByID(ctx, updateID)

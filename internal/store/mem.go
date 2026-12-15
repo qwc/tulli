@@ -76,6 +76,7 @@ type Mem struct {
 	webhooks *memWebhooks
 	ai       *memAI
 	aiw      *memAIWaive
+	tm       *memTeams  // teams and repo rules (§5.7), see mem_teams.go
 	acks     []core.Ack // secret acknowledgements (triage)
 	nextAck  int64
 	nextOvr  int64

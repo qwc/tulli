@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/core"
 )
 
 // The triage queue (spec §6.6): everything waiting for a human, across all
@@ -133,11 +134,23 @@ type repoOption struct {
 	Name string
 }
 
-func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult, error) {
+func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identity) (triageResult, error) {
 	res := triageResult{Filter: f, AIAvailable: s.aiStore != nil, AIOn: s.aiEnabled(ctx)}
-	repos, err := s.store.ListRepos(ctx)
+	scope, err := s.triageScopeOf(ctx, me)
 	if err != nil {
 		return res, err
+	}
+	all, err := s.store.ListRepos(ctx)
+	if err != nil {
+		return res, err
+	}
+	// Without a global reviewer role, only the repos the caller's teams
+	// decide on (spec §5.7).
+	var repos []core.RepoInfo
+	for _, rp := range all {
+		if scope.decides(rp.UpstreamURL) {
+			repos = append(repos, rp)
+		}
 	}
 	pending, err := s.store.ListPendingTriage(ctx)
 	if err != nil {
@@ -237,8 +250,8 @@ func worse(a, b string) string {
 	return a
 }
 
-func (s *Server) apiTriage(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
-	res, err := s.buildTriage(r.Context(), parseTriageFilter(r.URL.Query()))
+func (s *Server) apiTriage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	res, err := s.buildTriage(r.Context(), parseTriageFilter(r.URL.Query()), me)
 	if err != nil {
 		s.log.Error("triage failed", "err", err)
 		writeErr(w, http.StatusInternalServerError, "triage failed")
@@ -277,6 +290,9 @@ func (s *Server) applyTriageDecision(ctx context.Context, r *http.Request, id in
 	}
 	if !found {
 		return "", &intentError{http.StatusNotFound, "no such triage item"}
+	}
+	if ie := s.mayDecide(ctx, me, repoID); ie != nil {
+		return "", ie
 	}
 	if err := s.store.SetTriageStatus(ctx, id, status, me.Login, note); err != nil {
 		return "", &intentError{http.StatusInternalServerError, "record decision failed"}

@@ -72,6 +72,15 @@
 //	tullictl robot-keys <id>                          (admin)
 //	tullictl robot-key-add <id> <pubkey-file|->       (admin)
 //	tullictl robot-key-rm <id> <kid>                  (admin)
+//	tullictl teams                                    (admin; teams and repo rules, §5.7)
+//	tullictl team <id>                                (admin)
+//	tullictl team-create <file.json>                  (admin; {"name","description","members":[user ids]})
+//	tullictl team-set <id> <file.json>                (admin; replaces it)
+//	tullictl team-rm <id>                             (admin; its repo rules go with it)
+//	tullictl repo-rules [team-id]                     (admin)
+//	tullictl repo-rule-create <team-id> <pattern> <reviewer|watcher>  (admin)
+//	tullictl repo-rule-set <id> <team-id> <pattern> <reviewer|watcher> (admin)
+//	tullictl repo-rule-rm <id>                        (admin)
 package main
 
 import (
@@ -372,6 +381,52 @@ func main() {
 		err = needN(args, 2, "robot-key-rm <id> <kid>", func() error {
 			return c.del(robotPath(args[0]) + "/keys/" + url.PathEscape(args[1]))
 		})
+	case "teams":
+		err = c.get("/api/teams")
+	case "team":
+		err = needN(args, 1, "team <id>", func() error { return c.get(teamPath(args[0])) })
+	case "team-create":
+		err = needN(args, 1, "team-create <file.json|->", func() error {
+			body, err := readJSONArg(args[0])
+			if err != nil {
+				return err
+			}
+			return c.post("/api/teams", body)
+		})
+	case "team-set":
+		err = needN(args, 2, "team-set <id> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, teamPath(args[0]), body)
+		})
+	case "team-rm":
+		err = needN(args, 1, "team-rm <id>", func() error { return c.del(teamPath(args[0])) })
+	case "repo-rules":
+		q := ""
+		if len(args) > 0 {
+			q = "?team=" + url.QueryEscape(args[0])
+		}
+		err = c.get("/api/repo-rules" + q)
+	case "repo-rule-create":
+		err = needN(args, 3, "repo-rule-create <team-id> <pattern> <reviewer|watcher>", func() error {
+			team, err := strconv.ParseInt(args[0], 10, 64)
+			if err != nil {
+				return fmt.Errorf("team id: %w", err)
+			}
+			return c.post("/api/repo-rules", map[string]any{"team_id": team, "pattern": args[1], "role": args[2]})
+		})
+	case "repo-rule-set":
+		err = needN(args, 4, "repo-rule-set <id> <team-id> <pattern> <reviewer|watcher>", func() error {
+			team, err := strconv.ParseInt(args[1], 10, 64)
+			if err != nil {
+				return fmt.Errorf("team id: %w", err)
+			}
+			return c.do(http.MethodPut, "/api/repo-rules/"+url.PathEscape(args[0]), map[string]any{"team_id": team, "pattern": args[2], "role": args[3]})
+		})
+	case "repo-rule-rm":
+		err = needN(args, 1, "repo-rule-rm <id>", func() error { return c.del("/api/repo-rules/" + url.PathEscape(args[0])) })
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -407,6 +462,8 @@ func aiWaive(c *client, reason string) error {
 }
 
 func robotPath(id string) string { return "/api/robots/" + url.PathEscape(id) }
+
+func teamPath(id string) string { return "/api/teams/" + url.PathEscape(id) }
 
 func readJSONArg(path string) (json.RawMessage, error) {
 	var b []byte

@@ -720,6 +720,18 @@ func (q *Queries) DeleteRepo(ctx context.Context, id int64) error {
 	return err
 }
 
+const deleteRepoRule = `-- name: DeleteRepoRule :execrows
+DELETE FROM repo_rules WHERE id = $1
+`
+
+func (q *Queries) DeleteRepoRule(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteRepoRule, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteRobot = `-- name: DeleteRobot :execrows
 DELETE FROM users WHERE id = $1 AND kind = 'robot'
 `
@@ -797,6 +809,32 @@ func (q *Queries) DeleteTOTP(ctx context.Context, userID int64) (int64, error) {
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteTeam = `-- name: DeleteTeam :execrows
+DELETE FROM teams WHERE id = $1
+`
+
+func (q *Queries) DeleteTeam(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteTeam, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteTeamMembersBySource = `-- name: DeleteTeamMembersBySource :exec
+DELETE FROM team_members WHERE team_id = $1 AND source = $2
+`
+
+type DeleteTeamMembersBySourceParams struct {
+	TeamID int64
+	Source string
+}
+
+func (q *Queries) DeleteTeamMembersBySource(ctx context.Context, arg DeleteTeamMembersBySourceParams) error {
+	_, err := q.db.Exec(ctx, deleteTeamMembersBySource, arg.TeamID, arg.Source)
+	return err
 }
 
 const deleteUnusedAccountLinks = `-- name: DeleteUnusedAccountLinks :exec
@@ -1590,6 +1628,31 @@ func (q *Queries) InsertRefUpdate(ctx context.Context, arg InsertRefUpdateParams
 	return id, err
 }
 
+const insertRepoRule = `-- name: InsertRepoRule :one
+INSERT INTO repo_rules (team_id, pattern, role) VALUES ($1, $2, $3)
+RETURNING id, team_id, pattern, role, created_at, updated_at
+`
+
+type InsertRepoRuleParams struct {
+	TeamID  int64
+	Pattern string
+	Role    string
+}
+
+func (q *Queries) InsertRepoRule(ctx context.Context, arg InsertRepoRuleParams) (RepoRule, error) {
+	row := q.db.QueryRow(ctx, insertRepoRule, arg.TeamID, arg.Pattern, arg.Role)
+	var i RepoRule
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Pattern,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const insertSSHKey = `-- name: InsertSSHKey :exec
 INSERT INTO ssh_keys (user_id, fingerprint, pubkey) VALUES ($1, $2, $3)
 `
@@ -1628,6 +1691,45 @@ func (q *Queries) InsertScan(ctx context.Context, arg InsertScanParams) (int64, 
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const insertTeam = `-- name: InsertTeam :one
+INSERT INTO teams (name, description) VALUES ($1, $2)
+RETURNING id, name, description, created_at, updated_at
+`
+
+type InsertTeamParams struct {
+	Name        string
+	Description string
+}
+
+func (q *Queries) InsertTeam(ctx context.Context, arg InsertTeamParams) (Team, error) {
+	row := q.db.QueryRow(ctx, insertTeam, arg.Name, arg.Description)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const insertTeamMember = `-- name: InsertTeamMember :exec
+INSERT INTO team_members (team_id, user_id, source) VALUES ($1, $2, $3)
+ON CONFLICT DO NOTHING
+`
+
+type InsertTeamMemberParams struct {
+	TeamID int64
+	UserID int64
+	Source string
+}
+
+func (q *Queries) InsertTeamMember(ctx context.Context, arg InsertTeamMemberParams) error {
+	_, err := q.db.Exec(ctx, insertTeamMember, arg.TeamID, arg.UserID, arg.Source)
+	return err
 }
 
 const insertToken = `-- name: InsertToken :exec
@@ -2278,6 +2380,37 @@ func (q *Queries) ListRefUpdates(ctx context.Context, arg ListRefUpdatesParams) 
 	return items, nil
 }
 
+const listRepoRules = `-- name: ListRepoRules :many
+SELECT id, team_id, pattern, role, created_at, updated_at FROM repo_rules ORDER BY id
+`
+
+func (q *Queries) ListRepoRules(ctx context.Context) ([]RepoRule, error) {
+	rows, err := q.db.Query(ctx, listRepoRules)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []RepoRule
+	for rows.Next() {
+		var i RepoRule
+		if err := rows.Scan(
+			&i.ID,
+			&i.TeamID,
+			&i.Pattern,
+			&i.Role,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRepos = `-- name: ListRepos :many
 SELECT id, upstream_url, mirror_path FROM repos WHERE deleted_at IS NULL ORDER BY id
 `
@@ -2417,6 +2550,68 @@ func (q *Queries) ListSettings(ctx context.Context) ([]Setting, error) {
 			&i.Key,
 			&i.Value,
 			&i.UpdatedBy,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeamMembers = `-- name: ListTeamMembers :many
+SELECT team_id, user_id, source FROM team_members ORDER BY team_id, user_id, source
+`
+
+type ListTeamMembersRow struct {
+	TeamID int64
+	UserID int64
+	Source string
+}
+
+func (q *Queries) ListTeamMembers(ctx context.Context) ([]ListTeamMembersRow, error) {
+	rows, err := q.db.Query(ctx, listTeamMembers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTeamMembersRow
+	for rows.Next() {
+		var i ListTeamMembersRow
+		if err := rows.Scan(&i.TeamID, &i.UserID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTeams = `-- name: ListTeams :many
+
+SELECT id, name, description, created_at, updated_at FROM teams ORDER BY id
+`
+
+// ── Teams and repo rules (spec §5.7) ──
+func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
+	rows, err := q.db.Query(ctx, listTeams)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Team
+	for rows.Next() {
+		var i Team
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Description,
+			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
@@ -3261,6 +3456,24 @@ func (q *Queries) RepoRefreshInfo(ctx context.Context, id int64) (RepoRefreshInf
 	return i, err
 }
 
+const repoRuleByID = `-- name: RepoRuleByID :one
+SELECT id, team_id, pattern, role, created_at, updated_at FROM repo_rules WHERE id = $1
+`
+
+func (q *Queries) RepoRuleByID(ctx context.Context, id int64) (RepoRule, error) {
+	row := q.db.QueryRow(ctx, repoRuleByID, id)
+	var i RepoRule
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Pattern,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const reposMissingFullScan = `-- name: ReposMissingFullScan :many
 SELECT r.id, r.upstream_url, r.mirror_path FROM repos r
 WHERE r.deleted_at IS NULL
@@ -3606,6 +3819,76 @@ func (q *Queries) TOTPByUser(ctx context.Context, userID int64) (TOTPByUserRow, 
 	return i, err
 }
 
+const teamByID = `-- name: TeamByID :one
+SELECT id, name, description, created_at, updated_at FROM teams WHERE id = $1
+`
+
+func (q *Queries) TeamByID(ctx context.Context, id int64) (Team, error) {
+	row := q.db.QueryRow(ctx, teamByID, id)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const teamMembersOf = `-- name: TeamMembersOf :many
+SELECT user_id, source FROM team_members WHERE team_id = $1 ORDER BY user_id, source
+`
+
+type TeamMembersOfRow struct {
+	UserID int64
+	Source string
+}
+
+func (q *Queries) TeamMembersOf(ctx context.Context, teamID int64) ([]TeamMembersOfRow, error) {
+	rows, err := q.db.Query(ctx, teamMembersOf, teamID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TeamMembersOfRow
+	for rows.Next() {
+		var i TeamMembersOfRow
+		if err := rows.Scan(&i.UserID, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const teamsOfUser = `-- name: TeamsOfUser :many
+SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 ORDER BY team_id
+`
+
+func (q *Queries) TeamsOfUser(ctx context.Context, userID int64) ([]int64, error) {
+	rows, err := q.db.Query(ctx, teamsOfUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var team_id int64
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const touchExternalLogin = `-- name: TouchExternalLogin :exec
 
 UPDATE user_identities SET last_login_at = $3 WHERE provider = $1 AND subject = $2
@@ -3815,6 +4098,37 @@ func (q *Queries) UpdateOIDCProvider(ctx context.Context, arg UpdateOIDCProvider
 	return i, err
 }
 
+const updateRepoRule = `-- name: UpdateRepoRule :one
+UPDATE repo_rules SET team_id = $2, pattern = $3, role = $4, updated_at = NOW() WHERE id = $1
+RETURNING id, team_id, pattern, role, created_at, updated_at
+`
+
+type UpdateRepoRuleParams struct {
+	ID      int64
+	TeamID  int64
+	Pattern string
+	Role    string
+}
+
+func (q *Queries) UpdateRepoRule(ctx context.Context, arg UpdateRepoRuleParams) (RepoRule, error) {
+	row := q.db.QueryRow(ctx, updateRepoRule,
+		arg.ID,
+		arg.TeamID,
+		arg.Pattern,
+		arg.Role,
+	)
+	var i RepoRule
+	err := row.Scan(
+		&i.ID,
+		&i.TeamID,
+		&i.Pattern,
+		&i.Role,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const updateRobot = `-- name: UpdateRobot :execrows
 UPDATE users SET name = $2, description = $3, role = $4 WHERE id = $1 AND kind = 'robot'
 `
@@ -3837,6 +4151,30 @@ func (q *Queries) UpdateRobot(ctx context.Context, arg UpdateRobotParams) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const updateTeam = `-- name: UpdateTeam :one
+UPDATE teams SET name = $2, description = $3, updated_at = NOW() WHERE id = $1
+RETURNING id, name, description, created_at, updated_at
+`
+
+type UpdateTeamParams struct {
+	ID          int64
+	Name        string
+	Description string
+}
+
+func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, error) {
+	row := q.db.QueryRow(ctx, updateTeam, arg.ID, arg.Name, arg.Description)
+	var i Team
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :exec

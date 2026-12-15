@@ -1,0 +1,37 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Teams</h1>
+<p class="muted">Teams own repos through repo rules: an upstream pattern such as <code>github.com/kubernetes/*</code>
+   with a role. <strong>reviewer</strong> lets the team's members decide about matching repos (waive, block,
+   confirm, triage, rescan); <strong>watcher</strong> only routes the work to them. Global reviewers and admins
+   keep deciding everywhere.</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+
+<table>
+  <thead><tr><th>Team</th><th>Members</th><th>Repo rules</th></tr></thead>
+  <tbody>
+  {{range .Teams}}
+    <tr>
+      <td><a href="/teams/{{.ID}}">{{.Name}}</a>{{if .Description}}<div class="muted">{{.Description}}</div>{{end}}</td>
+      <td>{{len .MemberNames}}{{if .SyncedNames}} + {{len .SyncedNames}} synced{{end}}</td>
+      <td>{{range .Rules}}<div><code>{{.Pattern}}</code> <span class="badge role">{{.Role}}</span></div>{{else}}<span class="muted">none</span>{{end}}</td>
+    </tr>
+  {{else}}
+    <tr><td colspan="3" class="muted">No teams yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+
+<fieldset>
+  <legend>Create a team</legend>
+  <form method="post" action="/teams"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="grid2">
+      <div><label>Name</label><input type="text" name="name" value="{{.Form.Name}}" maxlength="100" required></div>
+      <div><label>Description</label><input type="text" name="description" value="{{.Form.Description}}" maxlength="500"></div>
+    </div>
+    <p><button class="primary" type="submit">Create team</button></p>
+  </form>
+</fieldset>
+{{end}}
+{{end}}

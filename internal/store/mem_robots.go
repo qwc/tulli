@@ -99,6 +99,7 @@ func (m *Mem) DeleteRobot(_ context.Context, id int64) (bool, error) {
 	}
 	delete(m.users, id)
 	delete(m.userMeta, id)
+	m.dropUserFromTeamsLocked(id)
 	for h, t := range m.tokens { // FK cascade
 		if t.userID == id {
 			delete(m.tokens, h)

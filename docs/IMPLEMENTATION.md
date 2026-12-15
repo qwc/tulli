@@ -1043,6 +1043,34 @@ create; 15 mutants killed.
     lines, nothing configured;
   - the event: one line, link, data, subscribable.
 
+**Per-repo scopes: teams and repo rules (spec §5.7, #3, PR 2 of 4).**
+- Migration 00027: `teams`, `team_members (team, user, source)` (source
+  `manual` now; LDAP/OIDC sync in PR 3), `repo_rules (team, pattern, role)`
+  unique per team. Team delete cascades to members and rules, user delete to
+  memberships.
+- `internal/access`: `NormalizeTeam`, `NormalizeRule`, `NormalizePattern`
+  (lowercase, scheme and `.git` stripped, literal host, whole-segment `*` and
+  `**` only), `RepoName(upstreamURL)`, `Match`, and `Resolver` (`GrantOn`,
+  `ScopeOf`, `OwnersOf`; grants add up over teams, a watcher rule never
+  decides). `access.Store` on Mem and PG (`storetest.Teams`).
+- Web: `guardRepo`/`guardRepoHTML` on every reviewer `{id}` route (signed in,
+  then global reviewer or a decide grant; unknown repo 404, else 403 naming
+  the repo). `guardTriage*` lets in grant holders; `buildTriage` filters to
+  their repos; `applyTriageDecision`, bulk (every item, 403 for all) and the
+  AI summary check per item. Promote-now keeps its admin check in the
+  handler. `logging.WithAuthzSlot`/`SetAuthz` put `tulli.authz` on the
+  request's audit records. Repo detail and page: `owners`, `can_decide`
+  (drives `CanEdit`). `/api/teams` and `/api/repo-rules` CRUD (admin),
+  pages `/teams`, `/teams/{id}` (members by email or robot name, rules).
+  Audits `team-create|update|delete`, `repo-rule-create|update|delete`.
+- `tullictl teams|team|team-create|team-set|team-rm|repo-rules|
+  repo-rule-create|repo-rule-set|repo-rule-rm`.
+- Tests: patterns and matching (no prefix or host-suffix leaks), resolver;
+  store contract on Mem and real PG; every decision endpoint for team
+  reviewer / watcher / no team / global, in and out of scope; audit authz;
+  admin-only and `api:read` tokens not widened by a grant; triage scoping and
+  bulk all-or-nothing; repo detail owners; the pages.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

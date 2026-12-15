@@ -1,0 +1,56 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Team {{.Team.Name}}</h1>
+<p class="muted"><a href="/teams">All teams</a> · created {{when .Team.CreatedAt}} · changed {{when .Team.UpdatedAt}}</p>
+
+{{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+
+<fieldset>
+  <legend>Team</legend>
+  <form method="post" action="/teams/{{.Team.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <div class="grid2">
+      <div><label>Name</label><input type="text" name="name" value="{{.Team.Name}}" maxlength="100" required></div>
+      <div><label>Description</label><input type="text" name="description" value="{{.Team.Description}}" maxlength="500"></div>
+    </div>
+    <label>Members: one per line, an email for people, the name for robots</label>
+    <textarea name="members" rows="6">{{.Members}}</textarea>
+    {{if .Team.SyncedNames}}<p class="muted">Synced from a directory: {{range $i, $n := .Team.SyncedNames}}{{if $i}}, {{end}}{{$n}}{{end}}</p>{{end}}
+    <p><button class="primary" type="submit">Save</button></p>
+  </form>
+</fieldset>
+
+<h2>Repo rules</h2>
+<table>
+  <thead><tr><th>Pattern</th><th>Role</th><th>Created</th><th></th></tr></thead>
+  <tbody>
+  {{range .Team.Rules}}
+    <tr>
+      <td><code>{{.Pattern}}</code></td>
+      <td><span class="badge role">{{.Role}}</span></td>
+      <td>{{when .CreatedAt}}</td>
+      <td><form method="post" action="/teams/{{$.Data.Team.ID}}/rules/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        <button class="danger" type="submit">Remove</button></form></td>
+    </tr>
+  {{else}}
+    <tr><td colspan="4" class="muted">No rules: this team owns no repos yet.</td></tr>
+  {{end}}
+  </tbody>
+</table>
+<form method="post" action="/teams/{{.Team.ID}}/rules"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <input type="text" name="pattern" value="{{.Rule.Pattern}}" placeholder="github.com/kubernetes/*" required aria-label="pattern"
+         title="host/path; a segment can be * (one segment) or ** (any number); the host is written out">
+  <select name="role" aria-label="role">
+    <option value="reviewer" {{if ne (printf "%s" .Rule.Role) "watcher"}}selected{{end}}>reviewer (decides)</option>
+    <option value="watcher" {{if eq (printf "%s" .Rule.Role) "watcher"}}selected{{end}}>watcher (routing only)</option>
+  </select>
+  <button type="submit">Add rule</button>
+</form>
+
+<h2>Delete</h2>
+<form method="post" action="/teams/{{.Team.ID}}/delete" onsubmit="return confirm('Delete this team and its repo rules?');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <button class="danger" type="submit">Delete this team</button>
+  <span class="muted">Its repo rules go with it; nobody's account changes.</span>
+</form>
+{{end}}
+{{end}}
