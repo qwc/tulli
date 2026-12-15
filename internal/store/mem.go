@@ -71,6 +71,7 @@ type Mem struct {
 
 	// Webhooks (spec §5.2), see mem_webhooks.go.
 	webhooks *memWebhooks
+	ai       *memAI
 	acks     []core.Ack // secret acknowledgements (triage)
 	nextAck  int64
 	nextOvr  int64
@@ -326,6 +327,13 @@ func (m *Mem) DeleteRepo(_ context.Context, id int64) error {
 	delete(m.overrides, id)
 	delete(m.blocks, id)
 	delete(m.refresh, id)
+	if m.ai != nil {
+		for rid, r := range m.ai.reviews {
+			if r.RepoID == id {
+				delete(m.ai.reviews, rid)
+			}
+		}
+	}
 	kept := m.refUpdates[:0]
 	for _, u := range m.refUpdates {
 		if u.RepoID != id {

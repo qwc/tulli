@@ -1,11 +1,8 @@
 package web
 
 import (
-	"regexp"
 	"slices"
-	"strings"
 
-	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/pathclass"
 )
 
@@ -13,11 +10,11 @@ import (
 // sort, filter and badge findings. View-only: nothing here reaches the verdict.
 
 const (
-	refDefault = "default"
-	refRelease = "release"
-	refTag     = "tag"
-	refBranch  = "branch"
-	refOther   = "other"
+	refDefault = pathclass.RefDefault
+	refRelease = pathclass.RefRelease
+	refTag     = pathclass.RefTag
+	refBranch  = pathclass.RefBranch
+	refOther   = pathclass.RefOther
 
 	pathCode    = pathclass.Code
 	pathVendor  = pathclass.Vendor
@@ -29,30 +26,10 @@ const (
 var (
 	refClasses  = []string{refDefault, refRelease, refTag, refBranch}
 	pathClasses = pathclass.Classes
-	releaseTag  = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)+([-+.][0-9A-Za-z.+-]*)?$`)
 )
 
-// refClass classifies a ref; defaultRef is the mirror's HEAD branch ("" =
-// unknown: main and master count as default). A staged ref counts as the ref
-// it stages.
-func refClass(ref, defaultRef string) string {
-	if served := git.ServedRef(ref); served != "" {
-		ref = served
-	}
-	switch {
-	case defaultRef != "" && ref == defaultRef,
-		defaultRef == "" && (ref == "refs/heads/main" || ref == "refs/heads/master"):
-		return refDefault
-	case strings.HasPrefix(ref, "refs/tags/"):
-		if releaseTag.MatchString(strings.TrimPrefix(ref, "refs/tags/")) {
-			return refRelease
-		}
-		return refTag
-	case strings.HasPrefix(ref, "refs/heads/"):
-		return refBranch
-	}
-	return refOther
-}
+// refClass classifies a ref (pathclass.RefClass).
+func refClass(ref, defaultRef string) string { return pathclass.RefClass(ref, defaultRef) }
 
 // refRank orders ref classes by how much a finding there matters.
 func refRank(c string) int {

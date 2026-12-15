@@ -43,6 +43,9 @@ type Finding struct {
 	// Noise says why a secret finding is below HIGH (spec §6.6, #57):
 	// "placeholder:<word>" (LOW) or "path:<class>" (MEDIUM). "" = no rule.
 	Noise string
+	// Shape describes the secret without revealing it (length, character
+	// classes, entropy; JSON, spec §6.8). "" = unknown.
+	Shape string
 }
 
 // RefFinding is a finding attributed to a ref, as written by a full rescan.

@@ -223,16 +223,16 @@ RETURNING id;
 
 -- name: InsertFinding :exec
 INSERT INTO findings
-    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise)
+    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise, shape)
 VALUES ($1, $2, $3, $4, $5, sqlc.narg('rule_id'), sqlc.narg('file_path'),
         sqlc.narg('line_number'), sqlc.narg('commit_sha'), sqlc.narg('fingerprint'), sqlc.narg('description'),
-        sqlc.narg('snippet'), sqlc.narg('leak_id'), sqlc.narg('noise'));
+        sqlc.narg('snippet'), sqlc.narg('leak_id'), sqlc.narg('noise'), sqlc.narg('shape'));
 
 -- name: DeleteScannerFindings :exec
 DELETE FROM findings WHERE repo_id = $1 AND scanner = $2;
 
 -- name: FindingsForRef :many
-SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise
+SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise, shape
 FROM findings WHERE repo_id = $1 AND ref = $2;
 
 -- name: AffectedRefs :many
@@ -631,3 +631,82 @@ WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL;
 
 -- name: RecoveryCodesLeft :one
 SELECT count(*) FROM totp_recovery_codes WHERE user_id = $1 AND used_at IS NULL;
+
+-- AI pre-review (spec §6.8, #55).
+
+-- name: ListAIReviewers :many
+SELECT * FROM ai_reviewers ORDER BY id;
+
+-- name: AIReviewerByID :one
+SELECT * FROM ai_reviewers WHERE id = $1;
+
+-- name: EnabledAIReviewer :one
+SELECT * FROM ai_reviewers WHERE enabled LIMIT 1;
+
+-- name: InsertAIReviewer :one
+INSERT INTO ai_reviewers (name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING *;
+
+-- name: UpdateAIReviewer :one
+UPDATE ai_reviewers SET name = $2, provider = $3, model = $4, base_url = $5, secret_ref = $6,
+    prompt = $7, daily_budget = $8, enabled = $9, updated_at = NOW()
+WHERE id = $1
+RETURNING *;
+
+-- name: DeleteAIReviewer :execrows
+DELETE FROM ai_reviewers WHERE id = $1;
+
+-- name: InsertAIReview :execrows
+INSERT INTO ai_reviews (repo_id, key, state, next_attempt_at, created_at, queued_at)
+VALUES ($1, $2, 'pending', sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz)
+ON CONFLICT (repo_id, key) DO NOTHING;
+
+-- name: RequeueAIReview :exec
+-- A fresh review: pending again and due now; the last result stays until
+-- the new one replaces it.
+UPDATE ai_reviews SET state = 'pending', attempts = 0, last_error = NULL,
+    next_attempt_at = sqlc.arg(now)::timestamptz, queued_at = sqlc.arg(now)::timestamptz
+WHERE repo_id = $1 AND key = $2;
+
+-- name: ClaimDueAIReviews :many
+UPDATE ai_reviews r SET next_attempt_at = sqlc.arg(lease_until)::timestamptz
+WHERE r.id IN (
+    SELECT id FROM ai_reviews
+    WHERE state = 'pending' AND next_attempt_at <= sqlc.arg(now)::timestamptz
+    ORDER BY next_attempt_at, id
+    LIMIT sqlc.arg(lim)::int
+    FOR UPDATE SKIP LOCKED)
+RETURNING r.*;
+
+-- name: FinishAIReviewPending :exec
+UPDATE ai_reviews SET attempts = attempts + 1, last_error = sqlc.narg(last_error),
+    next_attempt_at = sqlc.arg(next_attempt_at)::timestamptz
+WHERE id = $1;
+
+-- name: FinishAIReviewDone :exec
+UPDATE ai_reviews SET state = 'done', attempts = attempts + 1, last_error = NULL,
+    reviewer_id = sqlc.narg(reviewer_id), reviewer = $2, prompt_version = $3,
+    suggestion = $4, confidence = $5, rationale = $6, finished_at = sqlc.arg(at)::timestamptz
+WHERE id = $1;
+
+-- name: FinishAIReviewFailed :exec
+-- A failure keeps the last suggestion, if any.
+UPDATE ai_reviews SET state = 'failed', attempts = attempts + 1, last_error = sqlc.narg(last_error),
+    reviewer_id = CASE WHEN sqlc.arg(reviewer)::text = '' THEN reviewer_id ELSE sqlc.narg(reviewer_id) END,
+    reviewer = CASE WHEN sqlc.arg(reviewer)::text = '' THEN reviewer ELSE sqlc.arg(reviewer)::text END,
+    prompt_version = CASE WHEN sqlc.arg(reviewer)::text = '' THEN prompt_version ELSE sqlc.arg(prompt_version)::text END,
+    finished_at = sqlc.arg(at)::timestamptz
+WHERE id = $1;
+
+-- name: InsertAIReviewRun :exec
+INSERT INTO ai_review_runs (reviewer_id, at) VALUES ($1, $2);
+
+-- name: PruneAIReviewRuns :exec
+DELETE FROM ai_review_runs WHERE at < $1;
+
+-- name: CountAIReviewRuns :one
+SELECT COUNT(*)::int FROM ai_review_runs WHERE reviewer_id = $1 AND at > $2;
+
+-- name: ListAIReviews :many
+SELECT * FROM ai_reviews WHERE repo_id = $1 ORDER BY id;

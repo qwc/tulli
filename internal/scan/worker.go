@@ -58,6 +58,21 @@ type Worker struct {
 	// triage hears about new secrets that wait in the triage queue without
 	// blocking (MEDIUM, #57). nil = nobody to tell.
 	triage TriageNotifier
+	// ai queues AI pre-reviews of open secrets after a scan (spec §6.8).
+	// nil = none.
+	ai AIQueue
+}
+
+// AIQueue queues AI pre-reviews of a repo's open secrets (spec §6.8);
+// implemented by internal/aireview.Worker.
+type AIQueue interface {
+	EnqueueRepo(ctx context.Context, repoID int64) (int, error)
+}
+
+// WithAIQueue sets who queues AI pre-reviews after each scan (#55).
+func (w *Worker) WithAIQueue(q AIQueue) *Worker {
+	w.ai = q
+	return w
 }
 
 // WithTriageNotifier sets who hears about new MEDIUM secrets (#57): with no
@@ -236,6 +251,14 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 
 	if !req.Rescan { // a rescan finds what the queue already holds
 		w.notifyTriage(ctx, req.RepoID, triaged)
+	}
+	// After every scan, a rescan too: groups that already have a review are
+	// left alone, so this only adds what is new. A failure is logged; the
+	// findings stand either way.
+	if w.ai != nil {
+		if _, err := w.ai.EnqueueRepo(ctx, req.RepoID); err != nil {
+			w.log.Warn("ai review: queue failed", "repo_id", req.RepoID, "err", err)
+		}
 	}
 
 	// Staged refresh (§8.9): record each covered update's result last, after the

@@ -9,6 +9,7 @@
 package main
 
 import (
+	"codeberg.org/qwc/tulli/internal/aireview"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -66,6 +67,7 @@ type backend interface {
 	oidc.Store
 	oidc.AccountStore
 	oidc.WindowStore
+	aireview.Store
 }
 
 func envOr(key, def string) string {
@@ -303,7 +305,25 @@ func run(log *slog.Logger, cfg runConfig) int {
 	gitleaks := scan.NewGitleaks().WithLeakKey(leakKey).WithNoiseRules(func() scan.NoiseRules {
 		return scan.NoiseRules{Placeholders: opSettings.SecretPlaceholders(), DowngradePaths: opSettings.SecretDowngradePaths()}
 	})
-	worker := scan.NewWorker(gitleaks, st, git.RefsContaining, reconciler, log).WithTriageNotifier(hooks)
+	// AI pre-review (spec §6.8, #55): reviewers are configured through the
+	// API; with none enabled nothing is queued. API keys are referenced,
+	// never stored: env:TULLI_AI_SECRET_* or a file here.
+	aiWorker := aireview.NewWorker(st, st, secretref.Resolver{
+		EnvPrefix: aireview.SecretEnvPrefix, Dir: envOr("TULLI_AI_SECRETS_DIR", secretref.DefaultDir),
+	}, log).WithDefaultBranch(func(repoID int64) string {
+		rp, found, err := st.RepoByID(ctx, repoID)
+		if err != nil || !found {
+			return ""
+		}
+		ref, _, err := git.DefaultBranch(ctx, rp.MirrorPath)
+		if err != nil {
+			return ""
+		}
+		return ref
+	})
+	go aiWorker.Run(ctx)
+	worker := scan.NewWorker(gitleaks, st, git.RefsContaining, reconciler, log).
+		WithTriageNotifier(hooks).WithAIQueue(aiWorker)
 	go worker.Run(ctx)
 	go reconciler.Run(ctx, cfg.reconcile)
 
@@ -380,6 +400,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithSettings(opSettings).
 			WithTrustProxy(envOr("TULLI_WEB_TRUST_PROXY", "") == "true").
 			WithWebhooks(hooks).
+			WithAIReview(st, aiWorker).
 			WithOIDCSecrets(envOr("TULLI_OIDC_SECRETS_DIR", secretref.DefaultDir)).
 			WithProduction(production).
 			WithRescanner(worker).

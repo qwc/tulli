@@ -2,6 +2,7 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"testing"
@@ -14,12 +15,15 @@ import (
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 // stubScanner returns a fixed finding set regardless of scope.
-type stubScanner struct{ findings []verdict.Finding }
+type stubScanner struct {
+	findings []verdict.Finding
+	err      error
+}
 
 func (stubScanner) Name() string           { return "gitleaks" }
 func (stubScanner) Descriptor() Descriptor { return Descriptor{Lane: Fast} }
 func (s stubScanner) Scan(context.Context, ScanScope) (ScanResult, error) {
-	return ScanResult{Findings: s.findings}, nil
+	return ScanResult{Findings: s.findings}, s.err
 }
 
 type recRec struct{ repoID int64 }
@@ -142,5 +146,40 @@ func TestWorker_NoiseFindings(t *testing.T) {
 	}
 	if len(tr.calls) != 0 {
 		t.Errorf("rescan notified: %+v", tr.calls)
+	}
+}
+
+type aiQueueRecorder struct{ repos []int64 }
+
+func (q *aiQueueRecorder) EnqueueRepo(_ context.Context, repoID int64) (int, error) {
+	q.repos = append(q.repos, repoID)
+	return 0, nil
+}
+
+// After each scan (a rescan too) the AI queue hears about the repo (#55);
+// a failed scan queues nothing.
+func TestWorker_QueuesAIReviews(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMem()
+	attr := func(context.Context, string, string) ([]string, error) { return []string{"refs/heads/main"}, nil }
+	f := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityHigh, Commit: "C1", Fingerprint: "fp"}
+	q := &aiQueueRecorder{}
+	w := NewWorker(stubScanner{findings: []verdict.Finding{f}}, st, attr, nil, discardLogger()).WithAIQueue(q)
+	if err := w.process(ctx, core.ScanRequest{RepoID: 7, RepoPath: "/m/x.git"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.process(ctx, core.ScanRequest{RepoID: 7, RepoPath: "/m/x.git", Rescan: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(q.repos) != 2 || q.repos[0] != 7 {
+		t.Errorf("queued = %v, want [7 7]", q.repos)
+	}
+	q.repos = nil
+	failing := NewWorker(stubScanner{err: errors.New("boom")}, st, attr, nil, discardLogger()).WithAIQueue(q)
+	if err := failing.process(ctx, core.ScanRequest{RepoID: 7, RepoPath: "/m/x.git"}); err == nil {
+		t.Fatal("no error")
+	}
+	if len(q.repos) != 0 {
+		t.Errorf("a failed scan queued reviews: %v", q.repos)
 	}
 }

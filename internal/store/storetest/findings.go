@@ -42,7 +42,8 @@ func ReplaceFindings(t *testing.T, s FindingStore) {
 	rescan, _ := s.InsertScan(ctx, a, "gitleaks", "RANGE", "")
 	// The rescan judges it with today's noise rules (#57): now MEDIUM.
 	fresh := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityMedium, Commit: "c1", Fingerprint: "old",
-		Snippet: "masked", LeakID: "0123456789abcdef0123456789abcdef", Line: 3, Noise: "path:docs"}
+		Snippet: "masked", LeakID: "0123456789abcdef0123456789abcdef", Line: 3, Noise: "path:docs",
+		Shape: `{"length":20}`}
 	if err := s.ReplaceFindings(ctx, a, rescan, "gitleaks", []verdict.RefFinding{{Ref: "refs/heads/main", Finding: fresh}}); err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +53,7 @@ func ReplaceFindings(t *testing.T, s FindingStore) {
 	}
 	for _, f := range main {
 		if f.Scanner == "gitleaks" && (f.Snippet != "masked" || f.LeakID != fresh.LeakID || f.Line != 3 ||
-			f.Severity != verdict.SeverityMedium || f.Noise != "path:docs") {
+			f.Severity != verdict.SeverityMedium || f.Noise != "path:docs" || f.Shape != fresh.Shape) {
 			t.Errorf("gitleaks finding not replaced: %+v", f)
 		}
 	}

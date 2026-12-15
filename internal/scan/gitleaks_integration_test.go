@@ -295,6 +295,10 @@ func TestGitleaks_NoiseRulesOnFixture(t *testing.T) {
 	got := map[string]string{}
 	for _, f := range res.Findings {
 		got[f.FilePath] = f.Severity + " " + f.Noise
+		// The shape for the AI pre-review (spec §6.8): stored, never the secret.
+		if f.FilePath == "src/main.py" && (!strings.Contains(f.Shape, `"length":20`) || strings.Contains(f.Shape, "Q3W8")) {
+			t.Errorf("shape = %q", f.Shape)
+		}
 	}
 	if got["src/main.py"] != "HIGH " {
 		t.Errorf("src/ key = %q, want HIGH (hostile config and inline allow must not hide it)", got["src/main.py"])

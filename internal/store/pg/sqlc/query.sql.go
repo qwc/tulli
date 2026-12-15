@@ -12,6 +12,29 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const aIReviewerByID = `-- name: AIReviewerByID :one
+SELECT id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at FROM ai_reviewers WHERE id = $1
+`
+
+func (q *Queries) AIReviewerByID(ctx context.Context, id int64) (AiReviewer, error) {
+	row := q.db.QueryRow(ctx, aIReviewerByID, id)
+	var i AiReviewer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.Model,
+		&i.BaseUrl,
+		&i.SecretRef,
+		&i.Prompt,
+		&i.DailyBudget,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const accountByEmail = `-- name: AccountByEmail :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
 FROM users WHERE lower(email) = lower($1)
@@ -218,6 +241,60 @@ func (q *Queries) CancelPendingDeliveries(ctx context.Context, webhookID int64) 
 	return err
 }
 
+const claimDueAIReviews = `-- name: ClaimDueAIReviews :many
+UPDATE ai_reviews r SET next_attempt_at = $1::timestamptz
+WHERE r.id IN (
+    SELECT id FROM ai_reviews
+    WHERE state = 'pending' AND next_attempt_at <= $2::timestamptz
+    ORDER BY next_attempt_at, id
+    LIMIT $3::int
+    FOR UPDATE SKIP LOCKED)
+RETURNING r.id, r.repo_id, r.key, r.reviewer_id, r.reviewer, r.prompt_version, r.state, r.suggestion, r.confidence, r.rationale, r.attempts, r.next_attempt_at, r.last_error, r.created_at, r.queued_at, r.finished_at
+`
+
+type ClaimDueAIReviewsParams struct {
+	LeaseUntil pgtype.Timestamptz
+	Now        pgtype.Timestamptz
+	Lim        int32
+}
+
+func (q *Queries) ClaimDueAIReviews(ctx context.Context, arg ClaimDueAIReviewsParams) ([]AiReview, error) {
+	rows, err := q.db.Query(ctx, claimDueAIReviews, arg.LeaseUntil, arg.Now, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AiReview
+	for rows.Next() {
+		var i AiReview
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Key,
+			&i.ReviewerID,
+			&i.Reviewer,
+			&i.PromptVersion,
+			&i.State,
+			&i.Suggestion,
+			&i.Confidence,
+			&i.Rationale,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.QueuedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const claimDueDeliveries = `-- name: ClaimDueDeliveries :many
 UPDATE webhook_deliveries d SET next_attempt_at = $1::timestamptz
 WHERE d.id IN (
@@ -286,6 +363,22 @@ func (q *Queries) ConsumeAccountLink(ctx context.Context, arg ConsumeAccountLink
 	var user_id int64
 	err := row.Scan(&user_id)
 	return user_id, err
+}
+
+const countAIReviewRuns = `-- name: CountAIReviewRuns :one
+SELECT COUNT(*)::int FROM ai_review_runs WHERE reviewer_id = $1 AND at > $2
+`
+
+type CountAIReviewRunsParams struct {
+	ReviewerID int64
+	At         pgtype.Timestamptz
+}
+
+func (q *Queries) CountAIReviewRuns(ctx context.Context, arg CountAIReviewRunsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAIReviewRuns, arg.ReviewerID, arg.At)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const countLiveCredentials = `-- name: CountLiveCredentials :one
@@ -455,6 +548,18 @@ func (q *Queries) CurrentQuarantines(ctx context.Context, repoID int64) ([]Curre
 		return nil, err
 	}
 	return items, nil
+}
+
+const deleteAIReviewer = `-- name: DeleteAIReviewer :execrows
+DELETE FROM ai_reviewers WHERE id = $1
+`
+
+func (q *Queries) DeleteAIReviewer(ctx context.Context, id int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAIReviewer, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const deleteAck = `-- name: DeleteAck :execrows
@@ -651,6 +756,29 @@ func (q *Queries) EnableUser(ctx context.Context, id int64) error {
 	return err
 }
 
+const enabledAIReviewer = `-- name: EnabledAIReviewer :one
+SELECT id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at FROM ai_reviewers WHERE enabled LIMIT 1
+`
+
+func (q *Queries) EnabledAIReviewer(ctx context.Context) (AiReviewer, error) {
+	row := q.db.QueryRow(ctx, enabledAIReviewer)
+	var i AiReviewer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.Model,
+		&i.BaseUrl,
+		&i.SecretRef,
+		&i.Prompt,
+		&i.DailyBudget,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const enqueueDeliveries = `-- name: EnqueueDeliveries :execrows
 INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, payload, next_attempt_at, created_at)
 SELECT w.id, $1::uuid, $2::text, $3::jsonb,
@@ -686,7 +814,7 @@ func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesPa
 }
 
 const findingsForRef = `-- name: FindingsForRef :many
-SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise
+SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise, shape
 FROM findings WHERE repo_id = $1 AND ref = $2
 `
 
@@ -707,6 +835,7 @@ type FindingsForRefRow struct {
 	Snippet     *string
 	LeakID      *string
 	Noise       *string
+	Shape       *string
 }
 
 func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) ([]FindingsForRefRow, error) {
@@ -730,6 +859,7 @@ func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) 
 			&i.Snippet,
 			&i.LeakID,
 			&i.Noise,
+			&i.Shape,
 		); err != nil {
 			return nil, err
 		}
@@ -739,6 +869,86 @@ func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) 
 		return nil, err
 	}
 	return items, nil
+}
+
+const finishAIReviewDone = `-- name: FinishAIReviewDone :exec
+UPDATE ai_reviews SET state = 'done', attempts = attempts + 1, last_error = NULL,
+    reviewer_id = $7, reviewer = $2, prompt_version = $3,
+    suggestion = $4, confidence = $5, rationale = $6, finished_at = $8::timestamptz
+WHERE id = $1
+`
+
+type FinishAIReviewDoneParams struct {
+	ID            int64
+	Reviewer      string
+	PromptVersion string
+	Suggestion    *string
+	Confidence    *float32
+	Rationale     *string
+	ReviewerID    *int64
+	At            pgtype.Timestamptz
+}
+
+func (q *Queries) FinishAIReviewDone(ctx context.Context, arg FinishAIReviewDoneParams) error {
+	_, err := q.db.Exec(ctx, finishAIReviewDone,
+		arg.ID,
+		arg.Reviewer,
+		arg.PromptVersion,
+		arg.Suggestion,
+		arg.Confidence,
+		arg.Rationale,
+		arg.ReviewerID,
+		arg.At,
+	)
+	return err
+}
+
+const finishAIReviewFailed = `-- name: FinishAIReviewFailed :exec
+UPDATE ai_reviews SET state = 'failed', attempts = attempts + 1, last_error = $2,
+    reviewer_id = CASE WHEN $3::text = '' THEN reviewer_id ELSE $4 END,
+    reviewer = CASE WHEN $3::text = '' THEN reviewer ELSE $3::text END,
+    prompt_version = CASE WHEN $3::text = '' THEN prompt_version ELSE $5::text END,
+    finished_at = $6::timestamptz
+WHERE id = $1
+`
+
+type FinishAIReviewFailedParams struct {
+	ID            int64
+	LastError     *string
+	Reviewer      string
+	ReviewerID    *int64
+	PromptVersion string
+	At            pgtype.Timestamptz
+}
+
+// A failure keeps the last suggestion, if any.
+func (q *Queries) FinishAIReviewFailed(ctx context.Context, arg FinishAIReviewFailedParams) error {
+	_, err := q.db.Exec(ctx, finishAIReviewFailed,
+		arg.ID,
+		arg.LastError,
+		arg.Reviewer,
+		arg.ReviewerID,
+		arg.PromptVersion,
+		arg.At,
+	)
+	return err
+}
+
+const finishAIReviewPending = `-- name: FinishAIReviewPending :exec
+UPDATE ai_reviews SET attempts = attempts + 1, last_error = $2,
+    next_attempt_at = $3::timestamptz
+WHERE id = $1
+`
+
+type FinishAIReviewPendingParams struct {
+	ID            int64
+	LastError     *string
+	NextAttemptAt pgtype.Timestamptz
+}
+
+func (q *Queries) FinishAIReviewPending(ctx context.Context, arg FinishAIReviewPendingParams) error {
+	_, err := q.db.Exec(ctx, finishAIReviewPending, arg.ID, arg.LastError, arg.NextAttemptAt)
+	return err
 }
 
 const finishAttempt = `-- name: FinishAttempt :exec
@@ -807,6 +1017,85 @@ func (q *Queries) IdentitiesOfUser(ctx context.Context, userID int64) ([]Identit
 		return nil, err
 	}
 	return items, nil
+}
+
+const insertAIReview = `-- name: InsertAIReview :execrows
+INSERT INTO ai_reviews (repo_id, key, state, next_attempt_at, created_at, queued_at)
+VALUES ($1, $2, 'pending', $3::timestamptz, $3::timestamptz, $3::timestamptz)
+ON CONFLICT (repo_id, key) DO NOTHING
+`
+
+type InsertAIReviewParams struct {
+	RepoID int64
+	Key    string
+	Now    pgtype.Timestamptz
+}
+
+func (q *Queries) InsertAIReview(ctx context.Context, arg InsertAIReviewParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertAIReview, arg.RepoID, arg.Key, arg.Now)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const insertAIReviewRun = `-- name: InsertAIReviewRun :exec
+INSERT INTO ai_review_runs (reviewer_id, at) VALUES ($1, $2)
+`
+
+type InsertAIReviewRunParams struct {
+	ReviewerID int64
+	At         pgtype.Timestamptz
+}
+
+func (q *Queries) InsertAIReviewRun(ctx context.Context, arg InsertAIReviewRunParams) error {
+	_, err := q.db.Exec(ctx, insertAIReviewRun, arg.ReviewerID, arg.At)
+	return err
+}
+
+const insertAIReviewer = `-- name: InsertAIReviewer :one
+INSERT INTO ai_reviewers (name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at
+`
+
+type InsertAIReviewerParams struct {
+	Name        string
+	Provider    string
+	Model       string
+	BaseUrl     string
+	SecretRef   string
+	Prompt      string
+	DailyBudget int32
+	Enabled     bool
+}
+
+func (q *Queries) InsertAIReviewer(ctx context.Context, arg InsertAIReviewerParams) (AiReviewer, error) {
+	row := q.db.QueryRow(ctx, insertAIReviewer,
+		arg.Name,
+		arg.Provider,
+		arg.Model,
+		arg.BaseUrl,
+		arg.SecretRef,
+		arg.Prompt,
+		arg.DailyBudget,
+		arg.Enabled,
+	)
+	var i AiReviewer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.Model,
+		&i.BaseUrl,
+		&i.SecretRef,
+		&i.Prompt,
+		&i.DailyBudget,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const insertAccessEvent = `-- name: InsertAccessEvent :exec
@@ -885,10 +1174,10 @@ func (q *Queries) InsertAccountLink(ctx context.Context, arg InsertAccountLinkPa
 
 const insertFinding = `-- name: InsertFinding :exec
 INSERT INTO findings
-    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise)
+    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise, shape)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11,
-        $12, $13, $14)
+        $12, $13, $14, $15)
 `
 
 type InsertFindingParams struct {
@@ -906,6 +1195,7 @@ type InsertFindingParams struct {
 	Snippet     *string
 	LeakID      *string
 	Noise       *string
+	Shape       *string
 }
 
 func (q *Queries) InsertFinding(ctx context.Context, arg InsertFindingParams) error {
@@ -924,6 +1214,7 @@ func (q *Queries) InsertFinding(ctx context.Context, arg InsertFindingParams) er
 		arg.Snippet,
 		arg.LeakID,
 		arg.Noise,
+		arg.Shape,
 	)
 	return err
 }
@@ -1240,6 +1531,85 @@ type LinkExternalIDParams struct {
 func (q *Queries) LinkExternalID(ctx context.Context, arg LinkExternalIDParams) error {
 	_, err := q.db.Exec(ctx, linkExternalID, arg.Provider, arg.Subject, arg.UserID)
 	return err
+}
+
+const listAIReviewers = `-- name: ListAIReviewers :many
+
+SELECT id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at FROM ai_reviewers ORDER BY id
+`
+
+// AI pre-review (spec §6.8, #55).
+func (q *Queries) ListAIReviewers(ctx context.Context) ([]AiReviewer, error) {
+	rows, err := q.db.Query(ctx, listAIReviewers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AiReviewer
+	for rows.Next() {
+		var i AiReviewer
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.Provider,
+			&i.Model,
+			&i.BaseUrl,
+			&i.SecretRef,
+			&i.Prompt,
+			&i.DailyBudget,
+			&i.Enabled,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAIReviews = `-- name: ListAIReviews :many
+SELECT id, repo_id, key, reviewer_id, reviewer, prompt_version, state, suggestion, confidence, rationale, attempts, next_attempt_at, last_error, created_at, queued_at, finished_at FROM ai_reviews WHERE repo_id = $1 ORDER BY id
+`
+
+func (q *Queries) ListAIReviews(ctx context.Context, repoID int64) ([]AiReview, error) {
+	rows, err := q.db.Query(ctx, listAIReviews, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []AiReview
+	for rows.Next() {
+		var i AiReview
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.Key,
+			&i.ReviewerID,
+			&i.Reviewer,
+			&i.PromptVersion,
+			&i.State,
+			&i.Suggestion,
+			&i.Confidence,
+			&i.Rationale,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.CreatedAt,
+			&i.QueuedAt,
+			&i.FinishedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAcks = `-- name: ListAcks :many
@@ -2058,6 +2428,15 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 	return items, nil
 }
 
+const pruneAIReviewRuns = `-- name: PruneAIReviewRuns :exec
+DELETE FROM ai_review_runs WHERE at < $1
+`
+
+func (q *Queries) PruneAIReviewRuns(ctx context.Context, at pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, pruneAIReviewRuns, at)
+	return err
+}
+
 const pruneDeliveries = `-- name: PruneDeliveries :execrows
 DELETE FROM webhook_deliveries WHERE state <> 'pending' AND created_at < $1
 `
@@ -2405,6 +2784,25 @@ func (q *Queries) RequestRefresh(ctx context.Context, arg RequestRefreshParams) 
 	return result.RowsAffected(), nil
 }
 
+const requeueAIReview = `-- name: RequeueAIReview :exec
+UPDATE ai_reviews SET state = 'pending', attempts = 0, last_error = NULL,
+    next_attempt_at = $3::timestamptz, queued_at = $3::timestamptz
+WHERE repo_id = $1 AND key = $2
+`
+
+type RequeueAIReviewParams struct {
+	RepoID int64
+	Key    string
+	Now    pgtype.Timestamptz
+}
+
+// A fresh review: pending again and due now; the last result stays until
+// the new one replaces it.
+func (q *Queries) RequeueAIReview(ctx context.Context, arg RequeueAIReviewParams) error {
+	_, err := q.db.Exec(ctx, requeueAIReview, arg.RepoID, arg.Key, arg.Now)
+	return err
+}
+
 const resolveRefUpdate = `-- name: ResolveRefUpdate :execrows
 UPDATE ref_updates SET state = $1, decided_at = NOW(),
     decided_by = COALESCE($2, decided_by),
@@ -2684,6 +3082,54 @@ func (q *Queries) TriageByID(ctx context.Context, id int64) (TriageByIDRow, erro
 	row := q.db.QueryRow(ctx, triageByID, id)
 	var i TriageByIDRow
 	err := row.Scan(&i.RepoID, &i.Ref, &i.SourceID)
+	return i, err
+}
+
+const updateAIReviewer = `-- name: UpdateAIReviewer :one
+UPDATE ai_reviewers SET name = $2, provider = $3, model = $4, base_url = $5, secret_ref = $6,
+    prompt = $7, daily_budget = $8, enabled = $9, updated_at = NOW()
+WHERE id = $1
+RETURNING id, name, provider, model, base_url, secret_ref, prompt, daily_budget, enabled, created_at, updated_at
+`
+
+type UpdateAIReviewerParams struct {
+	ID          int64
+	Name        string
+	Provider    string
+	Model       string
+	BaseUrl     string
+	SecretRef   string
+	Prompt      string
+	DailyBudget int32
+	Enabled     bool
+}
+
+func (q *Queries) UpdateAIReviewer(ctx context.Context, arg UpdateAIReviewerParams) (AiReviewer, error) {
+	row := q.db.QueryRow(ctx, updateAIReviewer,
+		arg.ID,
+		arg.Name,
+		arg.Provider,
+		arg.Model,
+		arg.BaseUrl,
+		arg.SecretRef,
+		arg.Prompt,
+		arg.DailyBudget,
+		arg.Enabled,
+	)
+	var i AiReviewer
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Provider,
+		&i.Model,
+		&i.BaseUrl,
+		&i.SecretRef,
+		&i.Prompt,
+		&i.DailyBudget,
+		&i.Enabled,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
 	return i, err
 }
 

@@ -51,6 +51,7 @@ internal/git         path resolve, lazy mirror, pkt-line (ERR) helpers, introspe
 internal/auth        identity: pubkey fingerprint → user, token → user
 internal/gate        verdict resolver (most-specific-wins) + blocking-set recompute
 internal/scan        Scanner registry + in-memory workers (fast lane)
+internal/aireview    AI pre-review of secret findings (§6.8): reviewers, queue, providers
 internal/mirror      refresh scheduler + reconciler (hideRefs = DB desired state)
 internal/store       core.Store backends: Mem (fast test fake) + pg/ (Postgres, sqlc over pgxpool)
 migrations/          embedded goose .sql (spec §9 DDL)
@@ -845,6 +846,50 @@ create; 15 mutants killed.
   without placeholders, badges, confirm blocks and leaves the queue, the
   worst occurrence wins); rescan stores the new severity and noise (real
   PG). 21 mutants killed.
+
+**AI pre-review of secrets (spec §6.8, #55, PR 2 of 5: the core).**
+- `internal/aireview`: `Reviewer` (stored object, `Normalize`, `Label`
+  `ai:<provider>/<model>`, `PromptVersion` `builtin:<n>` or
+  `custom:<sha256[:12]>`), `ShapeOf`/`ShapeJSON` (length, character classes,
+  entropy, template), the built-in prompt plus a guard that is always
+  appended, `Input` (rule, path and class, ref classes, noise, severity,
+  masked snippet, shape, occurrences; never the secret or the repo name),
+  `parseAnswer` (strict JSON, one value, enum, 0..1, rationale ≤ 500).
+  Providers: `anthropic` over plain HTTP (`POST /v1/messages`,
+  `anthropic-version: 2026-10-21`, bearer key, `output_config.format` JSON schema,
+  effort low, server-side refusal fallbacks) and `openai` (any
+  `/chat/completions`, `response_format` json_schema, temperature 0).
+  Errors carry only a status or host. Not the official Go SDK: its one
+  generated package needs ~2.5 GB of RAM to compile and OOM-killed CI.
+  `Worker`: `EnqueueRepo` (open MEDIUM
+  and HIGH gitleaks groups, by leak or fingerprint, not waived or
+  confirmed), `Request` (a fresh review; `ErrNoReviewer`, `ErrNotOpen`),
+  `RunOnce`/`Run` (claim within the enabled reviewer's daily budget, lease
+  5 min, retry 1 min doubling to 1 h for 24 h from `queued_at`, a bad
+  answer or 4xx fails at once, a group closed meanwhile is not sent and
+  not counted), `Test` (a built-in sample, nothing stored).
+- `internal/pathclass`: `RefClass` moved here from the web package.
+- `internal/scan`: `Finding.Shape` from gitleaks; `Worker.WithAIQueue` calls
+  `EnqueueRepo` after every successful scan.
+- Storage: migration 00023 (`findings.shape`, `ai_reviewers` with one
+  enabled at most, `ai_reviews` one row per group, `ai_review_runs` for the
+  budget, pruned after 48 h). Mem and PG, `storetest.AIReviews`.
+- Web: `/api/ai-reviewers` CRUD + `/{id}/test` (admin), `GET/POST
+  /api/repos/{id}/ai-reviews` (viewer / reviewer); audited
+  (`ai-reviewer-*`, `ai-review-request`). `cmd/tulli`:
+  `TULLI_AI_SECRETS_DIR` (default `/run/secrets`), `env:TULLI_AI_SECRET_*`.
+- Tests: the secret never reaches the model and neither does the upstream
+  name; injected text changes no verdict, waiver or acknowledgement and
+  cannot close the data block; custom prompts keep the guard and change the
+  version; bad answers fail (text, unknown value, range, extra field,
+  trailing value); budget holds back and releases after 24 h; retries and
+  giving up, a fresh request restarts; permanent errors and a missing key
+  fail at once; LOW, waived, confirmed and other scanners are not queued;
+  providers against fake servers (schema, fallbacks, no thinking field,
+  bearer key, refusal, cut-off answer, no key or URL in errors); the scan
+  queues after every scan but not after a failed one; the shape through
+  real gitleaks; API CRUD, 409s, roles, 503 when off; store contract on Mem
+  and real PG.
 
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,

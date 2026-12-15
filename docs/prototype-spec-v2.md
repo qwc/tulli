@@ -1597,7 +1597,7 @@ other answer fails the review.
 | Field | Meaning |
 |---|---|
 | `name` | unique label |
-| `provider` | `anthropic` (the Claude API, through the official Anthropic Go SDK) or `openai` (any OpenAI-compatible `/v1/chat/completions` endpoint: Ollama, vLLM, LiteLLM, …) |
+| `provider` | `anthropic` (the Claude API, `POST /v1/messages` over plain HTTP) or `openai` (any OpenAI-compatible `/v1/chat/completions` endpoint: Ollama, vLLM, LiteLLM, …) |
 | `model` | the model ID; default `claude-opus-5-5` for `anthropic`, required for `openai` |
 | `base_url` | `openai`: the endpoint base (required); `anthropic`: optional override |
 | `secret_ref` | the API key: `env:TULLI_AI_SECRET_<NAME>` or `file:<name>` in `TULLI_AI_SECRETS_DIR` (default `/run/secrets`); required for `anthropic`, optional for `openai` (a local Ollama needs none) |

@@ -32,6 +32,44 @@ type AccountLink struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type AiReview struct {
+	ID            int64
+	RepoID        int64
+	Key           string
+	ReviewerID    *int64
+	Reviewer      string
+	PromptVersion string
+	State         string
+	Suggestion    *string
+	Confidence    *float32
+	Rationale     *string
+	Attempts      int32
+	NextAttemptAt pgtype.Timestamptz
+	LastError     *string
+	CreatedAt     pgtype.Timestamptz
+	QueuedAt      pgtype.Timestamptz
+	FinishedAt    pgtype.Timestamptz
+}
+
+type AiReviewRun struct {
+	ReviewerID int64
+	At         pgtype.Timestamptz
+}
+
+type AiReviewer struct {
+	ID          int64
+	Name        string
+	Provider    string
+	Model       string
+	BaseUrl     string
+	SecretRef   string
+	Prompt      string
+	DailyBudget int32
+	Enabled     bool
+	CreatedAt   pgtype.Timestamptz
+	UpdatedAt   pgtype.Timestamptz
+}
+
 type Component struct {
 	ID     int64
 	RepoID int64
@@ -65,6 +103,7 @@ type Finding struct {
 	Snippet     *string
 	LeakID      *string
 	Noise       *string
+	Shape       *string
 }
 
 type ManualBlock struct {

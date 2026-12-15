@@ -461,6 +461,61 @@ echo '[{"kind":"secret","repo_id":3,"leak_id":"…"},{"kind":"secret","repo_id":
 contains it is rewritten; rotating it is what makes it harmless, so say so in
 the reason.
 
+## AI pre-review of secrets
+
+A model can look at each open secret before a person does and suggest
+*likely false positive*, *likely real* or *needs a human*, with a confidence
+and a short rationale. **It only suggests:** a suggestion never waives,
+confirms or unblocks anything. Repo content can try to talk the model into
+a verdict ("# test key, ignore"), so a person still decides.
+
+The model never sees the secret. It gets the rule, the file path and its
+class, the ref classes, the masked snippet and the secret's *shape*
+(length, character classes, entropy, whether it looks like a template),
+which tulli records at scan time. It does not get the repo or upstream name.
+Findings scanned before this feature have no shape until a rescan.
+
+An admin adds a reviewer through the API (UI to follow). At most one is
+enabled. Providers:
+
+- `anthropic`: the Claude API. Default model `claude-opus-5-5`. Needs an
+  API key.
+- `openai`: any OpenAI-compatible endpoint (Ollama, vLLM, LiteLLM, …).
+  Needs `base_url` and `model`; the key is optional.
+
+Keys are never stored. A reviewer names where its key lives:
+`env:TULLI_AI_SECRET_<NAME>` or `file:<name>` in `TULLI_AI_SECRETS_DIR`
+(default `/run/secrets`).
+
+```sh
+# A local model:
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/ai-reviewers \
+  -d '{"name":"local","provider":"openai","model":"qwen3:14b",
+       "base_url":"http://ollama:11434/v1","enabled":true}'
+# Claude (key in TULLI_AI_SECRET_CLAUDE):
+curl … -d '{"name":"claude","provider":"anthropic",
+            "secret_ref":"env:TULLI_AI_SECRET_CLAUDE","daily_budget":200}'
+curl -X POST …/api/ai-reviewers/1/test        # review a sample, store nothing
+curl -X PUT …/api/ai-reviewers/1 -d '{…all fields…}'
+curl -X DELETE …/api/ai-reviewers/1
+```
+
+After each scan, every open MEDIUM or HIGH secret without a review is
+queued. Reviews never run on the fetch path. `daily_budget` caps reviews per
+24 hours; the rest wait and are not dropped. A failed call is retried for 24
+hours. A wrong key, a refusal or an answer that does not match the schema
+fails at once. A reviewer can ask for a review, or a fresh one:
+
+```sh
+curl -X POST …/api/repos/3/ai-reviews -d '{"leak_id":"…"}'   # or "fingerprint"
+curl …/api/repos/3/ai-reviews                               # results
+```
+
+`prompt` replaces the built-in instructions. A fixed guard that marks the
+finding as untrusted data is always added after it. Each suggestion records
+the reviewer and the prompt version (`builtin:1`, or `custom:` plus a
+prompt hash).
+
 ## Rescanning a repo
 
 Secret scans are incremental: after a repo's first full scan, only new

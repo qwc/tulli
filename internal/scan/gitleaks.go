@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"codeberg.org/qwc/tulli/internal/aireview"
 	"codeberg.org/qwc/tulli/internal/pathclass"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
@@ -99,6 +100,7 @@ func (g *Gitleaks) Scan(ctx context.Context, scope ScanScope) (ScanResult, error
 	// noise rules look at the secret too, for the same reason.
 	for i, r := range rows {
 		res.Findings[i].Severity, res.Findings[i].Noise = rules.Classify(r.Secret, r.File)
+		res.Findings[i].Shape = aireview.ShapeJSON(r.Secret)
 		if g.blobFn != nil {
 			res.Findings[i].Snippet = buildSnippet(ctx, g.blobFn, scope.RepoPath, r)
 		}

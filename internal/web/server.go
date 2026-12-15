@@ -15,6 +15,7 @@
 package web
 
 import (
+	"codeberg.org/qwc/tulli/internal/aireview"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -110,9 +111,11 @@ type Server struct {
 	settings      settings.Provider // public URLs + host list for /setup (nil = none configured)
 	passwords     auth.Chain        // password sign-in providers, in order (local first)
 	limiter       *loginLimiter
-	trustProxy    bool               // take the client IP from X-Forwarded-For (behind a reverse proxy)
-	mailer        mail.Sender        // nil = no mail; links are copied by hand
-	webhooks      WebhookTester      // nil = webhooks can't be tested from here
+	trustProxy    bool           // take the client IP from X-Forwarded-For (behind a reverse proxy)
+	mailer        mail.Sender    // nil = no mail; links are copied by hand
+	webhooks      WebhookTester  // nil = webhooks can't be tested from here
+	aiStore       aireview.Store // nil = AI pre-review off (§6.8)
+	aiWorker      AIReviewer
 	oidcSecrets   secretref.Resolver // resolves provider secret_refs
 	oidcRP        *oidcRP            // discovery cache + HTTP client for sign-in
 	production    bool               // TULLI_ENV=production: providers need public_web_url
@@ -237,6 +240,14 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderGet))
 	mux.HandleFunc("PUT /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderPut))
 	mux.HandleFunc("DELETE /api/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderDelete))
+	mux.HandleFunc("GET /api/ai-reviewers", s.guard(auth.RoleAdmin, s.apiAIReviewersList))
+	mux.HandleFunc("POST /api/ai-reviewers", s.guard(auth.RoleAdmin, s.apiAIReviewerCreate))
+	mux.HandleFunc("GET /api/ai-reviewers/{id}", s.guard(auth.RoleAdmin, s.apiAIReviewerGet))
+	mux.HandleFunc("PUT /api/ai-reviewers/{id}", s.guard(auth.RoleAdmin, s.apiAIReviewerPut))
+	mux.HandleFunc("DELETE /api/ai-reviewers/{id}", s.guard(auth.RoleAdmin, s.apiAIReviewerDelete))
+	mux.HandleFunc("POST /api/ai-reviewers/{id}/test", s.guard(auth.RoleAdmin, s.apiAIReviewerTest))
+	mux.HandleFunc("GET /api/repos/{id}/ai-reviews", s.guard(auth.RoleViewer, s.apiAIReviewsList))
+	mux.HandleFunc("POST /api/repos/{id}/ai-reviews", s.guard(auth.RoleReviewer, s.apiAIReviewRequest))
 	mux.HandleFunc("GET /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhooksList))
 	mux.HandleFunc("POST /api/webhooks", s.guard(auth.RoleAdmin, s.apiWebhookCreate))
 	mux.HandleFunc("GET /api/webhooks/{id}", s.guard(auth.RoleAdmin, s.apiWebhookGet))
