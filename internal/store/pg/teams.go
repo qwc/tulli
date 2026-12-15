@@ -17,7 +17,14 @@ import (
 var _ access.Store = (*Store)(nil)
 
 func teamOf(t sqlc.Team, members []sqlc.TeamMembersOfRow) access.Team {
-	out := access.Team{ID: t.ID, Name: t.Name, Description: t.Description, CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
+	out := access.Team{ID: t.ID, Name: t.Name, Description: t.Description, LDAPGroups: t.LdapGroups, OIDCGroups: t.OidcGroups,
+		CreatedAt: ts(t.CreatedAt), UpdatedAt: ts(t.UpdatedAt)}
+	if len(out.LDAPGroups) == 0 {
+		out.LDAPGroups = nil
+	}
+	if len(out.OIDCGroups) == 0 {
+		out.OIDCGroups = nil
+	}
 	for _, m := range members {
 		if m.Source == access.SourceManual {
 			out.Members = append(out.Members, m.UserID)
@@ -85,10 +92,21 @@ func (s *Store) writeTeam(ctx context.Context, t access.Team, insert bool) (acce
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := s.q.WithTx(tx)
 	var row sqlc.Team
+	ldapG, oidcG := orEmpty(t.LDAPGroups), orEmpty(t.OIDCGroups)
 	if insert {
-		row, err = q.InsertTeam(ctx, sqlc.InsertTeamParams{Name: t.Name, Description: t.Description})
+		row, err = q.InsertTeam(ctx, sqlc.InsertTeamParams{Name: t.Name, Description: t.Description, LdapGroups: ldapG, OidcGroups: oidcG})
 	} else {
-		row, err = q.UpdateTeam(ctx, sqlc.UpdateTeamParams{ID: t.ID, Name: t.Name, Description: t.Description})
+		var old sqlc.Team
+		old, err = q.TeamByID(ctx, t.ID)
+		if err == nil {
+			// A removed group drops the members it brought (fail closed).
+			for _, src := range access.DroppedSources(teamOf(old, nil), t) {
+				if err := q.DeleteTeamMembersBySource(ctx, sqlc.DeleteTeamMembersBySourceParams{TeamID: t.ID, Source: src}); err != nil {
+					return access.Team{}, false, err
+				}
+			}
+			row, err = q.UpdateTeam(ctx, sqlc.UpdateTeamParams{ID: t.ID, Name: t.Name, Description: t.Description, LdapGroups: ldapG, OidcGroups: oidcG})
+		}
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return access.Team{}, false, nil
@@ -197,4 +215,45 @@ func (s *Store) TeamsOfUser(ctx context.Context, userID int64) ([]int64, error) 
 	ids, err := s.q.TeamsOfUser(ctx, userID)
 	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
 	return ids, err
+}
+
+func orEmpty(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+func (s *Store) SetSyncedTeams(ctx context.Context, userID int64, source string, teamIDs []int64) ([]int64, []int64, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	have, err := q.UserMembershipsBySource(ctx, sqlc.UserMembershipsBySourceParams{UserID: userID, Source: source})
+	if err != nil {
+		return nil, nil, err
+	}
+	added, removed := access.DiffIDs(have, teamIDs)
+	for _, id := range removed {
+		if err := q.DeleteTeamMember(ctx, sqlc.DeleteTeamMemberParams{TeamID: id, UserID: userID, Source: source}); err != nil {
+			return nil, nil, err
+		}
+	}
+	var done []int64
+	for _, id := range added {
+		// A team deleted meanwhile, or a user gone, is skipped.
+		n, err := q.InsertSyncedMember(ctx, sqlc.InsertSyncedMemberParams{TeamID: id, UserID: userID, Source: source})
+		if err != nil {
+			return nil, nil, err
+		}
+		if n == 1 {
+			done = append(done, id)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return done, removed, nil
 }

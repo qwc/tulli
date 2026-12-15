@@ -49,7 +49,9 @@ const (
 // (GET /user/teams). An org that restricts OAuth app access hides its
 // membership until an org owner approves the app; such a person is then
 // refused, not let in.
-func GitHubClaims(ctx context.Context, client *http.Client, p Provider, token string) (Claims, error) {
+// wantTeams: a tulli team names an org/team of this provider (spec §5.7),
+// so the team list is read even if allowed and role_map name none.
+func GitHubClaims(ctx context.Context, client *http.Client, p Provider, token string, wantTeams bool) (Claims, error) {
 	gh := ghAPI{ctx: ctx, client: client, base: p.Issuer, token: token}
 
 	var u struct {
@@ -108,7 +110,7 @@ func GitHubClaims(ctx context.Context, client *http.Client, p Provider, token st
 		return Claims{}, err
 	}
 
-	if p.namesTeam() {
+	if p.namesTeam() || wantTeams {
 		err := gh.pages("/user/teams", func(raw json.RawMessage) (int, error) {
 			var ts []struct {
 				Slug         string `json:"slug"`

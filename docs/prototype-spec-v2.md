@@ -1323,6 +1323,15 @@ Synced members are kept per source and replaced at each sign-in or sync for
 that source. Hand-added members stay until removed. The API shows both:
 `members` (hand-added, writable) and `synced_members` (read-only, with their
 source).
+- Removing a group from a team removes, at once, every member that source
+  (`ldap`, or `oidc:<slug>` for the group's provider) brought into the team.
+  Members still qualified through another group come back at their next
+  sign-in or sync (fail closed: taking a group away never waits for one).
+- A membership that cannot be written fails the sign-in or the sync, so a
+  membership that should have ended never survives silently.
+- Values compare as the source does: DNs case-insensitively, GitHub and
+  Google values case-insensitively, other claim values exactly.
+- A directory account the sync disables leaves its LDAP teams.
 
 **Repo rules** (`/api/repo-rules`, admin) map an upstream pattern to a team:
 - A rule has `pattern`, `team_id`, and `role`: `reviewer` (decide) or

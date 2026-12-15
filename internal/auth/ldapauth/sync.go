@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/logging"
 )
@@ -66,6 +67,11 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 		return res, fmt.Errorf("user filter without {login} does not compile: %w", err)
 	}
 
+	teams, err := p.store.ListTeams(ctx)
+	if err != nil {
+		return res, fmt.Errorf("teams: %w", err)
+	}
+
 	// Read everything first; a lookup error aborts before any change.
 	plans := make([]syncPlan, 0, len(linked))
 	for _, u := range linked {
@@ -83,7 +89,7 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 		case 0:
 			pl.why = notFoundOrRetired
 		case 1:
-			pl.du, pl.why, err = p.describe(conn, entries[0])
+			pl.du, pl.why, err = p.describe(conn, entries[0], teams)
 			if err != nil {
 				return res, fmt.Errorf("group check for user %d failed, nothing changed: %w", u.UserID, err)
 			}
@@ -121,6 +127,10 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 			continue
 		}
 		if pl.why != "" {
+			// Out of the directory: out of its teams too.
+			if err := access.ApplySync(ctx, p.store, p.log, a.UserID, access.SourceLDAP, nil); err != nil {
+				return res, err
+			}
 			if a.Disabled == "" {
 				if err := p.store.DisableUser(ctx, a.UserID, auth.DisabledByDirectory, now); err != nil {
 					return res, err
@@ -130,6 +140,9 @@ func (p *Provider) Sync(ctx context.Context, now time.Time) (SyncResult, error) 
 					"user.name", syncActor, "target.user.id", a.UserID, "target.user.email", a.Email, "reason", pl.why)
 			}
 			continue
+		}
+		if err := access.ApplySync(ctx, p.store, p.log, a.UserID, access.SourceLDAP, pl.du.Teams); err != nil {
+			return res, err
 		}
 		if a.Disabled == auth.DisabledByDirectory {
 			if err := p.store.EnableUser(ctx, a.UserID); err != nil {

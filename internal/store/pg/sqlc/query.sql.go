@@ -823,6 +823,21 @@ func (q *Queries) DeleteTeam(ctx context.Context, id int64) (int64, error) {
 	return result.RowsAffected(), nil
 }
 
+const deleteTeamMember = `-- name: DeleteTeamMember :exec
+DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 AND source = $3
+`
+
+type DeleteTeamMemberParams struct {
+	TeamID int64
+	UserID int64
+	Source string
+}
+
+func (q *Queries) DeleteTeamMember(ctx context.Context, arg DeleteTeamMemberParams) error {
+	_, err := q.db.Exec(ctx, deleteTeamMember, arg.TeamID, arg.UserID, arg.Source)
+	return err
+}
+
 const deleteTeamMembersBySource = `-- name: DeleteTeamMembersBySource :exec
 DELETE FROM team_members WHERE team_id = $1 AND source = $2
 `
@@ -1693,18 +1708,46 @@ func (q *Queries) InsertScan(ctx context.Context, arg InsertScanParams) (int64, 
 	return id, err
 }
 
+const insertSyncedMember = `-- name: InsertSyncedMember :execrows
+INSERT INTO team_members (team_id, user_id, source)
+SELECT t.id, u.id, $1::text FROM teams t, users u
+WHERE t.id = $2 AND u.id = $3
+ON CONFLICT DO NOTHING
+`
+
+type InsertSyncedMemberParams struct {
+	Source string
+	TeamID int64
+	UserID int64
+}
+
+func (q *Queries) InsertSyncedMember(ctx context.Context, arg InsertSyncedMemberParams) (int64, error) {
+	result, err := q.db.Exec(ctx, insertSyncedMember, arg.Source, arg.TeamID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const insertTeam = `-- name: InsertTeam :one
-INSERT INTO teams (name, description) VALUES ($1, $2)
-RETURNING id, name, description, created_at, updated_at
+INSERT INTO teams (name, description, ldap_groups, oidc_groups) VALUES ($1, $2, $3, $4)
+RETURNING id, name, description, created_at, updated_at, ldap_groups, oidc_groups
 `
 
 type InsertTeamParams struct {
 	Name        string
 	Description string
+	LdapGroups  []string
+	OidcGroups  []string
 }
 
 func (q *Queries) InsertTeam(ctx context.Context, arg InsertTeamParams) (Team, error) {
-	row := q.db.QueryRow(ctx, insertTeam, arg.Name, arg.Description)
+	row := q.db.QueryRow(ctx, insertTeam,
+		arg.Name,
+		arg.Description,
+		arg.LdapGroups,
+		arg.OidcGroups,
+	)
 	var i Team
 	err := row.Scan(
 		&i.ID,
@@ -1712,6 +1755,8 @@ func (q *Queries) InsertTeam(ctx context.Context, arg InsertTeamParams) (Team, e
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LdapGroups,
+		&i.OidcGroups,
 	)
 	return i, err
 }
@@ -2594,7 +2639,7 @@ func (q *Queries) ListTeamMembers(ctx context.Context) ([]ListTeamMembersRow, er
 
 const listTeams = `-- name: ListTeams :many
 
-SELECT id, name, description, created_at, updated_at FROM teams ORDER BY id
+SELECT id, name, description, created_at, updated_at, ldap_groups, oidc_groups FROM teams ORDER BY id
 `
 
 // ── Teams and repo rules (spec §5.7) ──
@@ -2613,6 +2658,8 @@ func (q *Queries) ListTeams(ctx context.Context) ([]Team, error) {
 			&i.Description,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.LdapGroups,
+			&i.OidcGroups,
 		); err != nil {
 			return nil, err
 		}
@@ -3820,7 +3867,7 @@ func (q *Queries) TOTPByUser(ctx context.Context, userID int64) (TOTPByUserRow, 
 }
 
 const teamByID = `-- name: TeamByID :one
-SELECT id, name, description, created_at, updated_at FROM teams WHERE id = $1
+SELECT id, name, description, created_at, updated_at, ldap_groups, oidc_groups FROM teams WHERE id = $1
 `
 
 func (q *Queries) TeamByID(ctx context.Context, id int64) (Team, error) {
@@ -3832,6 +3879,8 @@ func (q *Queries) TeamByID(ctx context.Context, id int64) (Team, error) {
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LdapGroups,
+		&i.OidcGroups,
 	)
 	return i, err
 }
@@ -4154,18 +4203,26 @@ func (q *Queries) UpdateRobot(ctx context.Context, arg UpdateRobotParams) (int64
 }
 
 const updateTeam = `-- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, updated_at = NOW() WHERE id = $1
-RETURNING id, name, description, created_at, updated_at
+UPDATE teams SET name = $2, description = $3, ldap_groups = $4, oidc_groups = $5, updated_at = NOW() WHERE id = $1
+RETURNING id, name, description, created_at, updated_at, ldap_groups, oidc_groups
 `
 
 type UpdateTeamParams struct {
 	ID          int64
 	Name        string
 	Description string
+	LdapGroups  []string
+	OidcGroups  []string
 }
 
 func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, error) {
-	row := q.db.QueryRow(ctx, updateTeam, arg.ID, arg.Name, arg.Description)
+	row := q.db.QueryRow(ctx, updateTeam,
+		arg.ID,
+		arg.Name,
+		arg.Description,
+		arg.LdapGroups,
+		arg.OidcGroups,
+	)
 	var i Team
 	err := row.Scan(
 		&i.ID,
@@ -4173,6 +4230,8 @@ func (q *Queries) UpdateTeam(ctx context.Context, arg UpdateTeamParams) (Team, e
 		&i.Description,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.LdapGroups,
+		&i.OidcGroups,
 	)
 	return i, err
 }
@@ -4605,6 +4664,35 @@ func (q *Queries) UserByTokenHash(ctx context.Context, tokenHash string) (UserBy
 		&i.Scopes,
 	)
 	return i, err
+}
+
+const userMembershipsBySource = `-- name: UserMembershipsBySource :many
+SELECT team_id FROM team_members WHERE user_id = $1 AND source = $2 ORDER BY team_id
+`
+
+type UserMembershipsBySourceParams struct {
+	UserID int64
+	Source string
+}
+
+func (q *Queries) UserMembershipsBySource(ctx context.Context, arg UserMembershipsBySourceParams) ([]int64, error) {
+	rows, err := q.db.Query(ctx, userMembershipsBySource, arg.UserID, arg.Source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var team_id int64
+		if err := rows.Scan(&team_id); err != nil {
+			return nil, err
+		}
+		items = append(items, team_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const vulnMatchesForRepo = `-- name: VulnMatchesForRepo :many

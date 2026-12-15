@@ -286,6 +286,8 @@ type Team struct {
 	Description string
 	CreatedAt   pgtype.Timestamptz
 	UpdatedAt   pgtype.Timestamptz
+	LdapGroups  []string
+	OidcGroups  []string
 }
 
 type TeamMember struct {

@@ -15,7 +15,16 @@
     </div>
     <label>Members: one per line, an email for people, the name for robots</label>
     <textarea name="members" rows="6">{{.Members}}</textarea>
-    {{if .Team.SyncedNames}}<p class="muted">Synced from a directory: {{range $i, $n := .Team.SyncedNames}}{{if $i}}, {{end}}{{$n}}{{end}}</p>{{end}}
+    <div class="grid2">
+      <div><label>LDAP groups: one DN per line; members of nested groups count</label>
+        <textarea name="ldap_groups" rows="3" placeholder="CN=platform,OU=Groups,DC=corp,DC=example">{{.LDAP}}</textarea></div>
+      <div><label>Sign-in provider groups: <code>&lt;provider&gt;:&lt;value&gt;</code> per line</label>
+        <textarea name="oidc_groups" rows="3" placeholder="entra:5f1c…&#10;github:acme/platform">{{.OIDC}}</textarea></div>
+    </div>
+    <p class="muted">Group members join at sign-in (and in the LDAP sync) and leave when they leave the group.
+       Removing a group here removes the members that source brought at once; they come back at their next sign-in
+       if another group still qualifies them.</p>
+    {{if .Team.SyncedNames}}<p class="muted">From groups: {{range $i, $n := .Team.SyncedNames}}{{if $i}}, {{end}}{{$n}}{{end}}</p>{{end}}
     <p><button class="primary" type="submit">Save</button></p>
   </form>
 </fieldset>

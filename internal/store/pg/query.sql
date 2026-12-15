@@ -487,18 +487,18 @@ UPDATE tokens SET expiry_notice_at = $2 WHERE id = $1;
 -- ── Teams and repo rules (spec §5.7) ──
 
 -- name: ListTeams :many
-SELECT id, name, description, created_at, updated_at FROM teams ORDER BY id;
+SELECT id, name, description, created_at, updated_at, ldap_groups, oidc_groups FROM teams ORDER BY id;
 
 -- name: TeamByID :one
-SELECT id, name, description, created_at, updated_at FROM teams WHERE id = $1;
+SELECT id, name, description, created_at, updated_at, ldap_groups, oidc_groups FROM teams WHERE id = $1;
 
 -- name: InsertTeam :one
-INSERT INTO teams (name, description) VALUES ($1, $2)
-RETURNING id, name, description, created_at, updated_at;
+INSERT INTO teams (name, description, ldap_groups, oidc_groups) VALUES ($1, $2, $3, $4)
+RETURNING id, name, description, created_at, updated_at, ldap_groups, oidc_groups;
 
 -- name: UpdateTeam :one
-UPDATE teams SET name = $2, description = $3, updated_at = NOW() WHERE id = $1
-RETURNING id, name, description, created_at, updated_at;
+UPDATE teams SET name = $2, description = $3, ldap_groups = $4, oidc_groups = $5, updated_at = NOW() WHERE id = $1
+RETURNING id, name, description, created_at, updated_at, ldap_groups, oidc_groups;
 
 -- name: DeleteTeam :execrows
 DELETE FROM teams WHERE id = $1;
@@ -515,6 +515,18 @@ DELETE FROM team_members WHERE team_id = $1 AND source = $2;
 -- name: InsertTeamMember :exec
 INSERT INTO team_members (team_id, user_id, source) VALUES ($1, $2, $3)
 ON CONFLICT DO NOTHING;
+
+-- name: DeleteTeamMember :exec
+DELETE FROM team_members WHERE team_id = $1 AND user_id = $2 AND source = $3;
+
+-- name: InsertSyncedMember :execrows
+INSERT INTO team_members (team_id, user_id, source)
+SELECT t.id, u.id, sqlc.arg(source)::text FROM teams t, users u
+WHERE t.id = sqlc.arg(team_id) AND u.id = sqlc.arg(user_id)
+ON CONFLICT DO NOTHING;
+
+-- name: UserMembershipsBySource :many
+SELECT team_id FROM team_members WHERE user_id = $1 AND source = $2 ORDER BY team_id;
 
 -- name: TeamsOfUser :many
 SELECT DISTINCT team_id FROM team_members WHERE user_id = $1 ORDER BY team_id;

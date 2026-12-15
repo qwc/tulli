@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
@@ -32,4 +33,6 @@ type AccountStore interface {
 	// DeleteTOTP removes tulli's second factor when an account converts to
 	// SSO: the IdP owns MFA from then on (spec §5.5).
 	DeleteTOTP(ctx context.Context, userID int64) (bool, error)
+	// Team membership from the provider's groups (spec §5.7).
+	access.SyncStore
 }

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"time"
 
@@ -90,15 +91,21 @@ func (m *Mem) checkTeamLocked(t access.Team) error {
 	return nil
 }
 
-func (m *Mem) setManualLocked(team int64, members []int64) {
+// dropMembersLocked removes the members matching drop.
+func (m *Mem) dropMembersLocked(drop func(memMember) bool) {
 	tm := m.teamsLocked()
 	kept := tm.members[:0]
 	for _, mm := range tm.members {
-		if !(mm.team == team && mm.source == access.SourceManual) {
+		if !drop(mm) {
 			kept = append(kept, mm)
 		}
 	}
 	tm.members = kept
+}
+
+func (m *Mem) setManualLocked(team int64, members []int64) {
+	tm := m.teamsLocked()
+	m.dropMembersLocked(func(mm memMember) bool { return mm.team == team && mm.source == access.SourceManual })
 	for _, uid := range members {
 		tm.members = append(tm.members, memMember{team, uid, access.SourceManual})
 	}
@@ -114,7 +121,8 @@ func (m *Mem) CreateTeam(_ context.Context, t access.Team) (access.Team, error) 
 	tm := m.teamsLocked()
 	tm.nextTeam++
 	now := time.Now()
-	row := access.Team{ID: tm.nextTeam, Name: t.Name, Description: t.Description, CreatedAt: now, UpdatedAt: now}
+	row := access.Team{ID: tm.nextTeam, Name: t.Name, Description: t.Description,
+		LDAPGroups: t.LDAPGroups, OIDCGroups: t.OIDCGroups, CreatedAt: now, UpdatedAt: now}
 	tm.teams[row.ID] = row
 	m.setManualLocked(row.ID, t.Members)
 	return m.teamWithMembersLocked(row), nil
@@ -131,7 +139,11 @@ func (m *Mem) UpdateTeam(_ context.Context, t access.Team) (access.Team, bool, e
 	if err := m.checkTeamLocked(t); err != nil {
 		return access.Team{}, false, err
 	}
+	for _, src := range access.DroppedSources(cur, t) {
+		m.dropMembersLocked(func(mm memMember) bool { return mm.team == t.ID && mm.source == src })
+	}
 	cur.Name, cur.Description, cur.UpdatedAt = t.Name, t.Description, time.Now()
+	cur.LDAPGroups, cur.OIDCGroups = t.LDAPGroups, t.OIDCGroups
 	tm.teams[t.ID] = cur
 	m.setManualLocked(t.ID, t.Members)
 	return m.teamWithMembersLocked(cur), true, nil
@@ -261,4 +273,32 @@ func (m *Mem) TeamsOfUser(_ context.Context, userID int64) ([]int64, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out, nil
+}
+
+func (m *Mem) SetSyncedTeams(_ context.Context, userID int64, source string, teamIDs []int64) ([]int64, []int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	tm := m.teamsLocked()
+	var have, want []int64
+	for _, mm := range tm.members {
+		if mm.user == userID && mm.source == source {
+			have = append(have, mm.team)
+		}
+	}
+	for _, id := range teamIDs {
+		if _, ok := tm.teams[id]; ok {
+			want = append(want, id)
+		}
+	}
+	if _, ok := m.users[userID]; !ok {
+		want = nil
+	}
+	added, removed := access.DiffIDs(have, want)
+	m.dropMembersLocked(func(mm memMember) bool {
+		return mm.user == userID && mm.source == source && slices.Contains(removed, mm.team)
+	})
+	for _, id := range added {
+		tm.members = append(tm.members, memMember{id, userID, source})
+	}
+	return added, removed, nil
 }

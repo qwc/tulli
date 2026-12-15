@@ -21,6 +21,7 @@ type TeamStore interface {
 // replaced (hand-added only), unknown users and teams refused, and the
 // cascades (team → rules and members, user → memberships).
 func Teams(t *testing.T, s TeamStore) {
+	t.Run("Synced", func(t *testing.T) { teamsSynced(t, s) })
 	ctx := context.Background()
 	ann, _ := s.CreateUser(ctx, auth.NewUser{Email: "ann-teams@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
 	bob, _ := s.CreateUser(ctx, auth.NewUser{Email: "bob-teams@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
@@ -117,4 +118,72 @@ func Teams(t *testing.T, s TeamStore) {
 	if done, _ := s.DeleteRepoRule(ctx, rules[0].ID); !done {
 		t.Error("DeleteRepoRule failed")
 	}
+}
+
+// teamsSynced: groups round-trip; a source replaces only its own members;
+// removing a group drops the members of its source at once.
+func teamsSynced(t *testing.T, s TeamStore) {
+	ctx := context.Background()
+	cid, _ := s.CreateUser(ctx, auth.NewUser{Email: "cid-sync@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	dee, _ := s.CreateUser(ctx, auth.NewUser{Email: "dee-sync@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	a, err := s.CreateTeam(ctx, access.Team{Name: "sync-a", Members: []int64{dee},
+		LDAPGroups: []string{"cn=ops,dc=corp"}, OIDCGroups: []string{"entra:g1", "github:acme/ops"}})
+	if err != nil || !reflect.DeepEqual(a.LDAPGroups, []string{"cn=ops,dc=corp"}) || !reflect.DeepEqual(a.OIDCGroups, []string{"entra:g1", "github:acme/ops"}) {
+		t.Fatalf("CreateTeam with groups = %+v %v", a, err)
+	}
+	b, _ := s.CreateTeam(ctx, access.Team{Name: "sync-b"})
+	if got, _, _ := s.TeamByID(ctx, b.ID); got.LDAPGroups != nil || got.OIDCGroups != nil {
+		t.Errorf("no groups read back as %+v / %+v, want nil", got.LDAPGroups, got.OIDCGroups)
+	}
+
+	added, removed, err := s.SetSyncedTeams(ctx, cid, access.SourceLDAP, []int64{a.ID, b.ID, 999999})
+	if err != nil || !reflect.DeepEqual(added, []int64{a.ID, b.ID}) || len(removed) != 0 {
+		t.Fatalf("SetSyncedTeams = %v %v %v (an unknown team is skipped)", added, removed, err)
+	}
+	_, _, _ = s.SetSyncedTeams(ctx, cid, access.OIDCSource("entra"), []int64{a.ID})
+	_, _, _ = s.SetSyncedTeams(ctx, dee, access.SourceLDAP, []int64{a.ID}) // dee also hand-added
+	got, _, _ := s.TeamByID(ctx, a.ID)
+	want := []access.SyncedMember{{UserID: cid, Source: "ldap"}, {UserID: cid, Source: "oidc:entra"}, {UserID: dee, Source: "ldap"}}
+	if !reflect.DeepEqual(got.Members, []int64{dee}) || !reflect.DeepEqual(got.Synced, want) {
+		t.Errorf("team a = members %v synced %+v", got.Members, got.Synced)
+	}
+	if ids, _ := s.TeamsOfUser(ctx, cid); !reflect.DeepEqual(ids, []int64{a.ID, b.ID}) {
+		t.Errorf("TeamsOfUser(cid) = %v", ids)
+	}
+
+	// The LDAP source leaves a; entra and the hand-added member stay.
+	added, removed, _ = s.SetSyncedTeams(ctx, cid, access.SourceLDAP, []int64{b.ID})
+	if len(added) != 0 || !reflect.DeepEqual(removed, []int64{a.ID}) {
+		t.Errorf("replace = +%v -%v", added, removed)
+	}
+	_, _, _ = s.SetSyncedTeams(ctx, dee, access.SourceLDAP, nil)
+	got, _, _ = s.TeamByID(ctx, a.ID)
+	if !reflect.DeepEqual(got.Members, []int64{dee}) || !reflect.DeepEqual(got.Synced, []access.SyncedMember{{UserID: cid, Source: "oidc:entra"}}) {
+		t.Errorf("after replace: members %v synced %+v", got.Members, got.Synced)
+	}
+	if added, removed, _ := s.SetSyncedTeams(ctx, cid, access.SourceLDAP, []int64{b.ID}); len(added)+len(removed) != 0 {
+		t.Errorf("an unchanged sync reports +%v -%v", added, removed)
+	}
+
+	// Adding a group keeps members; removing an entra value drops entra's.
+	_, _, _ = s.SetSyncedTeams(ctx, cid, access.SourceLDAP, []int64{a.ID, b.ID})
+	upd := got
+	upd.OIDCGroups = []string{"entra:g1", "entra:g2", "github:acme/ops"}
+	upd.LDAPGroups = []string{"cn=ops,dc=corp", "cn=sre,dc=corp"}
+	got, _, _ = s.UpdateTeam(ctx, upd)
+	if len(got.Synced) != 2 {
+		t.Errorf("adding groups dropped members: %+v", got.Synced)
+	}
+	upd.OIDCGroups = []string{"entra:g2", "github:acme/ops"}
+	got, _, _ = s.UpdateTeam(ctx, upd)
+	if !reflect.DeepEqual(got.Synced, []access.SyncedMember{{UserID: cid, Source: "ldap"}}) || !reflect.DeepEqual(got.Members, []int64{dee}) {
+		t.Errorf("removing entra:g1: synced %+v members %v", got.Synced, got.Members)
+	}
+	upd.LDAPGroups = []string{"CN=OPS,dc=corp"} // same DN, other case: sre removed
+	got, _, _ = s.UpdateTeam(ctx, upd)
+	if len(got.Synced) != 0 {
+		t.Errorf("removing an LDAP group kept %+v", got.Synced)
+	}
+	_, _ = s.DeleteTeam(ctx, a.ID)
+	_, _ = s.DeleteTeam(ctx, b.ID)
 }

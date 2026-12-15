@@ -19,6 +19,7 @@ import (
 	gooidc "github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/oidc"
 )
 
@@ -270,6 +271,10 @@ func (s *Server) getOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		s.audit(r, "user-enable", "success", a.Login, a.UserID, "target.user.id", a.UserID,
 			"reason", "signed in through "+p.Slug+" after the sign-in window closed")
 	}
+	if len(res.TeamsAdded)+len(res.TeamsRemoved) > 0 {
+		s.audit(r, "team-membership-sync", "success", a.Login, a.UserID, "target.user.id", a.UserID,
+			"tulli.team.source", p.IdentityProvider(), "tulli.team.added", res.TeamsAdded, "tulli.team.removed", res.TeamsRemoved)
+	}
 	s.audit(r, "login", "success", a.Login, a.UserID, kv...)
 	s.setSession(w, a.UserID, a.SessionEpoch)
 	if f.Return != "" {
@@ -303,7 +308,11 @@ func (s *Server) oidcExchange(r *http.Request, p oidc.Provider, f oidcFlow, code
 		if tok.AccessToken == "" {
 			return oidc.Claims{}, &oidc.Refusal{Reason: "no access token in the token response"}
 		}
-		return oidc.GitHubClaims(ctx, s.oidcRP.client, p, tok.AccessToken)
+		teams, err := s.store.ListTeams(ctx)
+		if err != nil {
+			return oidc.Claims{}, err
+		}
+		return oidc.GitHubClaims(ctx, s.oidcRP.client, p, tok.AccessToken, access.TeamNamesOIDCTeam(teams, p.Slug))
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {

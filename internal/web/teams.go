@@ -20,6 +20,8 @@ type teamJSON struct {
 	Name          string       `json:"name"`
 	Description   string       `json:"description"`
 	Members       []int64      `json:"members"`
+	LDAPGroups    []string     `json:"ldap_groups"`
+	OIDCGroups    []string     `json:"oidc_groups"`
 	SyncedMembers []syncedJSON `json:"synced_members"`
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
@@ -36,6 +38,7 @@ func teamJSONOf(t access.Team) teamJSON {
 	if out.Members == nil {
 		out.Members = []int64{}
 	}
+	out.LDAPGroups, out.OIDCGroups = orNone(t.LDAPGroups), orNone(t.OIDCGroups)
 	for _, m := range t.Synced {
 		out.SyncedMembers = append(out.SyncedMembers, syncedJSON{m.UserID, m.Source})
 	}
@@ -43,9 +46,23 @@ func teamJSONOf(t access.Team) teamJSON {
 }
 
 type teamReq struct {
-	Name        string  `json:"name"`
-	Description string  `json:"description"`
-	Members     []int64 `json:"members"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Members     []int64  `json:"members"`
+	LDAPGroups  []string `json:"ldap_groups"`
+	OIDCGroups  []string `json:"oidc_groups"`
+}
+
+func (r teamReq) team(id int64) access.Team {
+	return access.Team{ID: id, Name: r.Name, Description: r.Description, Members: r.Members,
+		LDAPGroups: r.LDAPGroups, OIDCGroups: r.OIDCGroups}
+}
+
+func orNone(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
 }
 
 type ruleJSON struct {
@@ -95,7 +112,8 @@ func (s *Server) saveTeam(r *http.Request, me auth.Identity, t access.Team) (acc
 		return t, http.StatusInternalServerError, err
 	}
 	s.audit(r, action, "success", me.Login, me.UserID, "tulli.team.id", saved.ID, "tulli.team.name", saved.Name,
-		"tulli.team.members", len(saved.Members))
+		"tulli.team.members", len(saved.Members), "tulli.team.ldap_groups", orNone(saved.LDAPGroups),
+		"tulli.team.oidc_groups", orNone(saved.OIDCGroups))
 	return saved, http.StatusOK, nil
 }
 
@@ -178,7 +196,7 @@ func (s *Server) apiTeamCreate(w http.ResponseWriter, r *http.Request, me auth.I
 	if !decode(w, r, &req) {
 		return
 	}
-	t, code, err := s.saveTeam(r, me, access.Team{Name: req.Name, Description: req.Description, Members: req.Members})
+	t, code, err := s.saveTeam(r, me, req.team(0))
 	if err != nil {
 		writeErr(w, code, err.Error())
 		return
@@ -212,7 +230,7 @@ func (s *Server) apiTeamPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 	if !decode(w, r, &req) {
 		return
 	}
-	t, code, err := s.saveTeam(r, me, access.Team{ID: id, Name: req.Name, Description: req.Description, Members: req.Members})
+	t, code, err := s.saveTeam(r, me, req.team(id))
 	if err != nil {
 		writeErr(w, code, err.Error())
 		return
@@ -335,6 +353,8 @@ type teamsView struct {
 type teamView struct {
 	Team    teamRow
 	Members string // the edit box: one email or robot name per line
+	LDAP    string // one group DN per line
+	OIDC    string // one <slug>:<value> per line
 	Message string
 	Error   string
 	Rule    access.Rule // the add-rule form after an error
@@ -433,8 +453,10 @@ func (s *Server) renderTeam(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	v.Team = s.teamRowOf(r, t, rules, names)
-	if v.Members == "" && v.Error == "" {
+	if v.Error == "" {
 		v.Members = strings.Join(v.Team.MemberNames, "\n")
+		v.LDAP = strings.Join(t.LDAPGroups, "\n")
+		v.OIDC = strings.Join(t.OIDCGroups, "\n")
 	}
 	s.render(w, r, status, "team", me, "Team "+t.Name, v)
 }
@@ -487,18 +509,23 @@ func (s *Server) teamUpdate(w http.ResponseWriter, r *http.Request, me auth.Iden
 		http.NotFound(w, r)
 		return
 	}
-	box := r.FormValue("members")
+	box, ldapBox, oidcBox := r.FormValue("members"), r.FormValue("ldap_groups"), r.FormValue("oidc_groups")
+	again := teamView{Members: box, LDAP: ldapBox, OIDC: oidcBox}
 	members, err := s.parseMembers(r, box)
 	if err != nil {
-		s.renderTeam(w, r, me, http.StatusBadRequest, id, teamView{Members: box, Error: err.Error()})
+		again.Error = err.Error()
+		s.renderTeam(w, r, me, http.StatusBadRequest, id, again)
 		return
 	}
-	if _, code, err := s.saveTeam(r, me, access.Team{ID: id, Name: r.FormValue("name"), Description: r.FormValue("description"), Members: members}); err != nil {
+	t := access.Team{ID: id, Name: r.FormValue("name"), Description: r.FormValue("description"), Members: members,
+		LDAPGroups: textLines(ldapBox), OIDCGroups: textLines(oidcBox)}
+	if _, code, err := s.saveTeam(r, me, t); err != nil {
 		if code == http.StatusNotFound {
 			http.NotFound(w, r)
 			return
 		}
-		s.renderTeam(w, r, me, code, id, teamView{Members: box, Error: err.Error()})
+		again.Error = err.Error()
+		s.renderTeam(w, r, me, code, id, again)
 		return
 	}
 	http.Redirect(w, r, "/teams/"+strconv.FormatInt(id, 10)+"?msg=saved", http.StatusSeeOther)
@@ -552,4 +579,16 @@ func (s *Server) teamRuleDelete(w http.ResponseWriter, r *http.Request, me auth.
 		return
 	}
 	http.Redirect(w, r, "/teams/"+strconv.FormatInt(id, 10), http.StatusSeeOther)
+}
+
+// textLines splits a text box into its non-empty lines (a DN holds commas, so
+// only line breaks separate).
+func textLines(text string) []string {
+	var out []string
+	for _, l := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+		if l = strings.TrimSpace(l); l != "" {
+			out = append(out, l)
+		}
+	}
+	return out
 }

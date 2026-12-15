@@ -1071,6 +1071,33 @@ create; 15 mutants killed.
   admin-only and `api:read` tokens not widened by a grant; triage scoping and
   bulk all-or-nothing; repo detail owners; the pages.
 
+**Team membership from groups (spec §5.7, #3, PR 3 of 4).**
+- Migration 00028: `teams.ldap_groups`, `teams.oidc_groups` (TEXT[]).
+- `access`: `NormalizeTeam` checks the groups (DN-shaped, `<slug>:<value>`,
+  ≤ 50 each, deduplicated as the source compares); `TeamsForLDAP`,
+  `TeamsForOIDC` (fold for GitHub/Google), `LDAPGroupsOf`,
+  `TeamNamesOIDCTeam`, `DroppedSources` (a removed group drops its source's
+  members of the team at once, in `UpdateTeam` on both stores), `DiffIDs`,
+  `ApplySync` (store + `team-membership-sync` audit). `SyncStore`
+  (`ListTeams`, `SetSyncedTeams(user, source, teams)` → added/removed;
+  unknown teams skipped) on Mem and PG.
+- LDAP: `describe` also checks every team DN with the group filter
+  (`directoryUser.Teams`); sign-in and the sync replace source `ldap`; a
+  lookup error aborts before changes; an account the sync disables leaves
+  its LDAP teams. A write error fails the sign-in.
+- OIDC: `SignIn` replaces source `oidc:<slug>` from `Claims.Groups` and
+  reports `TeamsAdded/TeamsRemoved` (audited by the web handler); a write
+  error fails the sign-in. GitHub reads `/user/teams` also when a tulli team
+  names an `org/team` of that provider (`GitHubClaims(..., wantTeams)`).
+- Web: `ldap_groups`/`oidc_groups` on `/api/teams` (read/write) and the team
+  page (one per line; DNs keep their commas).
+- Tests: store contract (round-trip, per-source replacement, hand-added and
+  other sources kept, unknown team skipped, removal drops / addition keeps,
+  DN case); LDAP against the fake directory (nested groups, sign-in, sync,
+  leaving the group, leaving the directory); OIDC (exact claim values,
+  per-provider sources); GitHub end to end (team list read for a team rule,
+  org and org/team, case, leaving); API and page.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

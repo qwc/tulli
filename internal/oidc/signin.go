@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
@@ -112,7 +113,14 @@ type Result struct {
 	Linked    bool // the identity was linked to an existing account now
 	Converted bool // ... by an admin's SSO mark: the password was removed
 	Reenabled bool // the account was disabled as stale and is enabled again
+	// TeamsAdded / TeamsRemoved: memberships from this provider that
+	// changed (teams' oidc_groups, spec §5.7).
+	TeamsAdded, TeamsRemoved []int64
 }
+
+// FoldGroups reports whether the provider's group values compare
+// case-insensitively (GitHub logins and slugs, Google domains).
+func (p Provider) FoldGroups() bool { return p.Type == TypeGitHub || p.Type == TypeGoogle }
 
 // SignIn finds, links or creates the tulli account for the person and
 // syncs it (spec §5.4, linking rules). It never takes over a robot, an
@@ -230,6 +238,18 @@ func SignIn(ctx context.Context, st AccountStore, p Provider, c Claims, now time
 		if a, _, err = st.AccountByID(ctx, uid); err != nil {
 			return Result{}, err
 		}
+	}
+	// Teams: replaced at every sign-in through this provider. An error
+	// fails the sign-in, so a membership that should have gone never
+	// survives silently.
+	teams, err := st.ListTeams(ctx)
+	if err != nil {
+		return Result{}, fmt.Errorf("teams: %w", err)
+	}
+	res.TeamsAdded, res.TeamsRemoved, err = st.SetSyncedTeams(ctx, uid, access.OIDCSource(p.Slug),
+		access.TeamsForOIDC(teams, p.Slug, c.Groups, p.FoldGroups()))
+	if err != nil {
+		return Result{}, fmt.Errorf("team membership: %w", err)
 	}
 	if err := st.TouchExternalLogin(ctx, idp, c.Subject, now); err != nil {
 		return Result{}, err

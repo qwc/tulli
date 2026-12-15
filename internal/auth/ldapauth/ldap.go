@@ -31,6 +31,7 @@ import (
 
 	"github.com/go-ldap/ldap/v3"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
@@ -73,6 +74,8 @@ type Config struct {
 type Store interface {
 	auth.AccountStore
 	auth.ExternalIdentityStore
+	// Team membership from the groups teams name (spec §5.7).
+	access.SyncStore
 }
 
 // Provider is the LDAP auth.PasswordProvider.
@@ -212,6 +215,8 @@ func (p *Provider) serviceBind(conn *ldap.Conn) error {
 type directoryUser struct {
 	DN, Subject, Email, Name string
 	Role                     auth.Role
+	// Teams: the teams whose ldap_groups the person is in (nested count).
+	Teams []int64
 }
 
 // errDenied is a sign-in the directory refuses (not an outage).
@@ -232,6 +237,11 @@ func (p *Provider) CheckPassword(ctx context.Context, login, password string) (a
 		return auth.Account{}, out, err
 	}
 	a, err := p.provision(ctx, du)
+	if err == nil {
+		if err = access.ApplySync(ctx, p.store, p.log, a.UserID, access.SourceLDAP, du.Teams); err != nil {
+			err = fmt.Errorf("team membership: %w", err)
+		}
+	}
 	var d errDenied
 	if errors.As(err, &d) {
 		p.log.Warn("ldap sign-in refused", "login", login, "reason", string(d))
@@ -274,7 +284,11 @@ func (p *Provider) authenticate(ctx context.Context, login, password string) (di
 	if err := p.serviceBind(conn); err != nil {
 		return directoryUser{}, auth.Denied, fmt.Errorf("service account re-bind: %w", err)
 	}
-	du, why, err := p.describe(conn, e)
+	teams, err := p.store.ListTeams(ctx)
+	if err != nil {
+		return directoryUser{}, auth.Denied, fmt.Errorf("teams: %w", err)
+	}
+	du, why, err := p.describe(conn, e, teams)
 	if err != nil {
 		return directoryUser{}, auth.Denied, err
 	}
@@ -302,7 +316,8 @@ func (p *Provider) searchPeople(conn *ldap.Conn, filter string, limit int) ([]*l
 // describe reads a person's entry: identity, email, name and role from the
 // groups. why is non-empty when they may not use tulli (no stable id, no
 // email, not in the allowed group). conn must be bound as the service account.
-func (p *Provider) describe(conn *ldap.Conn, e *ldap.Entry) (du directoryUser, why string, err error) {
+// teams are checked for their ldap_groups (du.Teams).
+func (p *Provider) describe(conn *ldap.Conn, e *ldap.Entry, teams []access.Team) (du directoryUser, why string, err error) {
 	du = directoryUser{DN: e.DN, Email: strings.TrimSpace(e.GetAttributeValue(p.cfg.EmailAttr)),
 		Name: strings.TrimSpace(e.GetAttributeValue(p.cfg.NameAttr)), Role: auth.RoleViewer}
 	du.Subject = p.subjectOf(e)
@@ -342,6 +357,17 @@ func (p *Provider) describe(conn *ldap.Conn, e *ldap.Entry) (du directoryUser, w
 	} else if ok {
 		du.Role = auth.RoleReviewer
 	}
+	var in []string
+	for _, g := range access.LDAPGroupsOf(teams) {
+		ok, err := member(g)
+		if err != nil {
+			return du, "", err
+		}
+		if ok {
+			in = append(in, g)
+		}
+	}
+	du.Teams = access.TeamsForLDAP(teams, in)
 	return du, "", nil
 }
 

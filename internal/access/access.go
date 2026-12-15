@@ -48,8 +48,12 @@ type Team struct {
 	Name        string
 	Description string
 	Members     []int64 // hand-added, sorted
-	// Synced are members from a directory source (spec §5.7, PR 3);
-	// read-only through the API.
+	// LDAPGroups are group DNs whose members (nested groups count) join at
+	// sign-in and in the LDAP sync; OIDCGroups are "<slug>:<value>" (a
+	// groups-claim value, or org/team for GitHub), joined at sign-in.
+	LDAPGroups []string
+	OIDCGroups []string
+	// Synced are members from those sources; read-only through the API.
 	Synced    []SyncedMember
 	CreatedAt time.Time
 	UpdatedAt time.Time
@@ -88,6 +92,16 @@ type Store interface {
 	DeleteRepoRule(ctx context.Context, id int64) (bool, error)
 	// TeamsOfUser lists the teams userID is a member of (any source).
 	TeamsOfUser(ctx context.Context, userID int64) ([]int64, error)
+	SyncStore
+}
+
+// SyncStore is what a directory source needs to keep memberships.
+type SyncStore interface {
+	ListTeams(ctx context.Context) ([]Team, error)
+	// SetSyncedTeams replaces userID's memberships from source (SourceLDAP
+	// or OIDCSource(slug)) with teamIDs and reports what changed. Teams
+	// that no longer exist are skipped.
+	SetSyncedTeams(ctx context.Context, userID int64, source string, teamIDs []int64) (added, removed []int64, err error)
 }
 
 // NormalizeTeam validates a team's name and description and deduplicates
@@ -108,6 +122,13 @@ func NormalizeTeam(t Team) (Team, error) {
 		return t, errors.New("the description has control characters")
 	case len(t.Members) > MaxMembers:
 		return t, errors.New("too many members")
+	}
+	var err error
+	if t.LDAPGroups, err = normalizeLDAPGroups(t.LDAPGroups); err != nil {
+		return t, err
+	}
+	if t.OIDCGroups, err = normalizeOIDCGroups(t.OIDCGroups); err != nil {
+		return t, err
 	}
 	seen := map[int64]bool{}
 	var members []int64

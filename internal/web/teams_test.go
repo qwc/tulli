@@ -429,3 +429,61 @@ func TestScope_AISummary(t *testing.T) {
 		t.Errorf("summary in scope = %d %s", code, raw)
 	}
 }
+
+// Group fields round-trip through the API and the page; synced members are
+// shown read-only (spec §5.7, PR 3).
+func TestAPI_TeamGroups(t *testing.T) {
+	f := newScope(t)
+	body := map[string]any{"name": "dir", "ldap_groups": []string{" CN=Ops,OU=G,DC=corp ", "cn=ops,ou=g,dc=corp"},
+		"oidc_groups": []string{"Entra:abc", "github:acme/ops"}}
+	code, raw := req(t, f.ts, "POST", "/api/teams", adminTok, body)
+	var tm struct {
+		ID         int64    `json:"id"`
+		LDAPGroups []string `json:"ldap_groups"`
+		OIDCGroups []string `json:"oidc_groups"`
+		Synced     []struct {
+			UserID int64  `json:"user_id"`
+			Source string `json:"source"`
+		} `json:"synced_members"`
+	}
+	mustJSON(t, raw, &tm)
+	if code != http.StatusCreated || len(tm.LDAPGroups) != 1 || tm.LDAPGroups[0] != "CN=Ops,OU=G,DC=corp" ||
+		strings.Join(tm.OIDCGroups, " ") != "entra:abc github:acme/ops" {
+		t.Fatalf("create with groups: %d %s", code, raw)
+	}
+	for name, b := range map[string]map[string]any{
+		"not a DN": {"name": "x1", "ldap_groups": []string{"ops"}},
+		"no slug":  {"name": "x2", "oidc_groups": []string{"abc"}},
+		"bad slug": {"name": "x3", "oidc_groups": []string{"En tra:abc"}},
+		"no value": {"name": "x4", "oidc_groups": []string{"entra:"}},
+		"newline":  {"name": "x5", "oidc_groups": []string{"entra:a\nb"}},
+	} {
+		if code, raw := req(t, f.ts, "POST", "/api/teams", adminTok, b); code != http.StatusBadRequest {
+			t.Errorf("%s: %d %s", name, code, raw)
+		}
+	}
+	_, _, _ = f.mem.SetSyncedTeams(context.Background(), f.veraID, "ldap", []int64{tm.ID})
+	_, raw = req(t, f.ts, "GET", fmt.Sprintf("/api/teams/%d", tm.ID), adminTok, nil)
+	mustJSON(t, raw, &tm)
+	if len(tm.Synced) != 1 || tm.Synced[0].UserID != f.veraID || tm.Synced[0].Source != "ldap" {
+		t.Errorf("synced_members = %s", raw)
+	}
+	// PUT keeps what it accepts; members stays hand-added only.
+	code, raw = req(t, f.ts, "PUT", fmt.Sprintf("/api/teams/%d", tm.ID), adminTok,
+		map[string]any{"name": "dir", "ldap_groups": []string{"CN=Ops,OU=G,DC=corp"}, "oidc_groups": []string{}})
+	if code != http.StatusOK || !strings.Contains(string(raw), `"oidc_groups":[]`) || !strings.Contains(string(raw), `"members":[]`) {
+		t.Errorf("put: %d %s", code, raw)
+	}
+
+	ac := browserLogin(t, f.ts, adminTok)
+	resp, _ := postForm(t, ac, f.ts, fmt.Sprintf("/teams/%d", tm.ID), url.Values{"name": {"dir"},
+		"ldap_groups": {"CN=Ops,OU=G,DC=corp\r\nCN=SRE,OU=G,DC=corp"}, "oidc_groups": {"github:acme/sre"}})
+	resp.Body.Close()
+	got, _, _ := f.mem.TeamByID(context.Background(), tm.ID)
+	if len(got.LDAPGroups) != 2 || strings.Join(got.OIDCGroups, "") != "github:acme/sre" {
+		t.Errorf("form groups = %+v %+v (a DN's commas must not split it)", got.LDAPGroups, got.OIDCGroups)
+	}
+	if _, page := getBody(t, ac, f.ts.URL+fmt.Sprintf("/teams/%d", tm.ID)); !strings.Contains(page, "vera@test.example (ldap)") {
+		t.Error("synced member not shown on the team page")
+	}
+}

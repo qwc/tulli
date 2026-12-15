@@ -11,12 +11,14 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/oidc"
@@ -397,5 +399,32 @@ func TestGitHubLogin_TooManyTeamsRefused(t *testing.T) {
 	}
 	if cb, _ := ghSignin(t, ts, gh, many, nil); hasSession(cb) || cb.StatusCode == http.StatusSeeOther {
 		t.Errorf("a truncated team list signed in: %d", cb.StatusCode)
+	}
+}
+
+// A tulli team naming a GitHub org/team (spec §5.7): the team list is read
+// for it although no access rule names a team, and membership follows it,
+// case-insensitively.
+func TestGitHubLogin_TeamMembership(t *testing.T) {
+	ts, mem, gh, buf := newGitHubLogin(t, nil)
+	ctx := context.Background()
+	plat, _ := mem.CreateTeam(ctx, access.Team{Name: "platform", OIDCGroups: []string{"github:acme/platform"}})
+	org, _ := mem.CreateTeam(ctx, access.Team{Name: "everyone", OIDCGroups: []string{"github:ACME"}})
+	who := pat
+	who.Teams = []string{"Acme/Platform"}
+	if cb, _ := ghSignin(t, ts, gh, who, nil); !hasSession(cb) {
+		t.Fatalf("sign-in: %d", cb.StatusCode)
+	}
+	a, _, _ := mem.AccountByEmail(ctx, "pat@example.org")
+	if ids, _ := mem.TeamsOfUser(ctx, a.UserID); !reflect.DeepEqual(ids, []int64{plat.ID, org.ID}) {
+		t.Errorf("teams = %v, want platform (org/team) and everyone (org)", ids)
+	}
+	if countAudit(t, buf, "team-membership-sync") != 1 {
+		t.Error("no team-membership-sync audit")
+	}
+	who.Teams = nil
+	_, _ = ghSignin(t, ts, gh, who, nil)
+	if ids, _ := mem.TeamsOfUser(ctx, a.UserID); !reflect.DeepEqual(ids, []int64{org.ID}) {
+		t.Errorf("after leaving the GitHub team: %v", ids)
 	}
 }

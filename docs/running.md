@@ -234,6 +234,25 @@ robots), and gives it repo rules: an upstream pattern with a role.
   The repo page (and `GET /api/repos/{id}`) lists the owning teams and
   whether you may decide (`can_decide`); buttons you cannot use are hidden.
 - Deleting a team deletes its rules; deleting a user drops their memberships.
+- **Members from groups:** a team can also list LDAP group DNs
+  (`ldap_groups`) and sign-in provider groups (`oidc_groups`, written
+  `<provider slug>:<value>`: a value of the provider's groups claim, a
+  Google hosted domain, or a GitHub `org` or `org/team`). Members join at
+  sign-in through that source (and in the LDAP sync) and leave when they
+  leave the group. Nested LDAP groups count. DNs and GitHub names ignore
+  case; other claim values must match exactly.
+  - Removing a group from a team removes the members that source brought, at
+    once; anyone still in another listed group returns at their next sign-in.
+  - Members from groups are shown on the team page and as `synced_members`
+    in the API; they cannot be edited by hand.
+  - Changes are audited as `team-membership-sync` (`tulli.team.source`,
+    `tulli.team.added`, `tulli.team.removed`).
+
+```sh
+echo '{"name":"platform","ldap_groups":["CN=platform,OU=Groups,DC=corp,DC=example"],
+       "oidc_groups":["entra:5f1c0a2e-…","github:acme/platform"]}' | tullictl team-create -
+```
+
 
 ```sh
 echo '{"name":"platform","members":[4,7]}' | tullictl team-create -
@@ -407,6 +426,9 @@ TULLI_LDAP_REVIEWER_GROUP="CN=tulli-reviewers,OU=Groups,DC=corp,DC=example"
   admins, members of the reviewer group reviewers, everyone else a viewer.
   Nested groups count (AD's `LDAP_MATCHING_RULE_IN_CHAIN`). An admin may change a
   directory user's role in tulli, but the next sign-in resets it from the groups.
+- **Teams** can name groups too (see *Teams* above): their members join and
+  leave at sign-in and in the sync. A team group is checked with the same
+  group filter, one lookup per group per person.
 - **The service account** only needs to read users and their `memberOf`. It
   searches; the person's own password is checked by binding as them. Disabled
   AD accounts are excluded by the default filter.
