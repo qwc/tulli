@@ -522,6 +522,23 @@ secrets. The API puts the same suggestion on each finding group as
 `ai_review`. `tullictl ai-reviews <repo>` and `tullictl ai-review <repo>
 <leak_id>` do the same from the shell.
 
+**Bulk waive with an AI summary.** In `/triage` (for example filtered to
+*likely false positive*), tick secrets and press *Prepare bulk waive (AI
+summary)*. The reviewer model reads the batch, with each item's earlier
+suggestion, and says what the items have in common and which ones stand out.
+Items that stand out start unticked, and so does every item whose suggestion
+is not *likely false positive*. A reason is prefilled. You untick what you
+doubt and waive the rest. Each waiver is recorded and audited as usual, and
+the bulk audit event carries the summary, reviewer and prompt version. A
+summary counts as one review against the daily budget and is not stored.
+It is valid for an hour and covers only the items it summarized.
+
+```sh
+echo '[{"kind":"secret","repo_id":3,"leak_id":"…"}, …]' | tullictl ai-summary > summary.json
+# delete the items you doubt from summary.json's "items", then:
+tullictl ai-waive test fixtures with placeholder keys < summary.json
+```
+
 `prompt` replaces the built-in instructions. A fixed guard that marks the
 finding as untrusted data is always added after it. Each suggestion records
 the reviewer and the prompt version (`builtin:1`, or `custom:` plus a

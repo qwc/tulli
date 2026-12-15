@@ -49,11 +49,20 @@ func parseTemplates() map[string]*template.Template {
 			return "—"
 		},
 		"has": slices.Contains[[]string],
-		"percent": func(f *float64) string { // a confidence 0..1 as "93%"
-			if f == nil {
+		"percent": func(v any) string { // a confidence 0..1 as "93%"
+			var f float64
+			switch x := v.(type) {
+			case *float64:
+				if x == nil {
+					return ""
+				}
+				f = *x
+			case float64:
+				f = x
+			default:
 				return ""
 			}
-			return strconv.Itoa(int(*f*100+0.5)) + "%"
+			return strconv.Itoa(int(f*100+0.5)) + "%"
 		},
 		"list": func(xs ...string) []string { return xs },
 		"dict": func(kv ...any) map[string]any { // named arguments for sub-templates
@@ -505,6 +514,9 @@ type triageView struct {
 	triageResult
 	Return string // this page with its filters, where decisions come back to
 	Error  string
+	// AISummary: "Prepare bulk waive" ran; the page shows it with a waive
+	// form (spec §6.8 stage 2a).
+	AISummary *aiSummaryView
 }
 
 func (s *Server) triagePage(w http.ResponseWriter, r *http.Request, me auth.Identity) {

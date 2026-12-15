@@ -24,6 +24,7 @@ type fakeModel struct {
 	systems []string
 	users   []string
 	keys    []string
+	schemas []string
 	reply   string
 	err     error
 }
@@ -35,9 +36,10 @@ func (f *fakeModel) factory(r aireview.Reviewer, key string, _ *http.Client) (ai
 	return f, nil
 }
 
-func (f *fakeModel) Complete(_ context.Context, system, user string) (string, error) {
+func (f *fakeModel) Complete(_ context.Context, system, user string, schema aireview.Schema) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.schemas = append(f.schemas, schema.Name)
 	f.systems = append(f.systems, system)
 	f.users = append(f.users, user)
 	return f.reply, f.err

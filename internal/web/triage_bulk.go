@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 )
@@ -31,6 +32,10 @@ type bulkReq struct {
 	Decision string     `json:"decision"`
 	Reason   string     `json:"reason"`
 	Items    []bulkItem `json:"items"`
+	// AISummary: the waive follows an AI summary (spec §6.8 stage 2a), as
+	// POST /api/triage/ai-summary returned it. It must be genuine, fresh and
+	// cover every item; the bulk audit event records it.
+	AISummary *aiSummaryRef `json:"ai_summary,omitempty"`
 }
 
 type bulkInvalid struct {
@@ -89,6 +94,14 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 	}
 	if len(req.Items) > maxBulkItems {
 		return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: fmt.Sprintf("at most %d items per request", maxBulkItems)}
+	}
+	if req.AISummary != nil {
+		if decision != "waive" {
+			return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "an AI summary goes with waive only"}
+		}
+		if err := s.checkAISummary(*req.AISummary, req.Items, time.Now()); err != nil {
+			return bulkResult{}, &bulkError{code: http.StatusBadRequest, msg: "nothing was decided: " + err.Error()}
+		}
 	}
 
 	// Validate everything before writing anything.
@@ -194,8 +207,12 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 		res.CVEs = append(res.CVEs, bulkCVE{id, status})
 		res.Count++
 	}
-	s.audit(r, "triage-bulk", "success", me.Login, me.UserID, "tulli.bulk.decision", decision,
-		"tulli.bulk.count", res.Count, "event.reason", reason)
+	attrs := []any{"tulli.bulk.decision", decision, "tulli.bulk.count", res.Count, "event.reason", reason}
+	if a := req.AISummary; a != nil {
+		attrs = append(attrs, "tulli.ai.summary", a.Summary, "tulli.ai.reviewer", a.Reviewer,
+			"tulli.ai.prompt_version", a.PromptVersion, "tulli.ai.summary_items", len(a.Covered))
+	}
+	s.audit(r, "triage-bulk", "success", me.Login, me.UserID, attrs...)
 	return res, nil
 }
 
@@ -256,6 +273,11 @@ func (s *Server) htmlTriageBulk(w http.ResponseWriter, r *http.Request, me auth.
 		return
 	}
 	req := bulkReq{Decision: r.FormValue("decision"), Reason: r.FormValue("reason")}
+	if tok := r.FormValue("ai_token"); tok != "" {
+		exp, _ := strconv.ParseInt(r.FormValue("ai_expires"), 10, 64)
+		req.AISummary = &aiSummaryRef{Summary: r.FormValue("ai_summary"), Reviewer: r.FormValue("ai_reviewer"),
+			PromptVersion: r.FormValue("ai_prompt_version"), Covered: r.Form["ai_covered"], Expires: exp, Token: tok}
+	}
 	for _, v := range slices.Compact(slices.Sorted(slices.Values(r.Form["item"]))) {
 		it, ok := parseBulkItem(v)
 		if !ok {

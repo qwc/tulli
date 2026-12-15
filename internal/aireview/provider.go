@@ -12,9 +12,16 @@ import (
 )
 
 // Client asks a model one question: system instructions plus the finding
-// data, answered as JSON text that matches answerSchema.
+// data, answered as JSON text that matches the schema.
 type Client interface {
-	Complete(ctx context.Context, system, user string) (string, error)
+	Complete(ctx context.Context, system, user string, schema Schema) (string, error)
+}
+
+// Schema is the JSON schema an answer must match, with a name (OpenAI
+// wants one).
+type Schema struct {
+	Name string
+	Def  map[string]any
 }
 
 // ErrPermanent marks a failure a retry will not fix (bad key, bad model,
@@ -58,7 +65,7 @@ type anthropicClient struct {
 	http             *http.Client
 }
 
-func (a anthropicClient) Complete(ctx context.Context, system, user string) (string, error) {
+func (a anthropicClient) Complete(ctx context.Context, system, user string, schema Schema) (string, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model":      a.model,
 		"max_tokens": 4096,
@@ -68,7 +75,7 @@ func (a anthropicClient) Complete(ctx context.Context, system, user string) (str
 		}},
 		"output_config": map[string]any{
 			"effort": "low",
-			"format": map[string]any{"type": "json_schema", "schema": answerSchema},
+			"format": map[string]any{"type": "json_schema", "schema": schema.Def},
 		},
 		"fallbacks": "default",
 	})
@@ -134,7 +141,7 @@ type openAIClient struct {
 	http             *http.Client
 }
 
-func (o openAIClient) Complete(ctx context.Context, system, user string) (string, error) {
+func (o openAIClient) Complete(ctx context.Context, system, user string, schema Schema) (string, error) {
 	body, _ := json.Marshal(map[string]any{
 		"model": o.model,
 		"messages": []map[string]string{
@@ -145,7 +152,7 @@ func (o openAIClient) Complete(ctx context.Context, system, user string) (string
 		"response_format": map[string]any{
 			"type": "json_schema",
 			"json_schema": map[string]any{
-				"name": "review", "strict": true, "schema": answerSchema,
+				"name": schema.Name, "strict": true, "schema": schema.Def,
 			},
 		},
 	})

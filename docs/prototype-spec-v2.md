@@ -1687,6 +1687,27 @@ the reviewer and the prompt version. API: `POST /api/triage/ai-summary`
 "items"}`; nothing is stored, and the summary counts against the daily
 budget.
 
+Details (PR 4):
+- Items are open secrets with a suggestion (at most 100); anything else
+  refuses the whole request before the model is called. The model sees
+  numbered items (never the repo, never the secret) with the earlier
+  suggestion, confidence and rationale.
+- The summary always uses tulli's summary prompt (`summary:1`), plus a guard
+  like the review guard. A reviewer's own prompt is for single reviews.
+- Each item comes back with `look_singly` and `why`. tulli also marks every
+  item whose suggestion is not `likely_false_positive`, whatever the model
+  says. On the page those items start unticked.
+- Budget used up: 429. No enabled reviewer: 409.
+- The answer carries `ai_summary`: the summary, reviewer, prompt version,
+  the covered items, an expiry (1 h) and an HMAC token under a key derived
+  from the session secret. The bulk waive sends it back. tulli refuses the
+  whole bulk (400, nothing written) if the token does not match, it has
+  expired, an item was not covered, or the decision is not `waive`. A
+  reviewer can drop items but not add any, and the audit record carries
+  only a summary tulli produced. Summary texts are kept to one line: a
+  browser sends line breaks in form values as CRLF, which would break the
+  token.
+
 **Stage 2b: automatic waivers (opt-in, off by default).** An admin may let
 the AI waive within **auto-waive rules**, stored objects with full CRUD
 (`/api/ai-waive-rules`):

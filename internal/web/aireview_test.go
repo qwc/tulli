@@ -20,7 +20,16 @@ import (
 
 type fakeModelAPI struct{ reply string }
 
-func (f fakeModelAPI) Complete(context.Context, string, string) (string, error) { return f.reply, nil }
+// fakeSummary is the fake model's answer to a batch summary.
+const fakeSummary = `{"summary":"All test fixtures\nwith placeholder values.","suggested_reason":"test fixtures",
+ "look_singly":[{"item":2,"why":"a code path"}]}`
+
+func (f fakeModelAPI) Complete(_ context.Context, _, _ string, schema aireview.Schema) (string, error) {
+	if schema.Name == "summary" {
+		return fakeSummary, nil
+	}
+	return f.reply, nil
+}
 
 func newAIAPI(t *testing.T) (*httptest.Server, *store.Mem, *aireview.Worker, *syncBuf) {
 	t.Helper()

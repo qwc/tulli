@@ -81,8 +81,8 @@ func userMessage(in Input) (string, error) {
 	return "<finding>\n" + string(b) + "\n</finding>", nil
 }
 
-// answerSchema is the JSON schema every answer must match.
-var answerSchema = map[string]any{
+// answerSchema is the JSON schema every review answer must match.
+var answerSchema = Schema{Name: "review", Def: map[string]any{
 	"type": "object",
 	"properties": map[string]any{
 		"suggestion": map[string]any{"type": "string", "enum": Suggestions},
@@ -91,7 +91,7 @@ var answerSchema = map[string]any{
 	},
 	"required":             []string{"suggestion", "confidence", "rationale"},
 	"additionalProperties": false,
-}
+}}
 
 // ErrBadAnswer marks an answer that does not match the schema.
 var ErrBadAnswer = errors.New("the model's answer does not match the schema")

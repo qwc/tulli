@@ -22,6 +22,7 @@ import (
 type AIReviewer interface {
 	Request(ctx context.Context, repoID int64, key string) error
 	Test(ctx context.Context, r aireview.Reviewer) (aireview.Answer, error)
+	Summarize(ctx context.Context, items []aireview.SummaryItem) (aireview.Summary, error)
 }
 
 // WithAIReview enables the AI pre-review endpoints. Without it they answer

@@ -31,7 +31,7 @@ func TestAnthropicClient_StructuredOutputAndFallbacks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	text, err := c.Complete(context.Background(), "sys", "<finding>{}</finding>")
+	text, err := c.Complete(context.Background(), "sys", "<finding>{}</finding>", answerSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestAnthropicClient_Errors(t *testing.T) {
 			_, _ = io.WriteString(w, tc.body)
 		}))
 		c, _ := NewClient(Reviewer{Provider: ProviderAnthropic, Model: "m", BaseURL: srv.URL}, "sk-ant-test", srv.Client())
-		_, err := c.Complete(context.Background(), "s", "u")
+		_, err := c.Complete(context.Background(), "s", "u", answerSchema)
 		srv.Close()
 		if err == nil {
 			t.Errorf("%d: no error", tc.status)
@@ -104,7 +104,7 @@ func TestOpenAIClient(t *testing.T) {
 	}))
 	defer srv.Close()
 	c, _ := NewClient(Reviewer{Provider: ProviderOpenAI, Model: "llama3.1:8b", BaseURL: srv.URL + "/v1"}, "", srv.Client())
-	text, err := c.Complete(context.Background(), "sys", "user")
+	text, err := c.Complete(context.Background(), "sys", "user", answerSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestOpenAIClient(t *testing.T) {
 	}))
 	defer srv2.Close()
 	c, _ = NewClient(Reviewer{Provider: ProviderOpenAI, Model: "m", BaseURL: srv2.URL + "/v1?x"}, "sk-local", srv2.Client())
-	_, err = c.Complete(context.Background(), "s", "u")
+	_, err = c.Complete(context.Background(), "s", "u", answerSchema)
 	if auth != "Bearer sk-local" || !errors.Is(err, ErrPermanent) || strings.Contains(err.Error(), "sk-local") {
 		t.Errorf("auth %q, err %v", auth, err)
 	}
@@ -145,7 +145,7 @@ func TestOpenAIClient_RefusalAndLength(t *testing.T) {
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, reply) }))
 		c, _ := NewClient(Reviewer{Provider: ProviderOpenAI, Model: "m", BaseURL: srv.URL}, "", srv.Client())
-		_, err := c.Complete(context.Background(), "s", "u")
+		_, err := c.Complete(context.Background(), "s", "u", answerSchema)
 		srv.Close()
 		if !errors.Is(err, want) {
 			t.Errorf("%s: err = %v, want %v", reply, err, want)

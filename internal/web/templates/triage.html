@@ -49,6 +49,40 @@
   <div><button type="submit">Filter</button> {{if .Data.Filter.Active}}<a href="/triage">reset</a>{{end}}</div>
 </form>
 
+{{with .Data.AISummary}}
+<section class="ai-summary" style="background:#fff;border:2px solid var(--line);border-radius:6px;padding:.6rem 1rem;margin-bottom:1rem">
+  <h2 style="margin-top:0">AI summary of {{len .Rows}} secret(s)</h2>
+  <p class="muted">By <code>{{.Reviewer}}</code>, prompt <code>{{.PromptVersion}}</code>. A summary decides nothing:
+     untick what you doubt, then waive the rest. Items that stand out start unticked.</p>
+  <p>{{.Summary}}</p>
+  <form method="post" action="/triage/bulk"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+    <input type="hidden" name="return" value="{{$ret}}">
+    <input type="hidden" name="decision" value="waive">
+    <input type="hidden" name="ai_summary" value="{{.Ref.Summary}}">
+    <input type="hidden" name="ai_reviewer" value="{{.Ref.Reviewer}}">
+    <input type="hidden" name="ai_prompt_version" value="{{.Ref.PromptVersion}}">
+    <input type="hidden" name="ai_expires" value="{{.Ref.Expires}}">
+    <input type="hidden" name="ai_token" value="{{.Ref.Token}}">
+    {{range .Ref.Covered}}<input type="hidden" name="ai_covered" value="{{.}}">{{end}}
+    <table><tbody>
+    {{range .Rows}}
+      <tr>
+        <td style="width:2rem"><input type="checkbox" name="item" value="{{.Value}}" {{if not .LookSingly}}checked{{end}} aria-label="waive {{.RuleID}} {{.FilePath}}"></td>
+        <td>{{if .Repo}}<span class="mono">{{.Repo}}</span> &middot; <span class="mono">{{.RuleID}}</span> &middot; <span class="mono">{{.FilePath}}{{if .Line}}:{{.Line}}{{end}}</span>{{else}}<span class="mono">{{.Value}}</span>{{end}}
+          <span class="badge {{if eq .Suggestion "likely_false_positive"}}clean{{else if eq .Suggestion "likely_real"}}bad{{else}}hint{{end}}">{{.Suggestion}} {{percent .Confidence}}</span>
+          {{if .LookSingly}}<div><span class="badge bad">look at this one singly</span> <span class="muted">{{.Why}}</span></div>{{end}}</td>
+      </tr>
+    {{end}}
+    </tbody></table>
+    <div style="display:flex;gap:.5rem;align-items:end;flex-wrap:wrap">
+      <div style="flex:1;min-width:14rem"><label for="ai-reason">Reason (yours; the suggestion is prefilled)</label>
+        <input type="text" id="ai-reason" name="reason" value="{{.SuggestedReason}}" required></div>
+      <div><button type="submit">False positive: waive the ticked ones (all refs)</button> <a href="{{$ret}}">cancel</a></div>
+    </div>
+  </form>
+</section>
+{{end}}
+
 {{if .Data.Repos}}
 <form id="bulk" method="post" action="/triage/bulk" class="bulkbar" style="display:flex;gap:.5rem;align-items:end;flex-wrap:wrap;position:sticky;top:0;z-index:1;background:#f7f7fa;border:1px solid var(--line);border-radius:6px;padding:.5rem .8rem;margin-bottom:1rem">
   <input type="hidden" name="csrf" value="{{.CSRF}}">
@@ -70,7 +104,8 @@
     </select></div>
   <div style="flex:1;min-width:14rem"><label for="bulk-reason">Reason</label>
     <input type="text" id="bulk-reason" name="reason" placeholder="one reason for all, e.g. test fixtures"></div>
-  <div><button type="submit">Apply to selected</button></div>
+  <div><button type="submit">Apply to selected</button>
+    {{if .Data.AIOn}}<button type="submit" formaction="/triage/ai-summary" formnovalidate title="the AI reviewer summarizes the ticked secrets before you waive them; it decides nothing">Prepare bulk waive (AI summary)</button>{{end}}</div>
   <div class="muted" style="flex-basis:100%">Applies to the ticked items only, each recorded and audited on its own. Items that appear later are not included.</div>
 </form>
 {{end}}

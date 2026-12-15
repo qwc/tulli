@@ -52,6 +52,8 @@
 //	tullictl ai-reviewer-test <id>                    (admin; reviews a built-in sample)
 //	tullictl ai-reviews <repoID>                      (viewer; the repo's AI suggestions)
 //	tullictl ai-review <repoID> <leak_id|fingerprint> (reviewer; ask for a review now, or a fresh one)
+//	tullictl ai-summary < items.json                  (reviewer; AI summary before a bulk waive, §6.8 stage 2a)
+//	tullictl ai-waive <reason...> < summary.json      (reviewer; waive the items left in ai-summary's output)
 package main
 
 import (
@@ -243,6 +245,15 @@ func main() {
 		err = needN(args, 2, "ai-review <repoID> <leak_id|fingerprint>", func() error {
 			return c.post("/api/repos/"+url.PathEscape(args[0])+"/ai-reviews", findingTarget(args[1], map[string]any{}))
 		})
+	case "ai-summary":
+		var items []map[string]any
+		if err = json.NewDecoder(os.Stdin).Decode(&items); err != nil {
+			err = fmt.Errorf("items on stdin: a JSON array like [{\"kind\":\"secret\",\"repo_id\":1,\"leak_id\":\"…\"}]: %w", err)
+			break
+		}
+		err = c.post("/api/triage/ai-summary", map[string]any{"items": items})
+	case "ai-waive":
+		err = needN(args, 1, "ai-waive <reason...> < summary.json", func() error { return aiWaive(c, strings.Join(args, " ")) })
 	case "oidc-provider-rm":
 		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
@@ -256,6 +267,27 @@ func main() {
 }
 
 // readJSONArg reads a JSON document from a file, or stdin for "-".
+// aiWaive waives the items of an ai-summary answer (edited: delete the
+// items you doubt), with the summary attached for the audit.
+func aiWaive(c *client, reason string) error {
+	var sum struct {
+		Items []struct {
+			Kind        string `json:"kind"`
+			RepoID      int64  `json:"repo_id"`
+			LeakID      string `json:"leak_id,omitempty"`
+			Fingerprint string `json:"fingerprint,omitempty"`
+		} `json:"items"`
+		Ref json.RawMessage `json:"ai_summary"`
+	}
+	if err := json.NewDecoder(os.Stdin).Decode(&sum); err != nil {
+		return fmt.Errorf("summary on stdin (the output of ai-summary): %w", err)
+	}
+	if len(sum.Ref) == 0 {
+		return fmt.Errorf("summary on stdin has no ai_summary")
+	}
+	return c.post("/api/triage/bulk", map[string]any{"decision": "waive", "reason": reason, "items": sum.Items, "ai_summary": sum.Ref})
+}
+
 func readJSONArg(path string) (json.RawMessage, error) {
 	var b []byte
 	var err error
@@ -451,6 +483,8 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   ai-reviewer-set <id> <file.json|->             (admin; replaces it)
   ai-reviews <repoID>                            (viewer; the repo's AI suggestions)
   ai-review  <repoID> <leak_id|fingerprint>      (reviewer; ask for a review now)
+  ai-summary < items.json                        (reviewer; AI summary before a bulk waive)
+  ai-waive <reason...> < summary.json            (reviewer; waive the items left in ai-summary's output)
 
 Staged updates and their ids are listed under "refresh" in: tullictl repo <id>`))
 }

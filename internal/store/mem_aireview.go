@@ -187,14 +187,7 @@ func (m *Mem) FinishAIReview(_ context.Context, id int64, r aireview.Result) err
 	rv.Attempts++
 	rv.State = r.State
 	if r.State != aireview.StatePending && r.ReviewerID != 0 {
-		a := m.aiTables()
-		kept := a.runs[:0]
-		for _, run := range a.runs {
-			if r.At.Sub(run.at) < 48*time.Hour {
-				kept = append(kept, run)
-			}
-		}
-		a.runs = append(kept, memAIRun{r.ReviewerID, r.At})
+		m.addAIRunLocked(r.ReviewerID, r.At)
 	}
 	rv.LastError = r.Error
 	switch r.State {
@@ -211,6 +204,25 @@ func (m *Mem) FinishAIReview(_ context.Context, id int64, r aireview.Result) err
 		}
 		rv.FinishedAt = r.At
 	}
+	return nil
+}
+
+// addAIRunLocked records a run and prunes those older than 48h.
+func (m *Mem) addAIRunLocked(reviewerID int64, at time.Time) {
+	a := m.aiTables()
+	kept := a.runs[:0]
+	for _, run := range a.runs {
+		if at.Sub(run.at) < 48*time.Hour {
+			kept = append(kept, run)
+		}
+	}
+	a.runs = append(kept, memAIRun{reviewerID, at})
+}
+
+func (m *Mem) RecordAIRun(_ context.Context, reviewerID int64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.addAIRunLocked(reviewerID, at)
 	return nil
 }
 

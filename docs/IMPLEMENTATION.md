@@ -910,6 +910,31 @@ create; 15 mutants killed.
   without an enabled reviewer, the admin pages (bad form keeps values,
   create, update, test, delete, audit, admin only).
 
+**AI pre-review: bulk waive with an AI summary (§6.8 stage 2a, #55, PR 4 of 5).**
+- `aireview.Worker.Summarize`: validates every item first (open,
+  reviewable, has a suggestion, ≤ 100), checks the budget, sends numbered
+  items with the earlier review under `SummaryPrompt` + guard
+  (`summary:1`), records the call (`Store.RecordAIRun`, Mem and PG) and
+  parses strictly (`parseSummary`: one JSON value, item numbers in range,
+  texts cut). Items not suggested as false positive are always marked
+  `look_singly`. `Client.Complete` now takes the answer `Schema`.
+- Web: `POST /api/triage/ai-summary` (reviewer) and `POST /triage/ai-summary`
+  (*Prepare bulk waive*, the summary panel with its own waive form). The
+  answer's `ai_summary` holds an HMAC token (key derived from the session
+  secret; length-prefixed fields; 1 h). `applyBulk` with `ai_summary`:
+  waive only, and the token must match, be unexpired and cover every item.
+  Then `triage-bulk` audits `tulli.ai.summary`, reviewer, prompt version and
+  item count. Audit `ai-summary`.
+- `tullictl ai-summary`, `tullictl ai-waive`.
+- Tests: the model sees numbered items, never the secret or the repo, under
+  the summary schema; a summary counts against the budget and stores
+  nothing; invalid items and the budget refuse before sending; a bad answer
+  counts; strict parsing. API: forged summary, `confirm`, an uncovered item
+  are refused and write nothing; the human's subset is waived with the
+  summary audited; a waived item cannot be summarized again; 429. Page:
+  standing-out items unticked, reason prefilled, the panel's form waives.
+  Token: every field bound, order-free, expiry, own key.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

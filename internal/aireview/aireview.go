@@ -230,5 +230,8 @@ type Store interface {
 	// failed; every run, also repeated ones of a group) since t: the daily
 	// budget.
 	AIReviewsFinishedSince(ctx context.Context, reviewerID int64, since time.Time) (int, error)
+	// RecordAIRun counts one model call that is not a review (a bulk
+	// summary) against the reviewer's daily budget.
+	RecordAIRun(ctx context.Context, reviewerID int64, at time.Time) error
 	ListAIReviews(ctx context.Context, repoID int64) ([]Review, error)
 }

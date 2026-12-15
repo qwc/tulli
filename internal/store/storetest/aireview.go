@@ -161,6 +161,16 @@ func AIReviews(t *testing.T, s AIReviewStore) {
 	if n, _ := s.AIReviewsFinishedSince(ctx, a.ID, later); n != 0 {
 		t.Errorf("finished since later = %d, want 0 (strictly after)", n)
 	}
+	// A run without a review (a bulk summary, §6.8 stage 2a) counts too.
+	if err := s.RecordAIRun(ctx, a.ID, later.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := s.AIReviewsFinishedSince(ctx, a.ID, later); n != 1 {
+		t.Errorf("finished since later = %d after a recorded run, want 1", n)
+	}
+	if n, _ := s.AIReviewsFinishedSince(ctx, a.ID, now); n != 3 {
+		t.Errorf("finished since = %d after a recorded run, want 3", n)
+	}
 
 	// --- delete ---
 	if ok, _ := s.DeleteAIReviewer(ctx, a.ID); !ok {

@@ -369,15 +369,7 @@ func (w *Worker) review(ctx context.Context, r Reviewer, rv Review) Result {
 
 // ask sends one input to the reviewer's model and validates the answer.
 func (w *Worker) ask(ctx context.Context, r Reviewer, in Input) (Answer, error) {
-	var key string
-	if r.SecretRef != "" {
-		b, err := w.secrets.Resolve(r.SecretRef)
-		if err != nil {
-			return Answer{}, fmt.Errorf("%w: the API key: %v", ErrPermanent, err)
-		}
-		key = string(b)
-	}
-	c, err := w.newClient(r, key, w.http)
+	c, err := w.client(r)
 	if err != nil {
 		return Answer{}, err
 	}
@@ -387,11 +379,24 @@ func (w *Worker) ask(ctx context.Context, r Reviewer, in Input) (Answer, error) 
 	}
 	ctx, cancel := context.WithTimeout(ctx, requestTimout)
 	defer cancel()
-	text, err := c.Complete(ctx, systemPrompt(r), msg)
+	text, err := c.Complete(ctx, systemPrompt(r), msg, answerSchema)
 	if err != nil {
 		return Answer{}, err
 	}
 	return parseAnswer(text)
+}
+
+// client builds the reviewer's model client with its key.
+func (w *Worker) client(r Reviewer) (Client, error) {
+	var key string
+	if r.SecretRef != "" {
+		b, err := w.secrets.Resolve(r.SecretRef)
+		if err != nil {
+			return nil, fmt.Errorf("%w: the API key: %v", ErrPermanent, err)
+		}
+		key = string(b)
+	}
+	return w.newClient(r, key, w.http)
 }
 
 // SampleInput is the made-up finding a reviewer's test reviews.

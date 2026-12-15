@@ -185,6 +185,22 @@ func (s *Store) FinishAIReview(ctx context.Context, id int64, r aireview.Result)
 	return tx.Commit(ctx)
 }
 
+func (s *Store) RecordAIRun(ctx context.Context, reviewerID int64, at time.Time) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	if err := q.PruneAIReviewRuns(ctx, pgTime(at.Add(-48*time.Hour))); err != nil {
+		return err
+	}
+	if err := q.InsertAIReviewRun(ctx, sqlc.InsertAIReviewRunParams{ReviewerID: reviewerID, At: pgTime(at)}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Store) AIReviewsFinishedSince(ctx context.Context, reviewerID int64, since time.Time) (int, error) {
 	n, err := s.q.CountAIReviewRuns(ctx, sqlc.CountAIReviewRunsParams{ReviewerID: reviewerID, At: pgTime(since)})
 	return int(n), err
