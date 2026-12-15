@@ -46,6 +46,10 @@ const (
 	DisabledByDirectory DisabledReason = "directory"
 	// DisabledByAdmin: by hand. Only an admin undoes it.
 	DisabledByAdmin DisabledReason = "admin"
+	// DisabledStale: no sign-in through the account's provider within its
+	// max_signin_age (spec §5.4). The person's next successful sign-in
+	// undoes it.
+	DisabledStale DisabledReason = "stale"
 )
 
 // NewUser is what creating a user needs.
@@ -101,6 +105,16 @@ type ExternalUser struct {
 	// LastLoginAt is the last successful sign-in through the provider (OIDC,
 	// spec §5.4); zero if never recorded.
 	LastLoginAt time.Time
+	// WindowNoticeAt is when the "your access ends soon" mail went out; it
+	// counts only if it is after LastLoginAt.
+	WindowNoticeAt time.Time
+}
+
+// UserIdentity is one external identity of a user, with its provider
+// namespace ("ldap", "oidc:<slug>").
+type UserIdentity struct {
+	Provider string
+	ExternalUser
 }
 
 // DisplayName is what the UI shows for a user: the display name if set,

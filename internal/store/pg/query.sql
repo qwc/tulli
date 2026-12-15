@@ -410,7 +410,7 @@ UPDATE users SET disabled_at = $2, disabled_reason = $3, session_epoch = session
 UPDATE users SET disabled_at = NULL, disabled_reason = NULL WHERE id = $1;
 
 -- name: ListExternalUsers :many
-SELECT user_id, subject, last_login_at FROM user_identities WHERE provider = $1 ORDER BY user_id;
+SELECT user_id, subject, last_login_at, window_notice_at FROM user_identities WHERE provider = $1 ORDER BY user_id;
 
 -- Scoped tokens (§5.1).
 
@@ -580,3 +580,22 @@ SELECT user_id, provider_id, created_by, expires_at FROM sso_link_marks WHERE us
 
 -- name: DeleteSSOMark :execrows
 DELETE FROM sso_link_marks WHERE user_id = $1;
+
+-- The OIDC sign-in window (spec §5.4).
+
+-- name: IdentitiesOfUser :many
+SELECT provider, subject, last_login_at, window_notice_at FROM user_identities WHERE user_id = $1 ORDER BY provider;
+
+-- name: MarkWindowNotice :exec
+UPDATE user_identities SET window_notice_at = $3 WHERE provider = $1 AND subject = $2;
+
+-- name: StaleUserByTokenHash :one
+-- A live token whose owner the window disabled: the fetch gets an explanation
+-- instead of a generic authentication failure.
+SELECT u.id FROM tokens t JOIN users u ON u.id = t.user_id
+WHERE t.token_hash = $1 AND u.disabled_reason = 'stale'
+  AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > NOW());
+
+-- name: StaleUserByFingerprint :one
+SELECT u.id FROM ssh_keys k JOIN users u ON u.id = k.user_id
+WHERE k.fingerprint = $1 AND u.disabled_reason = 'stale';

@@ -37,18 +37,34 @@ type Gate interface {
 	FinishAudit(ctx context.Context, a core.Access)
 }
 
-type Server struct {
-	gate Gate
-	cfg  *ssh.ServerConfig
-	log  *slog.Logger
+// Notices are the sign-in window lines (spec §5.4, implemented by
+// *oidc.Notices): a warning before the window closes, an explanation after.
+type Notices interface {
+	// GitWarning: lines for userID's stderr before a fetch; nil for none.
+	GitWarning(ctx context.Context, userID int64) []string
+	// StaleByKey: the explanation for a key whose owner the window disabled.
+	StaleByKey(ctx context.Context, fingerprint string) (msg string, ok bool)
 }
+
+type Server struct {
+	gate    Gate
+	cfg     *ssh.ServerConfig
+	log     *slog.Logger
+	notices Notices // nil = none
+}
+
+// staleExt carries a stale-disabled key's explanation through the handshake.
+// A connection that has it is never admitted: every exec gets the message
+// and exit status 1 (refuseSession).
+const staleExt = "tulli-stale"
 
 // New builds an SSH server that admits through gate and serves from hostKey.
 // Identity policy (stage 6a): SSH is authenticated — the presented public key
 // must resolve to a known user (human or robot); an unregistered key is rejected
 // at the handshake. (HTTP, by contrast, allows anonymous fetches.)
 func New(gate Gate, authr auth.Authenticator, hostKey ssh.Signer, log *slog.Logger) *Server {
-	cfg := &ssh.ServerConfig{
+	s := &Server{gate: gate, log: log}
+	s.cfg = &ssh.ServerConfig{
 		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			fp := ssh.FingerprintSHA256(key)
 			id, ok, err := authr.ByPublicKey(context.Background(), fp)
@@ -56,13 +72,26 @@ func New(gate Gate, authr auth.Authenticator, hostKey ssh.Signer, log *slog.Logg
 				return nil, fmt.Errorf("ssh auth lookup: %w", err)
 			}
 			if !ok {
+				// A key whose owner the sign-in window disabled gets in only
+				// to be told why it no longer works (spec §5.4).
+				if s.notices != nil {
+					if msg, stale := s.notices.StaleByKey(context.Background(), fp); stale {
+						return &ssh.Permissions{Extensions: map[string]string{staleExt: msg}}, nil
+					}
+				}
 				return nil, fmt.Errorf("unregistered ssh key %s", fp)
 			}
 			return &ssh.Permissions{Extensions: identityExtensions(id)}, nil
 		},
 	}
-	cfg.AddHostKey(hostKey)
-	return &Server{gate: gate, cfg: cfg, log: log}
+	s.cfg.AddHostKey(hostKey)
+	return s
+}
+
+// WithNotices adds the sign-in window lines (spec §5.4).
+func (s *Server) WithNotices(n Notices) *Server {
+	s.notices = n
+	return s
 }
 
 // identityExtensions carries the resolved identity across the handshake into the
@@ -125,6 +154,10 @@ func (s *Server) handleConn(ctx context.Context, nConn net.Conn) {
 	go ssh.DiscardRequests(reqs) // no global requests are honoured
 
 	srcIP := remoteIP(sconn.RemoteAddr())
+	stale, isStale := "", false
+	if sconn.Permissions != nil {
+		stale, isStale = sconn.Permissions.Extensions[staleExt]
+	}
 	id := identityFromPermissions(sconn.Permissions)
 
 	for newChan := range chans {
@@ -137,7 +170,29 @@ func (s *Server) handleConn(ctx context.Context, nConn net.Conn) {
 			s.log.Debug("channel accept failed", "err", err)
 			continue
 		}
+		if isStale {
+			go refuseSession(ch, chReqs, stale)
+			continue
+		}
 		go s.handleSession(ctx, ch, chReqs, srcIP, id)
+	}
+}
+
+// refuseSession answers every exec of a stale-disabled key with msg on
+// stderr and exit status 1. Nothing is admitted or run.
+func refuseSession(ch ssh.Channel, reqs <-chan *ssh.Request, msg string) {
+	defer ch.Close()
+	for req := range reqs {
+		if req.Type != "exec" && req.Type != "env" {
+			reply(req, false)
+			continue
+		}
+		reply(req, true)
+		if req.Type == "exec" {
+			fmt.Fprintln(ch.Stderr(), msg)
+			exit(ch, 1)
+			return
+		}
 	}
 }
 
@@ -196,6 +251,13 @@ func (s *Server) runGit(ctx context.Context, ch ssh.Channel, command, gitProtoco
 	}
 
 	s.log.Info("serve", "ref", ref.String(), "verb", verb, "src", srcIP, "user", id.Login)
+	if s.notices != nil && !id.IsAnonymous() {
+		// Before upload-pack starts: git shows remote stderr, and the
+		// protocol stream on stdout is untouched.
+		for _, line := range s.notices.GitWarning(ctx, id.UserID) {
+			fmt.Fprintln(ch.Stderr(), line)
+		}
+	}
 	cmd := exec.CommandContext(ctx, "git", "upload-pack", adm.RepoPath)
 	if gitProtocol != "" {
 		cmd.Env = append(os.Environ(), "GIT_PROTOCOL="+gitProtocol)

@@ -30,13 +30,32 @@ type Handoff interface {
 	Serve(w http.ResponseWriter, r *http.Request, repoPath, verb string)
 }
 
+// Notices explain a token whose owner the sign-in window disabled (spec
+// §5.4, implemented by *oidc.Notices). The warning before the window closes
+// needs a side-band writer over HTTP (a later PR).
+type Notices interface {
+	StaleByToken(ctx context.Context, token string) (msg string, ok bool)
+}
+
 type Server struct {
 	gate    Gate
 	authr   auth.Authenticator
 	backend Handoff
 	log     *slog.Logger
 	health  func(ctx context.Context) error // optional readiness check (WithHealth)
+	notices Notices                         // nil = none
 }
+
+// WithNotices adds the sign-in window explanation (spec §5.4).
+func (s *Server) WithNotices(n Notices) *Server {
+	s.notices = n
+	return s
+}
+
+// staleError is a token whose owner the sign-in window disabled.
+type staleError struct{ msg string }
+
+func (e staleError) Error() string { return e.msg }
 
 func New(gate Gate, authr auth.Authenticator, backend Handoff, log *slog.Logger) *Server {
 	return &Server{gate: gate, authr: authr, backend: backend, log: log}
@@ -98,6 +117,18 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 	// allowed; a present-but-invalid token is rejected rather than silently
 	// downgraded (a typo'd token shouldn't read as anonymous).
 	id, err := s.authenticate(r)
+	var stale staleError
+	if errors.As(err, &stale) {
+		// Not 401: git would tell the credential helper to erase the token,
+		// and signing in again makes the same token work (spec §5.4). Like a
+		// block, git shows the text only as an ERR pkt-line at info/refs.
+		if verb == git.VerbInfoRefs {
+			git.WriteBlock(w, stale.msg)
+		} else {
+			http.Error(w, stale.msg, http.StatusForbidden)
+		}
+		return
+	}
 	if err != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="tulli"`)
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
@@ -155,6 +186,11 @@ func (s *Server) authenticate(r *http.Request) (auth.Identity, error) {
 		return auth.Anonymous, err
 	}
 	if !ok {
+		if s.notices != nil {
+			if msg, stale := s.notices.StaleByToken(r.Context(), tok); stale {
+				return auth.Anonymous, staleError{msg}
+			}
+		}
 		return auth.Anonymous, errInvalidToken
 	}
 	return id, nil

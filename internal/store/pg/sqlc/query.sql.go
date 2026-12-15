@@ -748,6 +748,44 @@ func (q *Queries) FinishAttempt(ctx context.Context, arg FinishAttemptParams) er
 	return err
 }
 
+const identitiesOfUser = `-- name: IdentitiesOfUser :many
+
+SELECT provider, subject, last_login_at, window_notice_at FROM user_identities WHERE user_id = $1 ORDER BY provider
+`
+
+type IdentitiesOfUserRow struct {
+	Provider       string
+	Subject        string
+	LastLoginAt    pgtype.Timestamptz
+	WindowNoticeAt pgtype.Timestamptz
+}
+
+// The OIDC sign-in window (spec §5.4).
+func (q *Queries) IdentitiesOfUser(ctx context.Context, userID int64) ([]IdentitiesOfUserRow, error) {
+	rows, err := q.db.Query(ctx, identitiesOfUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []IdentitiesOfUserRow
+	for rows.Next() {
+		var i IdentitiesOfUserRow
+		if err := rows.Scan(
+			&i.Provider,
+			&i.Subject,
+			&i.LastLoginAt,
+			&i.WindowNoticeAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const insertAccessEvent = `-- name: InsertAccessEvent :exec
 INSERT INTO access_events (repo_id, user_id, source_ip, http_status, bytes)
 VALUES ($1, $4, $5::inet, $2, $3)
@@ -1239,13 +1277,14 @@ func (q *Queries) ListDeliveries(ctx context.Context, arg ListDeliveriesParams) 
 }
 
 const listExternalUsers = `-- name: ListExternalUsers :many
-SELECT user_id, subject, last_login_at FROM user_identities WHERE provider = $1 ORDER BY user_id
+SELECT user_id, subject, last_login_at, window_notice_at FROM user_identities WHERE provider = $1 ORDER BY user_id
 `
 
 type ListExternalUsersRow struct {
-	UserID      int64
-	Subject     string
-	LastLoginAt pgtype.Timestamptz
+	UserID         int64
+	Subject        string
+	LastLoginAt    pgtype.Timestamptz
+	WindowNoticeAt pgtype.Timestamptz
 }
 
 func (q *Queries) ListExternalUsers(ctx context.Context, provider string) ([]ListExternalUsersRow, error) {
@@ -1257,7 +1296,12 @@ func (q *Queries) ListExternalUsers(ctx context.Context, provider string) ([]Lis
 	var items []ListExternalUsersRow
 	for rows.Next() {
 		var i ListExternalUsersRow
-		if err := rows.Scan(&i.UserID, &i.Subject, &i.LastLoginAt); err != nil {
+		if err := rows.Scan(
+			&i.UserID,
+			&i.Subject,
+			&i.LastLoginAt,
+			&i.WindowNoticeAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1697,6 +1741,21 @@ UPDATE repos SET deleted_at = NOW() WHERE id = $1
 // Record removal intent (#24). The reconciler prunes + hard-deletes on its sweep.
 func (q *Queries) MarkRepoDeleted(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markRepoDeleted, id)
+	return err
+}
+
+const markWindowNotice = `-- name: MarkWindowNotice :exec
+UPDATE user_identities SET window_notice_at = $3 WHERE provider = $1 AND subject = $2
+`
+
+type MarkWindowNoticeParams struct {
+	Provider       string
+	Subject        string
+	WindowNoticeAt pgtype.Timestamptz
+}
+
+func (q *Queries) MarkWindowNotice(ctx context.Context, arg MarkWindowNoticeParams) error {
+	_, err := q.db.Exec(ctx, markWindowNotice, arg.Provider, arg.Subject, arg.WindowNoticeAt)
 	return err
 }
 
@@ -2447,6 +2506,33 @@ func (q *Queries) SetTriageStatus(ctx context.Context, arg SetTriageStatusParams
 		arg.Note,
 	)
 	return err
+}
+
+const staleUserByFingerprint = `-- name: StaleUserByFingerprint :one
+SELECT u.id FROM ssh_keys k JOIN users u ON u.id = k.user_id
+WHERE k.fingerprint = $1 AND u.disabled_reason = 'stale'
+`
+
+func (q *Queries) StaleUserByFingerprint(ctx context.Context, fingerprint string) (int64, error) {
+	row := q.db.QueryRow(ctx, staleUserByFingerprint, fingerprint)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const staleUserByTokenHash = `-- name: StaleUserByTokenHash :one
+SELECT u.id FROM tokens t JOIN users u ON u.id = t.user_id
+WHERE t.token_hash = $1 AND u.disabled_reason = 'stale'
+  AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > NOW())
+`
+
+// A live token whose owner the window disabled: the fetch gets an explanation
+// instead of a generic authentication failure.
+func (q *Queries) StaleUserByTokenHash(ctx context.Context, tokenHash string) (int64, error) {
+	row := q.db.QueryRow(ctx, staleUserByTokenHash, tokenHash)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const supersedeOpenRefUpdatesExcept = `-- name: SupersedeOpenRefUpdatesExcept :execrows

@@ -91,6 +91,8 @@ type Store interface {
 	oidc.Store
 	// Signing in through them (§5.4), see oidc_login.go.
 	oidc.AccountStore
+	// The sign-in window (§5.4): banner and Account/Tokens notice.
+	oidc.WindowStore
 }
 
 type Server struct {

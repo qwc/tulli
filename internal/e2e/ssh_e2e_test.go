@@ -39,7 +39,7 @@ func newSSHStack(t *testing.T, upstreamBase string) *sshStack {
 	return newSSHStackWith(t, upstreamBase, nil)
 }
 
-func newSSHStackWith(t *testing.T, upstreamBase string, opts settings.Provider) *sshStack {
+func newSSHStackWith(t *testing.T, upstreamBase string, opts settings.Provider, mods ...func(*sshsrv.Server, *store.Mem)) *sshStack {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("git not installed")
@@ -63,6 +63,9 @@ func newSSHStackWith(t *testing.T, upstreamBase string, opts settings.Provider) 
 		t.Fatal(err)
 	}
 	srv := sshsrv.New(gate, auth.NewDBProvider(st), testHostKey(t), discardLogger())
+	for _, m := range mods {
+		m(srv, st)
+	}
 	go func() { _ = srv.Serve(ctx, ln) }() // ctx cancel (cleanup) closes ln
 	return &sshStack{addr: ln.Addr().String(), st: st}
 }

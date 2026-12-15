@@ -346,6 +346,8 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 			row.State = "disabled (gone from the directory or its allowed group)"
 		case a.Disabled == auth.DisabledByAdmin:
 			row.State = "disabled by an admin"
+		case a.Disabled == auth.DisabledStale:
+			row.State = "disabled: no sign-in within the provider's window (signing in restores it)"
 		case a.Kind == auth.KindRobot:
 			row.State = "robot (tokens and keys only)"
 		case a.Source == auth.SourceLDAP:
@@ -494,6 +496,11 @@ func (s *Server) setDisabled(r *http.Request, me auth.Identity, uid int64, disab
 		}
 		s.audit(r, "user-disable", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", a.Email)
 		return nil
+	}
+	if a.Disabled == auth.DisabledStale {
+		// The next sweep would disable it again: the person's own sign-in
+		// through the provider is what restores it (spec §5.4).
+		return accountErr("this account was disabled because its owner has not signed in through their provider for too long; it comes back when they sign in")
 	}
 	if err := s.store.EnableUser(ctx, uid); err != nil {
 		return err

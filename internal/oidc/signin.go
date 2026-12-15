@@ -111,6 +111,7 @@ type Result struct {
 	Created   bool // a new account
 	Linked    bool // the identity was linked to an existing account now
 	Converted bool // ... by an admin's SSO mark: the password was removed
+	Reenabled bool // the account was disabled as stale and is enabled again
 }
 
 // SignIn finds, links or creates the tulli account for the person and
@@ -195,7 +196,17 @@ func SignIn(ctx context.Context, st AccountStore, p Provider, c Claims, now time
 	if !ok || a.Kind != auth.KindHuman {
 		return Result{}, refuse("the linked account is gone or not a person")
 	}
-	if a.Disabled != "" {
+	switch a.Disabled {
+	case "":
+	case auth.DisabledStale:
+		// The window closed; signing in through the provider is what
+		// reopens it (spec §5.4). Any other disable sticks.
+		if err := st.EnableUser(ctx, uid); err != nil {
+			return Result{}, err
+		}
+		a.Disabled = ""
+		res.Reenabled = true
+	default:
 		return Result{}, refuse("account disabled (%s)", a.Disabled)
 	}
 

@@ -236,11 +236,12 @@ type User struct {
 }
 
 type UserIdentity struct {
-	Provider    string
-	Subject     string
-	UserID      int64
-	CreatedAt   pgtype.Timestamptz
-	LastLoginAt pgtype.Timestamptz
+	Provider       string
+	Subject        string
+	UserID         int64
+	CreatedAt      pgtype.Timestamptz
+	LastLoginAt    pgtype.Timestamptz
+	WindowNoticeAt pgtype.Timestamptz
 }
 
 type Verdict struct {

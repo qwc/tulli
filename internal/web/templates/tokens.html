@@ -3,6 +3,7 @@
 <h1>{{if .Self}}Your tokens{{else}}Tokens of {{.Owner.Login}}{{end}}</h1>
 <p class="muted">Tokens are for machines: git fetches and the API. Make one per machine or job, with only
    the scopes it needs, so you can revoke it alone. {{if .Self}}You sign in to this site with your password, not a token.{{end}}</p>
+{{if .Self}}{{with $.Window}}{{template "windowrule" .}}{{end}}{{end}}
 
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
 {{if .NewSecret}}

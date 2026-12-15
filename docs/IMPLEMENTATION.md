@@ -927,6 +927,44 @@ validates them; PR 2 (below) signs in through them.
   role, teams across pages and case, role_map by team, oversized team list
   refused. The pending filter, verified flag, lower-casing, team read,
   truncation guard and 403-as-refusal are mutation-checked.
+
+**The sign-in window (spec §5.4, PR 4 of 5).**
+- Migration 00019: `users.disabled_reason` gains `stale`;
+  `user_identities.window_notice_at`. Store: `IdentitiesOfUser`,
+  `MarkWindowNotice`, `StaleUserByTokenHash` / `StaleUserByFingerprint`
+  (live credential, owner disabled `stale`); contract `storetest.OIDCWindow`.
+- `internal/oidc/window.go`: `WindowOf` (the viewer's provider window),
+  `Sweeper` (every provider with `max_signin_age` > 0, enabled or not:
+  closed window → `DisableUser(stale)` + audit `user-disable` by
+  `oidc-window`; per-provider guard, more than half of more than 5 refuses;
+  within 7 days → one mail per window, marked only after SMTP accepted it),
+  `Notices` (git warning lines, stale explanations). `SignIn` re-enables a
+  `stale` account (`Result.Reenabled`, audit `user-enable`); any other
+  disable still refuses.
+- `cmd/tulli`: `RunSweep` every `TULLI_OIDC_SWEEP_INTERVAL` (default 1h);
+  the notices go to both git servers.
+- `internal/sshsrv`: the warning goes to stderr after admission, before
+  `git upload-pack`. A stale key passes the handshake with only a
+  `tulli-stale` extension, and its sessions go to `refuseSession` (message,
+  exit 1, never the gate).
+- `internal/httpsrv`: a stale token gets an ERR pkt-line at `info/refs` and
+  `403` elsewhere, never `401`. The HTTP warning is PR 5.
+- Web: `page.Window`. The Account and Tokens pages state the rule; from 7
+  days before the end, a banner on every page links to the provider's
+  sign-in. The Users page names the `stale` state. Enabling a `stale` account
+  by an admin is refused (`400`).
+- Tests: sweep (stale only, edge, admin and window-off untouched, disabled
+  provider still swept), guard (refuses above half, allows exactly half),
+  mail (once per window, retried after a failure), token stops and comes back
+  with a sign-in, admin disable sticks, notice texts. SSH: the warning only on
+  stderr with a pkt-line stdout, not for another user; a stale key is never
+  admitted on any session. HTTP: ERR at info/refs, 403 on POST, no challenge.
+  Real git over SSH and HTTP: the warning appears in the last week, the
+  clone's HEAD matches the upstream and passes `fsck --strict`; stale →
+  explanation, admin → generic refusal. Web: rule, banner, admin enable
+  refused, re-enable on sign-in. The guard, once-per-window, the stale-only
+  lookups, re-enable-only-stale, the SSH refusal path, the SSH warning, the
+  HTTP explanation, the admin rule and `Soon` are mutation-checked.
 ---
 
 ## 6. Testing

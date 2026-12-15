@@ -34,15 +34,16 @@ type Mem struct {
 	overrides map[int64][]core.Override  // repo_id -> overrides (one per ref+key)
 	blocks    map[int64][]memManualBlock // repo_id -> manual blocks, newest last
 
-	users    map[int64]auth.Account // user_id -> account (identity, email, password)
-	links    map[string]memLink     // account link token_hash -> link
-	extIDs   map[string]int64       // provider+NUL+subject -> user_id
-	extLogin map[string]time.Time   // provider+NUL+subject -> last IdP sign-in (§5.4)
-	ssoMarks map[int64]oidc.SSOMark // user_id -> admin's SSO conversion mark
-	sshKeys  map[string]int64       // fingerprint -> user_id
-	tokens   map[string]*memToken   // token_hash -> token
-	nextTok  int64
-	nextUser int64
+	users     map[int64]auth.Account // user_id -> account (identity, email, password)
+	links     map[string]memLink     // account link token_hash -> link
+	extIDs    map[string]int64       // provider+NUL+subject -> user_id
+	extLogin  map[string]time.Time   // provider+NUL+subject -> last IdP sign-in (§5.4)
+	extNotice map[string]time.Time   // provider+NUL+subject -> window notice mailed (§5.4)
+	ssoMarks  map[int64]oidc.SSOMark // user_id -> admin's SSO conversion mark
+	sshKeys   map[string]int64       // fingerprint -> user_id
+	tokens    map[string]*memToken   // token_hash -> token
+	nextTok   int64
+	nextUser  int64
 
 	// Deep lane (SBOM / CVE) — spec §8.5, triage/notify §6d.
 	vulns         map[string]int64 // "source|source_id" -> vuln id
@@ -137,6 +138,7 @@ func NewMem() *Mem {
 		links:         make(map[string]memLink),
 		extIDs:        make(map[string]int64),
 		extLogin:      make(map[string]time.Time),
+		extNotice:     make(map[string]time.Time),
 		ssoMarks:      make(map[int64]oidc.SSOMark),
 		sshKeys:       make(map[string]int64),
 		tokens:        make(map[string]*memToken),

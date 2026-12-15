@@ -845,6 +845,24 @@ sync, the sweep refuses to newly disable more than half of more than 5
 accounts in one run (a provider misconfiguration must not lock everyone out
 at once). A stored refresh-token check or SCIM can come later.
 
+Details settled in the implementation (PR 4):
+- The sweep interval is `TULLI_OIDC_SWEEP_INTERVAL` (default `1h`, `0` =
+  off with a warning in the log). It also covers disabled providers, and an
+  account with no recorded sign-in is left alone.
+- An admin **cannot enable** a `stale` account (`400`): the next sweep would
+  disable it again, and the person's own sign-in is what restores it. An admin
+  can still disable it (`stale` → `admin`), which then sticks.
+- The notice mail counts as sent only after SMTP accepted it (a failed send is
+  retried by the next sweep). It is per window: a sign-in starts a new window
+  that gets its own mail.
+- Over SSH, a key whose owner is `stale` passes the handshake so that it can
+  be told why. Such a connection is never admitted: every `exec` gets the
+  explanation and exit status 1. Every other unknown or disabled key still
+  fails the handshake ("Permission denied").
+- Over HTTP the explanation is never a `401`: git would then tell the
+  credential helper to erase the token, and the same token works again after
+  a sign-in.
+
 A person who uses only git, never the web UI, therefore has to sign in once a
 month. They are told where they look:
 - **In the UI:** the Account and Tokens pages state the rule and the date:
@@ -961,6 +979,7 @@ CREATE TABLE sso_link_marks (                     -- admin: convert a local acco
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 -- users.auth_source gains 'oidc' (PR 2); users.disabled_reason gains 'stale' (PR 4).
+ALTER TABLE user_identities ADD COLUMN window_notice_at TIMESTAMPTZ;  -- PR 4: notice mail sent
 ```
 
 ---

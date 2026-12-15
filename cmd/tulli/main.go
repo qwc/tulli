@@ -64,6 +64,7 @@ type backend interface {
 	settings.Store
 	oidc.Store
 	oidc.AccountStore
+	oidc.WindowStore
 }
 
 func envOr(key, def string) string {
@@ -350,6 +351,16 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// LDAP/OIDC slot in behind auth.Authenticator later.
 	authr := auth.NewDBProvider(st)
 
+	// The OIDC sign-in window (spec §5.4): disable accounts with no sign-in
+	// through their provider within max_signin_age, mail them before, and
+	// tell them in git's output.
+	windowNotices := oidc.NewNotices(st, opSettings.PublicWebURL, log)
+	if every := envDuration("TULLI_OIDC_SWEEP_INTERVAL", time.Hour); every > 0 {
+		go oidc.NewSweeper(st, mailer, opSettings.PublicWebURL, log).RunSweep(sigCtx, every)
+	} else {
+		log.Warn("OIDC sign-in window sweep off (TULLI_OIDC_SWEEP_INTERVAL=0): people who leave keep their tokens until an admin disables them")
+	}
+
 	// Web/API surface (stage 6b): the single writer of human intents, on its own
 	// port off the git surface. It writes desired state to the DB; the reconciler
 	// applies it. The bootstrap admin token (from env, never a flag) mints the
@@ -414,7 +425,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			log.Error("ssh host key unavailable", "err", err)
 			return 1
 		}
-		ssrv := sshsrv.New(gate, authr, hostKey, log)
+		ssrv := sshsrv.New(gate, authr, hostKey, log).WithNotices(windowNotices)
 		go func() {
 			log.Info("tulli ssh listening", "addr", cfg.sshAddr)
 			if err := ssrv.ListenAndServe(sigCtx, cfg.sshAddr); err != nil {
@@ -423,7 +434,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		}()
 	}
 
-	srv := httpsrv.New(gate, authr, httpBackend, log).WithHealth(st.Ping)
+	srv := httpsrv.New(gate, authr, httpBackend, log).WithHealth(st.Ping).WithNotices(windowNotices)
 	gitSrv := &http.Server{Addr: cfg.addr, Handler: srv.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	log.Info("tulli listening", "addr", cfg.addr, "mirrors", mirrorRoot, "upstreamBase", cfg.upstreamBase, "store", storeKind)
 	go serveHTTP(gitSrv, "git", log, fatal)

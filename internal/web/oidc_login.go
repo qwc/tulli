@@ -266,6 +266,10 @@ func (s *Server) getOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	case res.Linked:
 		kv = append(kv, "tulli.oidc.linked", "linked")
 	}
+	if res.Reenabled {
+		s.audit(r, "user-enable", "success", a.Login, a.UserID, "target.user.id", a.UserID,
+			"reason", "signed in through "+p.Slug+" after the sign-in window closed")
+	}
 	s.audit(r, "login", "success", a.Login, a.UserID, kv...)
 	s.setSession(w, a.UserID, a.SessionEpoch)
 	if f.Return != "" {

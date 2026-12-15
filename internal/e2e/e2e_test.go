@@ -123,8 +123,9 @@ func newStack(t *testing.T, upstreamBase string, scanner scan.Scanner) *stack {
 	return newStackWith(t, upstreamBase, scanner, nil)
 }
 
-// newStackWith is newStack with operator settings (nil = defaults).
-func newStackWith(t *testing.T, upstreamBase string, scanner scan.Scanner, opts settings.Provider) *stack {
+// newStackWith is newStack with operator settings (nil = defaults); mods
+// adjust the git server (e.g. WithNotices).
+func newStackWith(t *testing.T, upstreamBase string, scanner scan.Scanner, opts settings.Provider, mods ...func(*httpsrv.Server, *store.Mem)) *stack {
 	t.Helper()
 	backend, err := git.NewBackend()
 	if err != nil {
@@ -142,6 +143,9 @@ func newStackWith(t *testing.T, upstreamBase string, scanner scan.Scanner, opts 
 
 	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts)
 	srv := httpsrv.New(gate, auth.NewDBProvider(st), backend, discardLogger())
+	for _, m := range mods {
+		m(srv, st)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &stack{ts: ts, mirrors: mirrors, st: st, worker: worker, reconciler: reconciler, mir: mir}

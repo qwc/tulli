@@ -80,7 +80,11 @@
 <main>
 {{if and .NoHosts (canAdmin .Me.Role)}}<div class="banner err">No upstream host is allowed yet, so tulli mirrors nothing.
   Set <a href="/settings#upstream_hosts"><code>upstream_hosts</code></a>.</div>{{end}}
+{{with .Window}}{{if .Soon}}<div class="banner err">Your access through {{.Provider}} ends on {{.EndDate}}{{if .DaysLeft}} (in {{.DaysLeft}} days){{end}}.
+  <a href="/login/oidc/{{.Slug}}">Sign in through {{.Provider}}</a> before then; otherwise your git tokens and SSH keys stop working.</div>{{end}}{{end}}
 {{template "content" .}}
 </main>
 </body>
 </html>
+{{define "windowrule"}}{{if not .Soon}}<p class="muted">Your access through {{.Provider}} lasts until {{.EndDate}}.
+  Sign in before then; your git tokens and SSH keys stop working after it.</p>{{end}}{{end}}

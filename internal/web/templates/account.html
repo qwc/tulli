@@ -3,6 +3,7 @@
 <p>Signed in as <strong>{{.Me.Login}}</strong>
    {{if and .Me.Email (ne .Me.Email .Me.Login)}}<span class="muted">({{.Me.Email}})</span>{{end}}
    <span class="badge role">{{.Me.Role}}</span></p>
+{{with .Window}}{{template "windowrule" .}}{{end}}
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 {{if .Data.Message}}<div class="banner ok">{{.Data.Message}}</div>{{end}}

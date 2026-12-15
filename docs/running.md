@@ -103,6 +103,7 @@ Go fetches `golang.org/x/...` (with `GOPROXY=direct`) from
 | `TULLI_WEB_SECURE_COOKIES` | — | `false` | set `true` when the web port is behind TLS |
 | `TULLI_WEB_TRUST_PROXY` | — | `false` | `true` behind a reverse proxy: the login rate limit and audit log use the client address the proxy appends to `X-Forwarded-For`. Only when every request comes through that proxy |
 | `TULLI_OIDC_SECRETS_DIR` | — | `/run/secrets` | where `file:` secret references of sign-in providers are read (§5.4); `env:` references must start with `TULLI_OIDC_SECRET_` |
+| `TULLI_OIDC_SWEEP_INTERVAL` | — | `1h` | how often the sign-in window sweep runs (§5.4): accounts with no sign-in through their provider within its `max_signin_age` are disabled, and people are mailed 7 days before. `0` = off |
 
 `tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`. Scripts should
 call the API with a bearer token like it does. A write authenticated only by

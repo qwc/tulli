@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/oidc"
 )
 
 // sessionCookieName is the browser session cookie. It carries only a signed
@@ -93,6 +94,32 @@ type page struct {
 	// NoHosts: no upstream host is allowed at all (production with nothing
 	// configured fails closed, §5.3). Admins see a banner.
 	NoHosts bool
+	// Window is the viewer's sign-in window (§5.4); nil if they have none.
+	Window *windowView
+}
+
+// windowView is the sign-in window as the pages state it.
+type windowView struct {
+	Provider, Slug, EndDate string
+	DaysLeft                int
+	Soon                    bool // within oidc.NoticeLead: a banner on every page
+}
+
+func (s *Server) windowView(r *http.Request, me auth.Identity) *windowView {
+	if me.IsAnonymous() {
+		return nil
+	}
+	w, ok, err := oidc.WindowOf(r.Context(), s.store, me.UserID)
+	if err != nil {
+		s.log.Warn("sign-in window lookup failed", "user.id", me.UserID, "err", err)
+		return nil
+	}
+	if !ok {
+		return nil
+	}
+	now := time.Now()
+	return &windowView{Provider: w.Provider, Slug: w.Slug, EndDate: w.EndDate(),
+		DaysLeft: max(0, int(w.Ends.Sub(now)/(24*time.Hour))), Soon: w.Soon(now)}
 }
 
 func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, me auth.Identity, title string, data any) {
@@ -105,7 +132,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	// Render into a buffer first so a template error yields a clean 500 rather
 	// than a half-written 200.
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset()}); err != nil {
+	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me)}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
