@@ -67,6 +67,17 @@ type TriageData struct {
 	NewSHA   string `json:"new_sha,omitempty"`
 }
 
+// TokenExpiringData is the data of a token.expiring event: which robot
+// token runs out when. Never the secret (tulli does not have it).
+type TokenExpiringData struct {
+	RobotID   int64     `json:"robot_id"`
+	Robot     string    `json:"robot"`
+	TokenID   int64     `json:"token_id"`
+	Token     string    `json:"token"`
+	ExpiresAt time.Time `json:"expires_at"`
+	DaysLeft  int       `json:"days_left"`
+}
+
 // TestData is the data of a test event.
 type TestData struct {
 	WebhookID int64  `json:"webhook_id"`
@@ -183,6 +194,19 @@ func TriageEvent(d TriageData, webBase string, now time.Time) Event {
 	}
 	ev.Link = link(webBase, "/triage")
 	ev.Tags = []string{"mag", "tulli"}
+	ev.Priority = "default"
+	return ev
+}
+
+// TokenExpiringEvent builds a token.expiring event.
+func TokenExpiringEvent(d TokenExpiringData, webBase string, now time.Time) Event {
+	d.ExpiresAt = d.ExpiresAt.UTC().Truncate(time.Second)
+	ev := newEvent("", TypeTokenExpiring, now, d)
+	ev.Title = oneLine("tulli: token of robot " + d.Robot + " expires " + d.ExpiresAt.Format("2006-01-02"))
+	ev.Text = oneLine(fmt.Sprintf("The token %q of the robot %q expires on %s (in %d days). Rotate it on the robot's page and update the job that uses it.",
+		d.Token, d.Robot, d.ExpiresAt.Format("2006-01-02"), d.DaysLeft))
+	ev.Link = link(webBase, "/robots/"+strconv.FormatInt(d.RobotID, 10))
+	ev.Tags = []string{"hourglass", "tulli"}
 	ev.Priority = "default"
 	return ev
 }

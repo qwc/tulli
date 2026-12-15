@@ -29,6 +29,7 @@ func TestMem_WebhooksContract(t *testing.T)    { storetest.Webhooks(t, NewMem())
 func TestMem_AIReviewsContract(t *testing.T)   { storetest.AIReviews(t, NewMem()) }
 func TestMem_AIAutoWaiveContract(t *testing.T) { storetest.AIAutoWaive(t, NewMem()) }
 func TestMem_RobotsContract(t *testing.T)      { storetest.Robots(t, NewMem()) }
+func TestMem_TokenNoticeContract(t *testing.T) { storetest.TokenNotice(t, NewMem()) }
 
 var _ storetest.FindingStore = (*Mem)(nil)
 

@@ -127,3 +127,25 @@ type RobotStore interface {
 	// the new token.
 	RotateToken(ctx context.Context, userID, oldID int64, nt NewToken, graceUntil time.Time) (int64, error)
 }
+
+// ExpiryNoticeLead is how long before a robot token expires the admins are
+// told (once).
+const ExpiryNoticeLead = 14 * 24 * time.Hour
+
+// ExpiringToken is a robot token the expiry notice is about.
+type ExpiringToken struct {
+	TokenID   int64
+	TokenName string
+	RobotID   int64
+	Robot     string
+	ExpiresAt time.Time
+}
+
+// TokenNoticeStore backs the expiry notice (spec §5.6).
+type TokenNoticeStore interface {
+	// ExpiringRobotTokens lists live robot tokens expiring in (now, before]
+	// without a notice yet; rotated and revoked tokens and disabled robots
+	// are left out.
+	ExpiringRobotTokens(ctx context.Context, now, before time.Time) ([]ExpiringToken, error)
+	MarkTokenExpiryNotice(ctx context.Context, tokenID int64, at time.Time) error
+}

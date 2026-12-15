@@ -108,6 +108,7 @@ Go fetches `golang.org/x/...` (with `GOPROXY=direct`) from
 | `TULLI_WEB_SECURE_COOKIES` | — | `false` | set `true` when the web port is behind TLS |
 | `TULLI_WEB_TRUST_PROXY` | — | `false` | `true` behind a reverse proxy: the login rate limit and audit log use the client address the proxy appends to `X-Forwarded-For`. Only when every request comes through that proxy |
 | `TULLI_OIDC_SECRETS_DIR` | — | `/run/secrets` | where `file:` secret references of sign-in providers are read (§5.4); `env:` references must start with `TULLI_OIDC_SECRET_` |
+| `TULLI_TOKEN_NOTICE_INTERVAL` | — | `1h` | how often tulli looks for robot tokens that expire within 14 days and tells the admins (mail and the `token.expiring` webhook event), once per token (§5.6). `0` = off |
 | `TULLI_OIDC_SWEEP_INTERVAL` | — | `1h` | how often the sign-in window sweep runs (§5.4): accounts with no sign-in through their provider within its `max_signin_age` are disabled, and people are mailed 7 days before. `0` = off |
 
 `tullictl`, the admin CLI, reads `TULLI_URL` and `TULLI_TOKEN`. Scripts should
@@ -189,6 +190,9 @@ name, an owner/purpose description and a role.
 - **No web sign-in:** a robot never signs in to the web UI.
 - **Tokens must expire,** within 1 to 365 days (default 90). "Never" is
   refused for robots on every path.
+- **Before a token expires:** 14 days ahead, every admin with an email gets a
+  mail, and webhooks subscribed to `token.expiring` get the event. This
+  happens once per token, and never for a rotated or revoked token.
 - **Rotate** issues a new token with the same name, scopes and lifetime. The
   old one keeps working for a grace period (default 24 hours, at most 168;
   0 stops it at once), so the CI secret can be swapped without a failed run.
@@ -269,6 +273,8 @@ Each one gets the events it subscribes to:
   by login; email addresses are not sent);
 - `triage.pending`: a scan added findings to the review queue, or upstream
   moved a tag that now waits for a reviewer;
+- `token.expiring`: a robot token expires within 14 days (robot, token name,
+  date; never the secret);
 - `audit`: every audit record (sign-ins, blocks, waivers, token and user
   changes, ...) with its ECS fields. Not preselected: it is noisy in a chat
   room, and meant for a SIEM or log collector. stdout and

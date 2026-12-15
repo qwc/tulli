@@ -39,15 +39,16 @@ const (
 	TypeQuarantine    = "quarantine"
 	TypeTriagePending = "triage.pending"
 	TypeAudit         = "audit"
+	TypeTokenExpiring = "token.expiring" // a robot token expires soon (§5.6)
 	TypeTest          = "test"
 )
 
 // EventTypes lists the subscribable event types.
-var EventTypes = []string{TypeQuarantine, TypeTriagePending, TypeAudit}
+var EventTypes = []string{TypeQuarantine, TypeTriagePending, TypeTokenExpiring, TypeAudit}
 
 // DefaultEventTypes is what a new webhook form preselects: audit is opt-in,
 // since it is noisy in a chat room.
-var DefaultEventTypes = []string{TypeQuarantine, TypeTriagePending}
+var DefaultEventTypes = []string{TypeQuarantine, TypeTriagePending, TypeTokenExpiring}
 
 // Webhook is one configured sink (a webhooks row).
 type Webhook struct {

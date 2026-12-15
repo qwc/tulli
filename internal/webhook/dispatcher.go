@@ -207,6 +207,13 @@ func (d *Dispatcher) TriageHeld(ctx context.Context, u core.RefUpdate) error {
 	return err
 }
 
+// TokenExpiring emits token.expiring for a robot token that runs out soon
+// (spec §5.6; tokennotice.Emitter).
+func (d *Dispatcher) TokenExpiring(ctx context.Context, data TokenExpiringData) error {
+	_, err := d.Emit(ctx, TokenExpiringEvent(data, d.base(), d.now()), 0)
+	return err
+}
+
 // SendTest enqueues a test event for one webhook, whether or not it is
 // enabled, and returns the event ID.
 func (d *Dispatcher) SendTest(ctx context.Context, h Webhook) (string, error) {

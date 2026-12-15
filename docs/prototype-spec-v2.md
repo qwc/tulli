@@ -471,6 +471,8 @@ the text formats render a one-line summary plus a link to the web UI
   new findings to the review queue (counts by severity, not one event per
   CVE; Trivy can report hundreds), and one per moved tag held for triage
   (§8.9).
+- `token.expiring`: a robot token expires within 14 days (§5.6): `robot_id`,
+  `robot`, `token_id`, `token` (its name), `expires_at`, `days_left`.
 - `audit`: the audit stream (§5.1, *Logging*) pushed out, one event per record,
   `data` = the ECS fields. Opt-in per webhook; it is noisy in a chat room.
   Records are handed over from the logger without waiting for the database:
@@ -1225,6 +1227,15 @@ name, token id and name, expiry; never the secret). `tokens.expiry_notice_at`
 records that the notice went out. A token that was rotated (below) or
 revoked gets no notice. A sweep runs hourly; the interval is
 `TULLI_TOKEN_NOTICE_INTERVAL`.
+Details (PR 3):
+- Recipients are active human admins with an email.
+- A disabled robot's tokens get no notice.
+- A token is marked once its notice is handed on. If the webhook event
+  cannot be enqueued, the token is left for the next run. A failed mail is
+  logged and not retried: the event went out through the durable outbox,
+  and the robot page shows "expiring soon".
+- The event is preselected for new webhooks (priority `default`, link to the
+  robot page).
 
 **Rotation.** `POST /api/robots/{id}/tokens/{tid}/rotate`
 `{"grace_hours": 24}` issues a new token with the same name and scopes and

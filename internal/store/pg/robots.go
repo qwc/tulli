@@ -117,3 +117,21 @@ func (s *Store) RotateToken(ctx context.Context, userID, oldID int64, nt auth.Ne
 	}
 	return newID, tx.Commit(ctx)
 }
+
+var _ auth.TokenNoticeStore = (*Store)(nil)
+
+func (s *Store) ExpiringRobotTokens(ctx context.Context, now, before time.Time) ([]auth.ExpiringToken, error) {
+	rows, err := s.q.ExpiringRobotTokens(ctx, sqlc.ExpiringRobotTokensParams{ExpiresAt: pgTime(now), ExpiresAt_2: pgTime(before)})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]auth.ExpiringToken, len(rows))
+	for i, r := range rows {
+		out[i] = auth.ExpiringToken{TokenID: r.ID, TokenName: r.Name, RobotID: r.RobotID, Robot: r.Robot, ExpiresAt: ts(r.ExpiresAt)}
+	}
+	return out, nil
+}
+
+func (s *Store) MarkTokenExpiryNotice(ctx context.Context, tokenID int64, at time.Time) error {
+	return s.q.MarkTokenExpiryNotice(ctx, sqlc.MarkTokenExpiryNoticeParams{ID: tokenID, ExpiryNoticeAt: pgTime(at)})
+}

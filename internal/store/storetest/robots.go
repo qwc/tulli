@@ -220,3 +220,65 @@ func Robots(t *testing.T, s RobotStore) {
 		t.Fatalf("name not freed: %v", err)
 	}
 }
+
+// TokenNoticeStore is the expiry-notice surface (spec §5.6).
+type TokenNoticeStore interface {
+	RobotStore
+	auth.TokenNoticeStore
+}
+
+// TokenNotice checks which tokens are due for the expiry notice: live robot
+// tokens within the window without a notice; never rotated, revoked or
+// expired ones, a person's, or a disabled robot's; and only once.
+func TokenNotice(t *testing.T, s TokenNoticeStore) {
+	ctx := context.Background()
+	now := time.Now().Truncate(time.Second)
+	day := 24 * time.Hour
+	robot, err := s.CreateUser(ctx, auth.NewUser{Name: "notice-robot", Role: auth.RoleViewer, Kind: auth.KindRobot})
+	if err != nil {
+		t.Fatal(err)
+	}
+	off, _ := s.CreateUser(ctx, auth.NewUser{Name: "notice-off", Role: auth.RoleViewer, Kind: auth.KindRobot})
+	person, _ := s.CreateUser(ctx, auth.NewUser{Email: "notice@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	mk := func(uid int64, hash, name string, expires time.Time) int64 {
+		t.Helper()
+		id, err := s.CreateToken(ctx, auth.NewToken{UserID: uid, Hash: hash, Name: name, Scopes: []auth.Scope{auth.ScopeGit}, ExpiresAt: expires})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	due := mk(robot, "n-due", "due", now.Add(10*day))
+	edge := mk(robot, "n-edge", "edge", now.Add(14*day))
+	mk(robot, "n-later", "later", now.Add(15*day))
+	mk(robot, "n-never", "never", time.Time{})
+	mk(robot, "n-gone", "gone", now.Add(-time.Hour))
+	rev := mk(robot, "n-rev", "revoked", now.Add(5*day))
+	_, _ = s.RevokeToken(ctx, robot, rev, now)
+	rot := mk(robot, "n-rot", "rotated", now.Add(30*day))
+	if _, err := s.RotateToken(ctx, robot, rot, auth.NewToken{Hash: "n-rot2", Name: "rotated", Scopes: []auth.Scope{auth.ScopeGit},
+		ExpiresAt: now.Add(90 * day)}, now.Add(day)); err != nil {
+		t.Fatal(err)
+	}
+	mk(person, "n-person", "person", now.Add(3*day))
+	mk(off, "n-off", "off", now.Add(3*day))
+	_ = s.DisableUser(ctx, off, auth.DisabledByAdmin, now)
+
+	got, err := s.ExpiringRobotTokens(ctx, now, now.Add(auth.ExpiryNoticeLead))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 2 || got[0].TokenID != due || got[1].TokenID != edge {
+		t.Fatalf("due = %+v, want tokens %d and %d", got, due, edge)
+	}
+	if got[0].Robot != "notice-robot" || got[0].RobotID != robot || got[0].TokenName != "due" || !got[0].ExpiresAt.Equal(now.Add(10*day)) {
+		t.Errorf("due[0] = %+v", got[0])
+	}
+	if err := s.MarkTokenExpiryNotice(ctx, due, now); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = s.ExpiringRobotTokens(ctx, now, now.Add(auth.ExpiryNoticeLead))
+	if len(got) != 1 || got[0].TokenID != edge {
+		t.Fatalf("after the notice: %+v, want only %d", got, edge)
+	}
+}

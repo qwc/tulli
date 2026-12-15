@@ -471,6 +471,19 @@ FOR UPDATE;
 -- name: MarkTokenRotated :exec
 UPDATE tokens SET rotated_to = $2, expires_at = $3 WHERE id = $1;
 
+-- name: ExpiringRobotTokens :many
+-- Live robot tokens expiring before $2 that got no notice yet: not revoked,
+-- not rotated, owner not disabled.
+SELECT t.id, t.name, t.expires_at, u.id AS robot_id, u.name AS robot
+FROM tokens t JOIN users u ON u.id = t.user_id
+WHERE u.kind = 'robot' AND u.disabled_at IS NULL
+  AND t.revoked_at IS NULL AND t.rotated_to IS NULL AND t.expiry_notice_at IS NULL
+  AND t.expires_at IS NOT NULL AND t.expires_at > $1 AND t.expires_at <= $2
+ORDER BY t.expires_at, t.id;
+
+-- name: MarkTokenExpiryNotice :exec
+UPDATE tokens SET expiry_notice_at = $2 WHERE id = $1;
+
 -- ── Webhooks (spec §5.2) ──
 
 -- name: ListWebhooks :many

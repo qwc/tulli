@@ -163,3 +163,41 @@ func (m *Mem) RotateToken(_ context.Context, userID, oldID int64, nt auth.NewTok
 	old.info.RotatedTo = m.nextTok
 	return m.nextTok, nil
 }
+
+var _ auth.TokenNoticeStore = (*Mem)(nil)
+
+func (m *Mem) ExpiringRobotTokens(_ context.Context, now, before time.Time) ([]auth.ExpiringToken, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []auth.ExpiringToken
+	for _, t := range m.tokens {
+		a, ok := m.users[t.userID]
+		if !ok || a.Kind != auth.KindRobot || a.Disabled != "" {
+			continue
+		}
+		i := t.info
+		if !i.RevokedAt.IsZero() || i.RotatedTo != 0 || !t.noticeAt.IsZero() || i.ExpiresAt.IsZero() ||
+			!i.ExpiresAt.After(now) || i.ExpiresAt.After(before) {
+			continue
+		}
+		out = append(out, auth.ExpiringToken{TokenID: i.ID, TokenName: i.Name, RobotID: a.UserID, Robot: a.Name, ExpiresAt: i.ExpiresAt})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].ExpiresAt.Equal(out[j].ExpiresAt) {
+			return out[i].ExpiresAt.Before(out[j].ExpiresAt)
+		}
+		return out[i].TokenID < out[j].TokenID
+	})
+	return out, nil
+}
+
+func (m *Mem) MarkTokenExpiryNotice(_ context.Context, tokenID int64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, t := range m.tokens {
+		if t.info.ID == tokenID {
+			t.noticeAt = at
+		}
+	}
+	return nil
+}

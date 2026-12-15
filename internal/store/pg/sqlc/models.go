@@ -272,17 +272,18 @@ type SsoLinkMark struct {
 }
 
 type Token struct {
-	ID           int64
-	UserID       int64
-	TokenHash    string
-	AddedAt      pgtype.Timestamptz
-	Name         string
-	Scopes       []string
-	LastUsedAt   pgtype.Timestamptz
-	ExpiresAt    pgtype.Timestamptz
-	RevokedAt    pgtype.Timestamptz
-	RotatedTo    *int64
-	LifetimeDays *int32
+	ID             int64
+	UserID         int64
+	TokenHash      string
+	AddedAt        pgtype.Timestamptz
+	Name           string
+	Scopes         []string
+	LastUsedAt     pgtype.Timestamptz
+	ExpiresAt      pgtype.Timestamptz
+	RevokedAt      pgtype.Timestamptz
+	RotatedTo      *int64
+	LifetimeDays   *int32
+	ExpiryNoticeAt pgtype.Timestamptz
 }
 
 type TotpRecoveryCode struct {

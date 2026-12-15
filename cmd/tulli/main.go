@@ -42,6 +42,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/sshsrv"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/store/pg"
+	"codeberg.org/qwc/tulli/internal/tokennotice"
 	"codeberg.org/qwc/tulli/internal/totp"
 	"codeberg.org/qwc/tulli/internal/web"
 	"codeberg.org/qwc/tulli/internal/webhook"
@@ -69,6 +70,7 @@ type backend interface {
 	oidc.WindowStore
 	aireview.Store
 	aireview.WaiveStore
+	auth.TokenNoticeStore
 }
 
 func envOr(key, def string) string {
@@ -387,6 +389,14 @@ func run(log *slog.Logger, cfg runConfig) int {
 		go oidc.NewSweeper(st, mailer, opSettings.PublicWebURL, log).RunSweep(sigCtx, every)
 	} else {
 		log.Warn("OIDC sign-in window sweep off (TULLI_OIDC_SWEEP_INTERVAL=0): people who leave keep their tokens until an admin disables them")
+	}
+
+	// Robot token expiry notice (spec §5.6): admins hear 14 days before a
+	// robot token expires, by mail and the token.expiring webhook event.
+	if every := envDuration("TULLI_TOKEN_NOTICE_INTERVAL", time.Hour); every > 0 {
+		go tokennotice.New(st, mailer, hooks, opSettings.PublicWebURL, log).Run(sigCtx, every)
+	} else {
+		log.Warn("robot token expiry notice off (TULLI_TOKEN_NOTICE_INTERVAL=0)")
 	}
 
 	// Web/API surface (stage 6b): the single writer of human intents, on its own

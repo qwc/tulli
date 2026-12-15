@@ -1022,6 +1022,27 @@ create; 15 mutants killed.
     edits robots);
   - the store contract on Mem and real PG.
 
+**Robot token expiry notice (spec §5.6, #2, PR 3 of 3).**
+- Migration 00026: `tokens.expiry_notice_at`.
+- `auth.TokenNoticeStore` (`ExpiringRobotTokens(now, before)`,
+  `MarkTokenExpiryNotice`) on Mem and PG. It returns live robot tokens of
+  enabled robots, not rotated, without a notice.
+- `internal/tokennotice`: `Notifier.Sweep` runs 14 days ahead. For each
+  token it sends the webhook event (failure leaves the token for the next
+  run), mails each active human admin with an email (failure is logged), and
+  marks the token. `Run` loops on `TULLI_TOKEN_NOTICE_INTERVAL` (default
+  `1h`, `0` = off), wired in `cmd/tulli` with the dispatcher.
+- `webhook`: `token.expiring` (`TokenExpiringData`, `TokenExpiringEvent`,
+  `Dispatcher.TokenExpiring`), subscribable and preselected.
+- Tests:
+  - store contract on Mem and real PG: the window edge (14 days in, 15 out),
+    never, expired, revoked, rotated, a person's, a disabled robot's, once;
+  - the sweep: only active human admins mailed, contents, no secret or hash
+    in mail or event, once, 14 not 15 days ahead, webhook failure retried,
+    mail failure not repeated, without a public URL, a name cannot add mail
+    lines, nothing configured;
+  - the event: one line, link, data, subscribable.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

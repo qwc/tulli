@@ -947,6 +947,56 @@ func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesPa
 	return result.RowsAffected(), nil
 }
 
+const expiringRobotTokens = `-- name: ExpiringRobotTokens :many
+SELECT t.id, t.name, t.expires_at, u.id AS robot_id, u.name AS robot
+FROM tokens t JOIN users u ON u.id = t.user_id
+WHERE u.kind = 'robot' AND u.disabled_at IS NULL
+  AND t.revoked_at IS NULL AND t.rotated_to IS NULL AND t.expiry_notice_at IS NULL
+  AND t.expires_at IS NOT NULL AND t.expires_at > $1 AND t.expires_at <= $2
+ORDER BY t.expires_at, t.id
+`
+
+type ExpiringRobotTokensParams struct {
+	ExpiresAt   pgtype.Timestamptz
+	ExpiresAt_2 pgtype.Timestamptz
+}
+
+type ExpiringRobotTokensRow struct {
+	ID        int64
+	Name      string
+	ExpiresAt pgtype.Timestamptz
+	RobotID   int64
+	Robot     string
+}
+
+// Live robot tokens expiring before $2 that got no notice yet: not revoked,
+// not rotated, owner not disabled.
+func (q *Queries) ExpiringRobotTokens(ctx context.Context, arg ExpiringRobotTokensParams) ([]ExpiringRobotTokensRow, error) {
+	rows, err := q.db.Query(ctx, expiringRobotTokens, arg.ExpiresAt, arg.ExpiresAt_2)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ExpiringRobotTokensRow
+	for rows.Next() {
+		var i ExpiringRobotTokensRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Name,
+			&i.ExpiresAt,
+			&i.RobotID,
+			&i.Robot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const findingsForRef = `-- name: FindingsForRef :many
 SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise, shape
 FROM findings WHERE repo_id = $1 AND ref = $2
@@ -2603,6 +2653,20 @@ UPDATE repos SET deleted_at = NOW() WHERE id = $1
 // Record removal intent (#24). The reconciler prunes + hard-deletes on its sweep.
 func (q *Queries) MarkRepoDeleted(ctx context.Context, id int64) error {
 	_, err := q.db.Exec(ctx, markRepoDeleted, id)
+	return err
+}
+
+const markTokenExpiryNotice = `-- name: MarkTokenExpiryNotice :exec
+UPDATE tokens SET expiry_notice_at = $2 WHERE id = $1
+`
+
+type MarkTokenExpiryNoticeParams struct {
+	ID             int64
+	ExpiryNoticeAt pgtype.Timestamptz
+}
+
+func (q *Queries) MarkTokenExpiryNotice(ctx context.Context, arg MarkTokenExpiryNoticeParams) error {
+	_, err := q.db.Exec(ctx, markTokenExpiryNotice, arg.ID, arg.ExpiryNoticeAt)
 	return err
 }
 

@@ -46,4 +46,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("AIReviews", func(t *testing.T) { storetest.AIReviews(t, s) })
 	t.Run("AIAutoWaive", func(t *testing.T) { storetest.AIAutoWaive(t, s) })
 	t.Run("Robots", func(t *testing.T) { storetest.Robots(t, s) })
+	t.Run("TokenNotice", func(t *testing.T) { storetest.TokenNotice(t, s) })
 }

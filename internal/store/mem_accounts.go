@@ -196,8 +196,9 @@ func (m *Mem) ListExternalUsers(_ context.Context, provider string) ([]auth.Exte
 // Scoped tokens (§5.1).
 
 type memToken struct {
-	userID int64
-	info   auth.TokenInfo
+	userID   int64
+	info     auth.TokenInfo
+	noticeAt time.Time // expiry notice sent (§5.6)
 }
 
 var _ auth.TokenStore = (*Mem)(nil)
