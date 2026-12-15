@@ -173,19 +173,32 @@ TLS-inspecting proxy are covered in **[docs/running.md](docs/running.md)**.
 tulli is a **working prototype**: a single read-only Go binary (clone and fetch
 only, never push) serving git over HTTP and SSH, with Postgres for state.
 
-**Built:** transparent lazy mirroring · repo- and ref-level quarantine ·
-gitleaks fast lane with fail-open-once · Trivy SBOM/CVE deep lane with a triage
-queue · manual blocks and waivers with full provenance · SSH-key and token
-identity with roles (viewer / reviewer / admin) · per-user audit trail ·
-notifying affected users (log sink for now) · staged upstream refresh: new
-commits are scanned and held back for a cooldown (72 h by default) before
-they are served, and a moved release tag waits for a human · web UI, JSON API
-and the `tullictl` CLI · Docker image and compose stack · CI.
+**Built:**
+- **Mirroring and quarantine:** transparent lazy mirroring · repo- and
+  ref-level quarantine · staged upstream refresh: new commits are scanned and
+  held back for a cooldown (72 h by default) before they are served, and a
+  moved release tag waits for a human.
+- **Scanning and review:** gitleaks fast lane with fail-open-once (upstream
+  cannot hide a secret with `gitleaks:allow`) · Trivy SBOM/CVE deep lane ·
+  one triage queue for secrets, CVEs and held tags, grouped by repo, with
+  filters and bulk decisions · manual blocks and waivers with full
+  provenance.
+- **Accounts and sign-in:** local accounts with passwords, LDAP (with group
+  sync), OIDC / OAuth2 sign-in (Entra ID, Google, GitHub, Forgejo) with a
+  sign-in window that retires stale accounts, TOTP two-factor sign-in with an
+  optional policy · SSH keys and scoped tokens (a fetch-only `git` scope per
+  machine) · roles (viewer / reviewer / admin).
+- **Telling people:** mail to whoever fetched a quarantined repo · webhooks
+  to Matrix, ntfy, Microsoft Teams or signed JSON · a structured audit log
+  (ECS), also as a webhook feed.
+- **Running it:** runtime settings an admin changes in the UI or API without a
+  restart · a `/setup` page with copy-paste git configuration · web UI, JSON
+  API and the `tullictl` CLI · Docker image (amd64 and arm64), compose stack,
+  CI.
 
-**Next:** LDAP/OIDC sign-in, first-class robot users, per-repo access control,
-real notification channels (mail / webhook), and hardening before production
-use. See the
-[issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
+**Next:** less gitleaks noise from placeholders and docs (#57), first-class
+robot users, per-repo access control, and hardening before production use.
+See the [issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
 
 ## Documentation
 
