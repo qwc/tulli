@@ -1361,10 +1361,12 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
     finding that is neither waived nor confirmed. Decisions:
     *false positive* → a waiver (the leak override above; the ref serves
     again), or *confirmed* → an **acknowledgement**: "yes, a real secret"
-    with a reason (e.g. "rotated 2026-12-12"). Acknowledging changes no
-    verdict, the ref stays quarantined (only rewriting history lifts a secret
-    block, §6.7); it only takes the leak out of the queue and shows the
-    reason on the repo page. An acknowledgement is an addressable object:
+    with a reason (e.g. "rotated 2026-12-12"). For a HIGH secret,
+    acknowledging changes no verdict, the ref stays quarantined (only
+    rewriting history lifts a secret block, §6.7); it only takes the leak out
+    of the queue and shows the reason on the repo page. A secret below HIGH
+    (#57, below) blocks once acknowledged, and undoing the acknowledgement
+    lifts that block again. An acknowledgement is an addressable object:
     `GET/POST /api/repos/{id}/acks`, `DELETE /api/repos/{id}/acks/{ackID}`
     (undo puts the leak back in the queue). Keyed like a waiver (`leak:<id>`
     or the fingerprint), one per key and repo; posting again updates the
@@ -1483,13 +1485,24 @@ Both lists are runtime settings (§5.3), with API, UI and `tullictl`:
 
 | Key | Type | Env | Default |
 |---|---|---|---|
-| `secret_placeholders` | list of words, each 4–100 characters, at most 200 | `TULLI_SECRET_PLACEHOLDERS` | the built-in list |
+| `secret_placeholders` | list of words, each 4–100 characters (2 with a symbol), at most 200 | `TULLI_SECRET_PLACEHOLDERS` | the built-in list |
 | `secret_downgrade_paths` | subset of `docs`, `example`, `test`, `vendor`; may be empty | `TULLI_SECRET_DOWNGRADE_PATHS` | `docs,example,test` |
 
 A stored list replaces the default as a whole (the settings page shows the
-full list to edit); reset goes back to it. Words under 4 characters are
-refused: a word like `a` would silence nearly everything. `code` cannot be
-downgraded.
+full list to edit); reset goes back to it; `none` is the empty list. A word
+needs at least 4 characters, or 2 when it holds a character a base62 or hex
+token cannot (`${`, `{{`): a word like `a` would silence nearly everything.
+`code` cannot be downgraded. The built-in words: `example`, `sample`,
+`placeholder`, `changeme`, `change_me`, `change-me`, `replaceme`,
+`replace_me`, `replace-me`, `your`, `dummy`, `redacted`, `xxxxx`, `*****`,
+`${`, `{{`.
+
+**Confirming blocks.** A reviewer's confirmation (an acknowledgement, §6.6
+triage) of a secret below HIGH makes it block like a HIGH one, on every ref
+it is on, until the confirmation is undone; a waiver still wins. So a real
+key found in `docs/` is quarantined as soon as someone says so. Promotion of
+staged updates (§8.9) follows the verdict, so an unconfirmed MEDIUM or LOW
+hit does not hold an update back.
 
 **Rules apply when a finding is scanned.** Severity and reason are stored
 with the finding (`findings.noise`), so changing a rule never silently
