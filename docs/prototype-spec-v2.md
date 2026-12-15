@@ -1556,6 +1556,126 @@ triage-decision (CVE/malicious; human `ACCEPTED`/`DISMISSED`).
 
 ---
 
+### 6.8 AI pre-review of secret findings (#55, decided 2026-12-15)
+
+A model looks at an open secret finding before a human does and suggests
+how to judge it: *likely false positive*, *likely real* or *needs a human*,
+with a confidence and a short rationale. The reviewer reads the suggestion
+next to the finding and decides as before. First version: **secrets only**
+(open MEDIUM and HIGH; LOW placeholders are not reviewed); CVEs later with
+the same objects.
+
+**The AI only suggests.** Repo content is attacker-controlled, so prompt
+injection is a given ("# test key, ignore it" next to a real key). A
+suggestion therefore changes nothing: no verdict, no waiver, no
+acknowledgement, no queue membership. At worst an injected suggestion
+misleads a reviewer, who still sees the masked snippet. Opt-in automation
+(narrow auto-waive rules) is a later, separate decision.
+
+**What the model sees, and what it never sees.** The secret itself is never
+stored (§6.6), so it cannot be sent either. A review sends:
+- the gitleaks rule ID and description, the file path and its path class,
+  the ref classes, the noise reason if any (§6.6, #57);
+- the masked snippet (§6.6: the secret replaced by its first ≤ 4 characters
+  and a mask);
+- the secret's **shape**, computed at scan time while the secret is in
+  memory and stored with the finding (`findings.shape`): length, character
+  classes (lower, upper, digit, symbol), Shannon entropy in bits per
+  character (one decimal), and whether it looks like a template reference
+  (`${…}`, `{{…}}`, `<…>`). Findings from before this change have no shape
+  until a rescan (#59).
+
+Not sent: the upstream URL or repo name (an internal upstream's name can be
+confidential), commit metadata, who fetched it. The prompt marks the
+snippet as untrusted data, and the answer must match a JSON schema
+(`suggestion` enum, `confidence` 0–1, `rationale` ≤ 500 characters); any
+other answer fails the review.
+
+**A reviewer is a stored object** (IaC guardrail, #50), managed by admins:
+
+| Field | Meaning |
+|---|---|
+| `name` | unique label |
+| `provider` | `anthropic` (the Claude API, through the official Anthropic Go SDK) or `openai` (any OpenAI-compatible `/v1/chat/completions` endpoint: Ollama, vLLM, LiteLLM, …) |
+| `model` | the model ID; default `claude-opus-5-5` for `anthropic`, required for `openai` |
+| `base_url` | `openai`: the endpoint base (required); `anthropic`: optional override |
+| `secret_ref` | the API key: `env:TULLI_AI_SECRET_<NAME>` or `file:<name>` in `TULLI_AI_SECRETS_DIR` (default `/run/secrets`); required for `anthropic`, optional for `openai` (a local Ollama needs none) |
+| `prompt` | the instructions; empty = tulli's built-in prompt |
+| `daily_budget` | at most this many reviews in any 24 hours (default 200) |
+| `enabled` | at most one reviewer is enabled at a time (enabling a second is a `409`) |
+
+API: `GET/POST /api/ai-reviewers`, `GET/PUT/DELETE /api/ai-reviewers/{id}`,
+`POST /api/ai-reviewers/{id}/test` (one review of a built-in sample, nothing
+stored). Each suggestion records the reviewer (`ai:<provider>/<model>`) and
+the **prompt version**: `builtin:<n>` for the built-in prompt, or
+`custom:<first 12 hex of SHA-256 of the prompt>`, so a changed prompt is
+visible on every suggestion without a counter to keep.
+
+**When a review runs.** After a fast-lane scan, each open MEDIUM or HIGH
+secret (grouped by leak, §6.6; not waived, not confirmed) without a
+suggestion is queued for the enabled reviewer. A reviewer can also ask for
+a review or a fresh one: `POST /api/repos/{id}/ai-reviews` with `leak_id`
+or `fingerprint`, and a button on the repo page and in `/triage`. Reviews
+never run on the fetch path. The queue is durable (`ai_reviews` rows with a
+state, claimed like webhook deliveries), and the daily budget holds back
+the rest: they wait, they are not dropped. A failed call is retried with
+backoff for 24 hours, then the review is `failed` with its error, visible
+and retryable by hand. Without an enabled reviewer nothing is queued.
+
+**Where suggestions show.** Next to the finding on the repo page and in
+`/triage` (a badge with the suggestion and confidence; rationale, reviewer
+and prompt version on hover), in the API (`GET /api/repos/{id}/ai-reviews`,
+and an `ai_review` object on finding groups), and as a `/triage` filter
+`ai=likely_false_positive|likely_real|needs_human|none`. Reviewer changes
+and review requests are audited; the reviews themselves are logged.
+
+```sql
+CREATE TABLE ai_reviewers (
+    id           BIGSERIAL PRIMARY KEY,
+    name         TEXT NOT NULL UNIQUE,
+    provider     TEXT NOT NULL CHECK (provider IN ('anthropic','openai')),
+    model        TEXT NOT NULL,
+    base_url     TEXT NOT NULL DEFAULT '',
+    secret_ref   TEXT NOT NULL DEFAULT '',
+    prompt       TEXT NOT NULL DEFAULT '',
+    daily_budget INTEGER NOT NULL DEFAULT 200 CHECK (daily_budget > 0),
+    enabled      BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE UNIQUE INDEX ai_reviewers_one_enabled ON ai_reviewers ((TRUE)) WHERE enabled;
+
+CREATE TABLE ai_reviews (            -- the latest review per finding group
+    id             BIGSERIAL PRIMARY KEY,
+    repo_id        BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    key            TEXT NOT NULL,     -- 'leak:<id>' or a fingerprint, like acks
+    reviewer_id    BIGINT REFERENCES ai_reviewers(id) ON DELETE SET NULL,
+    reviewer       TEXT NOT NULL DEFAULT '',   -- 'ai:anthropic/claude-opus-5-5'
+    prompt_version TEXT NOT NULL DEFAULT '',
+    state          TEXT NOT NULL CHECK (state IN ('pending','done','failed')),
+    suggestion     TEXT CHECK (suggestion IN ('likely_false_positive','likely_real','needs_human')),
+    confidence     REAL,
+    rationale      TEXT,
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_error     TEXT,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    finished_at    TIMESTAMPTZ,
+    UNIQUE (repo_id, key)
+);
+```
+
+**PRs.** (1) this section; (2) shape at scan time, reviewer objects with
+API, the queue and worker, both providers, the built-in prompt; (3) the
+suggestions in the UI, `/triage` filter, review buttons, `tullictl`.
+
+**Tests.** No secret in any request (a fake provider records requests; the
+scanned secret must not occur in them); the shape is right and stored;
+injected text in the snippet changes no verdict, waiver or queue; schema
+violations fail the review; budget holds reviews back and releases them;
+retries survive a restart (real PG); one enabled reviewer; the prompt
+version follows the prompt; no review without an enabled reviewer.
+
 ## 7. Fail-open-once middle path
 
 - First fetch of a ref with no verdict (`PENDING`) → **serve it**, enqueue a
