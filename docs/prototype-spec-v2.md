@@ -1453,6 +1453,50 @@ copy needs its own waiver. tulli therefore recognises the *secret* (the leak):
   is provably gone by the scanner's current judgement); a failed scan or
   attribution changes nothing.
 
+**Less noise: placeholders and docs (#57, decided 2026-12-15).** On real
+repos many gitleaks hits are placeholders, doc strings and test fixtures.
+Each one quarantined a ref and cost a reviewer a click. tulli now classifies
+every secret hit at scan time, with its own rules applied to gitleaks'
+report (gitleaks keeps its built-in rules; no TOML is rendered, and nothing
+from the scanned repo is read, as above):
+1. **Placeholder → LOW, inert.** The secret contains, case ignored, one of
+   the words in `secret_placeholders` (`example`, `changeme`, `your-api-key`,
+   `xxxxx`, `${`, …; vendor example keys like AWS's `AKIAIOSFODNN7EXAMPLE`
+   contain `example`). The finding is stored with severity LOW and reason
+   `placeholder:<word>`: no quarantine, not in the triage queue, but listed on
+   the repo page (filter *placeholders*) so the rules can be checked and
+   tuned. Upstream cannot use this to hide a real key: it would have to
+   change the key itself.
+2. **Docs, examples, tests → MEDIUM, triage.** Otherwise, if the file's path
+   class (the categories above: code, vendor, test, example, docs) is in
+   `secret_downgrade_paths` (default `docs,example,test`), the finding is
+   MEDIUM with reason `path:<class>`: no auto-quarantine, but it stays an open
+   secret in `/triage` until a reviewer confirms it (which blocks) or waives
+   it. Real keys do get committed to docs and tests, so a path never drops a
+   finding. A fast-lane scan that adds such findings emits one
+   `triage.pending` event (§5.2), since no quarantine draws attention to them.
+   **Trade-off:** a real key under `docs/` is served until someone looks.
+   An occurrence of the same secret in code is still HIGH and quarantines.
+3. **Everything else → HIGH** and auto-quarantines, as before.
+
+Both lists are runtime settings (§5.3), with API, UI and `tullictl`:
+
+| Key | Type | Env | Default |
+|---|---|---|---|
+| `secret_placeholders` | list of words, each 4–100 characters, at most 200 | `TULLI_SECRET_PLACEHOLDERS` | the built-in list |
+| `secret_downgrade_paths` | subset of `docs`, `example`, `test`, `vendor`; may be empty | `TULLI_SECRET_DOWNGRADE_PATHS` | `docs,example,test` |
+
+A stored list replaces the default as a whole (the settings page shows the
+full list to edit); reset goes back to it. Words under 4 characters are
+refused: a word like `a` would silence nearly everything. `code` cannot be
+downgraded.
+
+**Rules apply when a finding is scanned.** Severity and reason are stored
+with the finding (`findings.noise`), so changing a rule never silently
+releases an existing quarantine, and the repo page shows why each finding
+got its severity. Existing findings change only through a full rescan of
+the repo (#59), which a reviewer starts on purpose.
+
 ### 6.7 Lifting a block: what persists, what waives
 
 One principle: **a block persists until its specific cause is provably gone, or a
