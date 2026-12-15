@@ -948,7 +948,7 @@ validates them; PR 2 (below) signs in through them.
   `tulli-stale` extension, and its sessions go to `refuseSession` (message,
   exit 1, never the gate).
 - `internal/httpsrv`: a stale token gets an ERR pkt-line at `info/refs` and
-  `403` elsewhere, never `401`. The HTTP warning is PR 5.
+  `403` elsewhere, never `401`. The HTTP warning is PR 5 (below).
 - Web: `page.Window`. The Account and Tokens pages state the rule; from 7
   days before the end, a banner on every page links to the provider's
   sign-in. The Users page names the `stale` state. Enabling a `stale` account
@@ -965,6 +965,33 @@ validates them; PR 2 (below) signs in through them.
   refused, re-enable on sign-in. The guard, once-per-window, the stale-only
   lookups, re-enable-only-stale, the SSH refusal path, the SSH warning, the
   HTTP explanation, the admin rule and `Soon` are mutation-checked.
+
+**The HTTP side-band warning (spec §5.4, PR 5 of 5).**
+- `internal/git/notice.go`: `NoticeWriter` wraps the response of a protocol
+  v2 `git-upload-pack` POST (`IsV2UploadPack`: `Git-Protocol` has
+  `version=2`) and inserts one band-2 pkt before the final flush of a
+  `fetch` response that has a `packfile` section. It parses only pkt-line
+  framing (section headers, delim, band bytes) and forwards bytes as they
+  come; in the pack section it holds a 4-byte length until it knows whether
+  it is the final flush. Anything unexpected switches it to pass-through;
+  `Finish` inserts the notice only if the final flush is held.
+- `internal/httpsrv`: `Notices` gains `GitWarning`. The lookup runs only for
+  a person's v2 upload-pack POST; the writer sits between the
+  `countingWriter` and the hand-off.
+- Tests: insertion after every section combination and for every split of
+  the stream into writes (whole, per byte, random); pass-through for ls-refs,
+  a negotiation round, ERR, band 3/4, delim or response-end in the pack, bad
+  lengths, unknown or double sections, `sideband-all`, bytes after the flush,
+  truncation at five points, v0/v1/GET/info/refs requests, non-200, other
+  content type, gzip, no lines, an over-long notice; streaming (at most 4
+  bytes held); line sanitising; `FuzzNoticeWriter` (output is the input, or
+  the input with the notice before its final flush, independent of the
+  split). Real git against `git http-backend`: a truncated response fails
+  with no notice. Real git through the whole stack: v2, quiet, shallow and
+  partial clones (plus the lazy blob fetch) warn and have the same objects
+  as a clone without it; v0/v1 clones, ls-remote, a no-op fetch and
+  anonymous clones get nothing. Eleven mutants of the writer and the wiring
+  are killed.
 ---
 
 ## 6. Testing

@@ -863,6 +863,25 @@ Details settled in the implementation (PR 4):
   credential helper to erase the token, and the same token works again after
   a sign-in.
 
+Details settled in the implementation (PR 5, the HTTP side-band writer,
+`git.NoticeWriter`):
+- It inserts only after the `packfile` section header, where every packet is
+  side-band. A negotiation round without a pack, `ls-refs`, an `ERR`, a band-3
+  error, `sideband-all` framing, a non-200 or compressed response, bytes after
+  the final flush or a response that ends early all pass through unchanged.
+- It streams: only the four bytes of a packet length inside the pack section
+  wait until the writer knows whether they are the final flush.
+- Over HTTP the warning therefore appears on a clone or a fetch that
+  transfers objects in protocol v2 (git's default since 2.26), including
+  shallow and partial clones, and on the lazy fetches of a partial clone. A
+  fetch with nothing new sends no `fetch` command and gets no warning;
+  protocol v0/v1 clients get none either. Both still get the UI, the mail
+  and, after the window, the refusal.
+- git prints band 2 even with `--quiet`, so the warning shows in quiet
+  clones and CI logs. That is the point; it lasts 7 days at most.
+- A newline or carriage return inside a warning line becomes a space, so a
+  line cannot forge further `remote:` lines.
+
 A person who uses only git, never the web UI, therefore has to sign in once a
 month. They are told where they look:
 - **In the UI:** the Account and Tokens pages state the rule and the date:

@@ -30,11 +30,16 @@ type Handoff interface {
 	Serve(w http.ResponseWriter, r *http.Request, repoPath, verb string)
 }
 
-// Notices explain a token whose owner the sign-in window disabled (spec
-// §5.4, implemented by *oidc.Notices). The warning before the window closes
-// needs a side-band writer over HTTP (a later PR).
+// Notices carry the sign-in window into git's output (spec §5.4,
+// implemented by *oidc.Notices).
 type Notices interface {
+	// StaleByToken: the explanation for a token whose owner the window
+	// disabled.
 	StaleByToken(ctx context.Context, token string) (msg string, ok bool)
+	// GitWarning: lines for userID before the window closes; nil for none.
+	// Over HTTP they ride a band-2 packet in a protocol v2 fetch response
+	// (git.NoticeWriter).
+	GitWarning(ctx context.Context, userID int64) []string
 }
 
 type Server struct {
@@ -161,7 +166,11 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 
 	s.log.Info("serve", "ref", ref.String(), "verb", verb, "service", r.URL.Query().Get("service"))
 	cw := &countingWriter{ResponseWriter: w}
-	s.backend.Serve(cw, r, adm.RepoPath, verb)
+	nw := git.NewNoticeWriter(cw, r, s.gitWarning(r, verb, id))
+	s.backend.Serve(nw, r, adm.RepoPath, verb)
+	if _, err := nw.Finish(); err != nil {
+		s.log.Debug("notice write failed", "ref", ref.String(), "err", err)
+	}
 	s.gate.FinishAudit(r.Context(), core.Access{
 		RepoID:   adm.RepoID,
 		UserID:   adm.UserID,
@@ -170,6 +179,17 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 		Bytes:    cw.n,
 		Scan:     adm.Scan,
 	})
+}
+
+// gitWarning is the sign-in window warning for this request, if it can
+// carry one: only a protocol v2 upload-pack POST by a person has a response
+// with side-band (git.NoticeWriter). Checked first so other requests cost no
+// lookup.
+func (s *Server) gitWarning(r *http.Request, verb string, id auth.Identity) []string {
+	if s.notices == nil || id.IsAnonymous() || verb != git.VerbUploadPack || !git.IsV2UploadPack(r) {
+		return nil
+	}
+	return s.notices.GitWarning(r.Context(), id.UserID)
 }
 
 // authenticate resolves the request's optional credential to an identity. No
