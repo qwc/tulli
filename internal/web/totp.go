@@ -14,6 +14,7 @@ import (
 	"rsc.io/qr"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/totp"
 )
 
@@ -76,31 +77,107 @@ func (s *Server) clearPending(w http.ResponseWriter) {
 }
 
 // pendingAccount is the account a valid pending cookie names: signed,
-// unexpired, at the account's current epoch, enabled, with TOTP still on.
-func (s *Server) pendingAccount(r *http.Request) (auth.Account, bool) {
+// unexpired, at the account's current epoch, enabled. step is what the
+// cookie is good for: the code form when TOTP is on, the forced setup when
+// the policy requires TOTP and it is off; with neither it is good for
+// nothing.
+func (s *Server) pendingAccount(r *http.Request) (a auth.Account, step nextStep, ok bool) {
 	c, err := r.Cookie(pendingCookieName)
 	if err != nil {
-		return auth.Account{}, false
+		return auth.Account{}, stepNone, false
 	}
 	uid, epoch, ok := s.pending.verify(c.Value)
 	if !ok || uid <= 0 {
-		return auth.Account{}, false
+		return auth.Account{}, stepNone, false
 	}
-	a, ok, err := s.store.AccountByID(r.Context(), uid)
+	a, ok, err = s.store.AccountByID(r.Context(), uid)
 	if err != nil || !ok || a.SessionEpoch != epoch || a.Disabled != "" || a.Kind != auth.KindHuman {
-		return auth.Account{}, false
+		return auth.Account{}, stepNone, false
 	}
-	if _, on, err := s.store.TOTPByUser(r.Context(), uid); err != nil || !on {
-		return auth.Account{}, false
+	step, err = s.nextStep(r.Context(), a)
+	if err != nil || step == stepNone {
+		return auth.Account{}, stepNone, false
 	}
-	return a, true
+	return a, step, true
 }
 
-// needsSecondStep reports whether a sign-in of a must continue to the code
-// form.
-func (s *Server) needsSecondStep(ctx context.Context, a auth.Account) (bool, error) {
+// nextStep is what a sign-in needs after the password (§5.5).
+type nextStep int
+
+const (
+	stepNone  nextStep = iota // the password is enough
+	stepCode                  // TOTP is on: the code form
+	stepSetup                 // the policy requires TOTP and it is off: set it up first
+)
+
+func (s *Server) nextStep(ctx context.Context, a auth.Account) (nextStep, error) {
 	_, on, err := s.store.TOTPByUser(ctx, a.UserID)
-	return on, err
+	switch {
+	case err != nil:
+		return stepNone, err
+	case on:
+		return stepCode, nil
+	case s.totpRequired(a):
+		return stepSetup, nil
+	}
+	return stepNone, nil
+}
+
+// totpPolicy is the totp_required setting (off without runtime settings).
+func (s *Server) totpPolicy() string {
+	if p, ok := s.settings.(interface{ TOTPRequired() string }); ok {
+		return p.TOTPRequired()
+	}
+	return settings.TOTPRequiredOff
+}
+
+// totpRequired reports whether the policy requires TOTP for a.
+func (s *Server) totpRequired(a auth.Account) bool {
+	if !passwordAccount(a) {
+		return false
+	}
+	switch s.totpPolicy() {
+	case settings.TOTPRequiredEveryone:
+		return true
+	case settings.TOTPRequiredAdmins:
+		return a.Role == auth.RoleAdmin
+	}
+	return false
+}
+
+// stepPath is where a pending sign-in continues.
+func stepPath(step nextStep) string {
+	if step == stepSetup {
+		return "/login/totp/setup"
+	}
+	return "/login/totp"
+}
+
+// startPending continues a sign-in whose password was right at the step it
+// needs, with a pending cookie instead of a session.
+func (s *Server) startPending(w http.ResponseWriter, r *http.Request, a auth.Account, step nextStep) {
+	s.setPending(w, a.UserID, a.SessionEpoch)
+	http.Redirect(w, r, stepPath(step), http.StatusSeeOther)
+}
+
+// leavePending sends a request that is not at its step elsewhere: to the
+// step the pending cookie is good for, or back to the sign-in.
+func (s *Server) leavePending(w http.ResponseWriter, r *http.Request, step nextStep, ok bool) {
+	if ok {
+		http.Redirect(w, r, stepPath(step), http.StatusSeeOther)
+		return
+	}
+	s.clearPending(w)
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+// landing is where a completed sign-in goes: /setup for someone who cannot
+// fetch yet (no token, no key), else the start page.
+func (s *Server) landing(ctx context.Context, uid int64) string {
+	if has, err := s.store.HasLiveCredentials(ctx, uid); err == nil && !has {
+		return "/setup"
+	}
+	return "/"
 }
 
 // secondFactor checks a TOTP code or a recovery code for uid and uses it up.
@@ -167,9 +244,8 @@ func (s *Server) checkCode(r *http.Request, me auth.Identity, input, action stri
 type totpLoginView struct{ Error string }
 
 func (s *Server) getLoginTOTP(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.pendingAccount(r); !ok {
-		s.clearPending(w)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	if _, step, ok := s.pendingAccount(r); !ok || step != stepCode {
+		s.leavePending(w, r, step, ok)
 		return
 	}
 	s.render(w, r, http.StatusOK, "totp", auth.Anonymous, "Sign in", totpLoginView{})
@@ -180,10 +256,9 @@ func (s *Server) postLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "cross-site login refused", http.StatusForbidden)
 		return
 	}
-	a, ok := s.pendingAccount(r)
-	if !ok {
-		s.clearPending(w)
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+	a, step, ok := s.pendingAccount(r)
+	if !ok || step != stepCode {
+		s.leavePending(w, r, step, ok)
 		return
 	}
 	ip := s.clientIP(r)
@@ -217,11 +292,7 @@ func (s *Server) postLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	s.audit(r, "login", "success", a.Login, a.UserID, "step", "totp", "method", method)
 	s.clearPending(w)
 	s.setSession(w, a.UserID, a.SessionEpoch)
-	if has, err := s.store.HasLiveCredentials(r.Context(), a.UserID); err == nil && !has {
-		http.Redirect(w, r, "/setup", http.StatusSeeOther)
-		return
-	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, s.landing(r.Context(), a.UserID), http.StatusSeeOther)
 }
 
 // --- account: setup, recovery codes, turning off ---
@@ -230,13 +301,14 @@ type totpAccountView struct {
 	Enabled   bool
 	Since     time.Time
 	CodesLeft int
+	Required  bool // the policy requires it for this account
 }
 
 func (s *Server) totpAccount(ctx context.Context, a auth.Account) *totpAccountView {
 	if !passwordAccount(a) {
 		return nil
 	}
-	v := &totpAccountView{}
+	v := &totpAccountView{Required: s.totpRequired(a)}
 	rec, on, err := s.store.TOTPByUser(ctx, a.UserID)
 	if err != nil {
 		return nil
@@ -256,11 +328,14 @@ type totpSetupView struct {
 	Secret   string       // base32, to type in by hand
 	QR       template.URL // data: URL of the PNG (built here, so trusted)
 	Replaces bool         // TOTP is on already: confirming replaces it
+	Action   string       // where the form posts
+	Forced   bool         // the policy requires it before the first session
 }
 
 type totpCodesView struct {
 	Codes []string
-	Left  int // after a regeneration: all of them
+	Left  int    // after a regeneration: all of them
+	Next  string // where "Done" goes
 }
 
 // totpSetupAccount is the signed-in person's account if TOTP can be set up
@@ -283,7 +358,11 @@ func (s *Server) totpSetupPage(w http.ResponseWriter, r *http.Request, me auth.I
 }
 
 func (s *Server) renderTOTPSetup(w http.ResponseWriter, r *http.Request, me auth.Identity, a auth.Account, status int, secret []byte, msg string) {
-	v := totpSetupView{Error: msg, Token: s.totpBox.SetupToken(a.UserID, secret, s.clock()), Secret: totp.EncodeSecret(secret)}
+	s.renderSetupForm(w, r, me, a, status, secret, msg, totpSetupView{Action: "/account/totp"})
+}
+
+func (s *Server) renderSetupForm(w http.ResponseWriter, r *http.Request, me auth.Identity, a auth.Account, status int, secret []byte, msg string, v totpSetupView) {
+	v.Error, v.Token, v.Secret = msg, s.totpBox.SetupToken(a.UserID, secret, s.clock()), totp.EncodeSecret(secret)
 	if code, err := qr.Encode(totp.URI(a.Email, secret), qr.M); err == nil {
 		code.Scale = 6
 		v.QR = template.URL("data:image/png;base64," + base64.StdEncoding.EncodeToString(code.PNG())) //nolint:gosec // our own PNG bytes
@@ -338,7 +417,7 @@ func (s *Server) totpSetupConfirm(w http.ResponseWriter, r *http.Request, me aut
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
-	s.render(w, r, http.StatusOK, "totpcodes", me, "Recovery codes", totpCodesView{Codes: codes})
+	s.render(w, r, http.StatusOK, "totpcodes", me, "Recovery codes", totpCodesView{Codes: codes, Next: "/account"})
 }
 
 func (s *Server) totpNewCodes(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -353,10 +432,15 @@ func (s *Server) totpNewCodes(w http.ResponseWriter, r *http.Request, me auth.Id
 		return
 	}
 	s.audit(r, "recovery-codes-regenerated", "success", me.Login, me.UserID)
-	s.render(w, r, http.StatusOK, "totpcodes", me, "Recovery codes", totpCodesView{Codes: codes, Left: len(codes)})
+	s.render(w, r, http.StatusOK, "totpcodes", me, "Recovery codes", totpCodesView{Codes: codes, Left: len(codes), Next: "/account"})
 }
 
 func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	if a, ok, err := s.store.AccountByID(r.Context(), me.UserID); err == nil && ok && s.totpRequired(a) {
+		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: "Two-factor sign-in is required for your account, so it cannot be turned off. " +
+			"You can move it to a new phone."})
+		return
+	}
 	if msg, ok := s.checkCode(r, me, r.FormValue("code"), "totp-disabled"); !ok {
 		s.renderAccount(w, r, me, http.StatusBadRequest, accountView{Error: "Two-factor sign-in is still on. " + msg})
 		return
@@ -368,6 +452,81 @@ func (s *Server) totpDisable(w http.ResponseWriter, r *http.Request, me auth.Ide
 	}
 	s.audit(r, "totp-disabled", "success", me.Login, me.UserID)
 	http.Redirect(w, r, "/account?done=totp-off", http.StatusSeeOther)
+}
+
+// --- sign-in: the setup the policy requires (§5.5) ---
+
+// loginSetupAccount is the pending account at the forced-setup step.
+func (s *Server) loginSetupAccount(w http.ResponseWriter, r *http.Request) (auth.Account, bool) {
+	a, step, ok := s.pendingAccount(r)
+	if !ok || step != stepSetup {
+		s.leavePending(w, r, step, ok)
+		return auth.Account{}, false
+	}
+	if s.totpBox == nil {
+		// Required but impossible to set up: fail closed, and say why.
+		s.log.Error("totp_required is set but TOTP has no key; nobody it covers can sign in")
+		s.render(w, r, http.StatusServiceUnavailable, "totp", auth.Anonymous, "Sign in",
+			totpLoginView{Error: "Two-factor sign-in is required, but this server cannot set it up. Ask an admin."})
+		return auth.Account{}, false
+	}
+	return a, true
+}
+
+func (s *Server) renderLoginSetup(w http.ResponseWriter, r *http.Request, a auth.Account, status int, secret []byte, msg string) {
+	// Scanning takes a while: each render renews the 5-minute pending cookie.
+	s.setPending(w, a.UserID, a.SessionEpoch)
+	s.renderSetupForm(w, r, auth.Anonymous, a, status, secret, msg, totpSetupView{Action: "/login/totp/setup", Forced: true})
+}
+
+func (s *Server) getLoginTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	a, ok := s.loginSetupAccount(w, r)
+	if !ok {
+		return
+	}
+	s.renderLoginSetup(w, r, a, http.StatusOK, totp.NewSecret(), "")
+}
+
+func (s *Server) postLoginTOTPSetup(w http.ResponseWriter, r *http.Request) {
+	if crossSite(r) {
+		http.Error(w, "cross-site login refused", http.StatusForbidden)
+		return
+	}
+	a, ok := s.loginSetupAccount(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	secret, err := s.totpBox.OpenSetupToken(a.UserID, r.FormValue("token"), s.clock())
+	if err != nil {
+		s.renderLoginSetup(w, r, a, http.StatusBadRequest, totp.NewSecret(), "This setup expired (15 minutes). Scan the new code below.")
+		return
+	}
+	step, ok := totp.Match(secret, r.FormValue("code"), s.clock(), 0)
+	if !ok {
+		s.renderLoginSetup(w, r, a, http.StatusBadRequest, secret,
+			"That code does not match. Check the app's clock and enter the code it shows now.")
+		return
+	}
+	codes, hashes := totp.NewRecoveryCodes(totp.RecoveryCodes)
+	if err := s.store.EnableTOTP(ctx, a.UserID, s.totpBox.Seal(a.UserID, secret), step, hashes, s.clock()); err != nil {
+		s.log.Error("enable totp failed", "err", err)
+		s.renderLoginSetup(w, r, a, http.StatusInternalServerError, secret, "Saving failed.")
+		return
+	}
+	s.audit(r, "totp-enabled", "success", a.Login, a.UserID, "required", true)
+	// Sessions from before the policy were signed in without TOTP: end them.
+	if err := s.store.BumpSessionEpoch(ctx, a.UserID); err != nil {
+		s.log.Error("bump epoch failed", "err", err)
+	}
+	s.clearPending(w)
+	if err := s.renewSession(ctx, w, a.UserID); err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	s.audit(r, "login", "success", a.Login, a.UserID, "step", "totp-setup")
+	me, _, _ := s.store.UserByID(ctx, a.UserID)
+	s.render(w, r, http.StatusOK, "totpcodes", me, "Recovery codes", totpCodesView{Codes: codes, Next: s.landing(ctx, a.UserID)})
 }
 
 // --- admin reset ---

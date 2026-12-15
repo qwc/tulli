@@ -39,6 +39,7 @@
   {{if .Enabled}}
   <p>On since {{when .Since}}. A code from your authenticator app is needed after the password.
      <strong>{{.CodesLeft}}</strong> recovery code{{if ne .CodesLeft 1}}s{{end}} left.</p>
+  {{if .Required}}<p class="muted">Required for your account by this instance's policy.</p>{{end}}
   <div class="grid2">
     <form method="post" action="/account/totp/recovery-codes"><input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label>Code (or a recovery code)</label>
@@ -46,15 +47,18 @@
       <p class="muted">New recovery codes void the old ones.</p>
       <button type="submit">New recovery codes</button>
     </form>
+    {{if not .Required}}
     <form method="post" action="/account/totp/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
       <label>Code (or a recovery code)</label>
       <input type="text" name="code" autocomplete="one-time-code" required>
       <p class="muted">Signing in then needs only the password.</p>
       <button class="danger" type="submit">Turn off</button>
     </form>
+    {{end}}
   </div>
   <p><a href="/account/totp">Move to a new phone</a></p>
   {{else}}
+  {{if .Required}}<div class="banner err">Two-factor sign-in is required for your account. Set it up now; your next sign-in asks for it anyway.</div>{{end}}
   <p>Off. With it on, signing in needs a code from an authenticator app after the password.</p>
   <p><a class="button primary" href="/account/totp">Set up</a></p>
   {{end}}

@@ -251,6 +251,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /login", s.postLogin)
 	mux.HandleFunc("GET /login/totp", s.getLoginTOTP)
 	mux.HandleFunc("POST /login/totp", s.postLoginTOTP)
+	mux.HandleFunc("GET /login/totp/setup", s.getLoginTOTPSetup)
+	mux.HandleFunc("POST /login/totp/setup", s.postLoginTOTPSetup)
 	mux.HandleFunc("GET /login/oidc/{slug}", s.getOIDCStart)
 	mux.HandleFunc("GET /login/oidc/{slug}/callback", s.getOIDCCallback)
 	mux.HandleFunc("POST /logout", s.postLogout)

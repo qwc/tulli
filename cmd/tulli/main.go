@@ -200,6 +200,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		settings.KeyPublicGitURL:  os.Getenv("TULLI_PUBLIC_GIT_URL"),
 		settings.KeyPublicSSH:     os.Getenv("TULLI_PUBLIC_SSH"),
 		settings.KeyPublicWebURL:  os.Getenv("TULLI_PUBLIC_WEB_URL"),
+		settings.KeyTOTPRequired:  os.Getenv("TULLI_TOTP_REQUIRED"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()

@@ -275,23 +275,22 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.limiter.succeed(login)
-	// TOTP (§5.5): the password alone issues no session, only the pending
-	// cookie for the code form.
-	second, err := s.needsSecondStep(r.Context(), a)
+	// TOTP (§5.5): with TOTP on, or required by the policy, the password
+	// alone issues no session, only the pending cookie for the next step.
+	step, err := s.nextStep(r.Context(), a)
 	if err != nil {
 		s.log.Error("totp lookup failed", "err", err)
 		s.renderLogin(w, r, http.StatusServiceUnavailable, login, "Signing in is not possible right now. Try again later or ask an admin.")
 		return
 	}
-	if second {
+	if step != stepNone {
 		if !s.limiter.allowed(uidLimitKey(a.UserID), ip) {
 			s.audit(r, "login", "failure", a.Login, a.UserID, "step", "totp", "reason", "rate-limited")
 			s.renderLogin(w, r, http.StatusTooManyRequests, login, "Too many wrong codes. Wait 15 minutes and try again.")
 			return
 		}
 		s.audit(r, "login", "pending", a.Login, a.UserID, "provider", provider, "step", "password")
-		s.setPending(w, a.UserID, a.SessionEpoch)
-		http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
+		s.startPending(w, r, a, step)
 		return
 	}
 	s.audit(r, "login", "success", a.Login, a.UserID, "provider", provider)

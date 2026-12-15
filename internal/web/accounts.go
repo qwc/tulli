@@ -224,14 +224,20 @@ func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "password-set", "success", a.Login, uid, "via", "link")
-	// A reset link is not a way around the second factor (§5.5).
-	if second, err := s.needsSecondStep(ctx, a); err != nil || second {
-		if a2, ok, err2 := s.store.AccountByID(ctx, uid); err == nil && err2 == nil && ok {
-			s.setPending(w, uid, a2.SessionEpoch)
-			http.Redirect(w, r, "/login/totp", http.StatusSeeOther)
-			return
-		}
+	// A reset link is not a way around the second factor (§5.5): with TOTP
+	// on, or required, it continues to that step (at the new epoch).
+	a2, ok, err := s.store.AccountByID(ctx, uid)
+	if err != nil || !ok {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	step, err := s.nextStep(ctx, a2)
+	if err != nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+	if step != stepNone {
+		s.startPending(w, r, a2, step)
 		return
 	}
 	if err := s.renewSession(ctx, w, uid); err != nil {

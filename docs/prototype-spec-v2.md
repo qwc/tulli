@@ -1141,6 +1141,24 @@ Details settled in the implementation (PR 1):
 - Converting a local account to SSO (§5.4) deletes its TOTP: the IdP owns
   MFA from then on.
 
+Details settled in the implementation (PR 2):
+- The forced setup lives at `/login/totp/setup` and works on the pending
+  cookie; each render renews the cookie's 5 minutes, since scanning takes a
+  while. A pending cookie is only good for the step the account needs: with
+  TOTP on, the setup page sends to the code form, so the password alone can
+  never enroll a new authenticator for an account that has one.
+- Finishing the forced setup ends sessions from before the policy. Until
+  then such sessions run out as usual (12 hours at most); the Account page
+  tells their owner that TOTP is required.
+- Until a person the policy covers has set TOTP up, their password alone
+  can do the setup. That is the price of locking no one out when the policy
+  is turned on. An admin who cannot accept it for an account disables the
+  account until its owner has set TOTP up.
+- Required but impossible (no key): the setup step answers `503` and says
+  so; nobody the policy covers gets a session.
+- A set-password link continues to the forced setup when the policy covers
+  the account.
+
 **PRs:** (1) TOTP for password accounts: storage and key file, setup,
 the code step at sign-in (also after a set-password link), recovery codes,
 turning off, admin reset; (2) the `totp_required` policy and the forced

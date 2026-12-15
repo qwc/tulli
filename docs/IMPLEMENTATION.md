@@ -1030,6 +1030,28 @@ validates them; PR 2 (below) signs in through them.
   Mem and Postgres, including concurrent use of one step. 19 mutants
   killed.
 
+
+**The TOTP policy (spec §5.5, PR 2 of 2).**
+- `internal/settings`: `totp_required` (`off`/`admins`/`everyone`,
+  `TULLI_TOTP_REQUIRED`, default `off`), `Layered.TOTPRequired`.
+- `internal/web/totp.go`: `nextStep` decides what follows a correct
+  password (none, the code form, the forced setup); `pendingAccount` returns
+  the step the cookie is good for, and each step's handlers refuse the
+  other. `/login/totp/setup` (GET/POST) sets TOTP up on the pending cookie,
+  renews it on every render, ends older sessions, issues the session and
+  shows the recovery codes. The sign-in and the set-password link both go
+  through `startPending`. Turning off is refused while the policy covers
+  the account; the Account page says it is required.
+- Tests: the setting (values, case, refusals, bad env value); `everyone`
+  set through the API forces the setup at once, a wrong setup code issues
+  nothing, a pre-policy session ends at setup, the next sign-in asks for
+  the code; `admins` covers admins only and not the bootstrap token;
+  turning off is refused but moving to a new phone works; a set-password
+  link goes to the setup; after an admin reset the setup comes again; with
+  TOTP on the setup step is unreachable (no enrolling with the password
+  alone); OIDC, robot and password-less accounts are never covered; no key
+  → `503`, no session. 12 mutants killed.
+
 ---
 
 ## 6. Testing

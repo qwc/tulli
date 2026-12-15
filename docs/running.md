@@ -69,8 +69,8 @@ the admin **Settings** page (`/settings`), through `GET/PUT/DELETE
 /api/settings/{key}`, or with `tullictl setting-set`. The env value is the
 start value; a stored value wins over it, and *reset* goes back to it. A
 change applies from the next fetch on, without a restart. The keys are
-`upstream_hosts`, `public_git_url`, `public_ssh_url`, `public_web_url` and
-`refresh_cooldown`, marked ⚙ below.
+`upstream_hosts`, `public_git_url`, `public_ssh_url`, `public_web_url`,
+`refresh_cooldown` and `totp_required`, marked ⚙ below.
 
 Allow the host git talks to, which is not always the one in an import path:
 Go fetches `golang.org/x/...` (with `GOPROXY=direct`) from
@@ -84,6 +84,7 @@ Go fetches `golang.org/x/...` (with `GOPROXY=direct`) from
 | `TULLI_DATA` | `-data` | `./data` | data dir; mirrors live in `<data>/mirrors` |
 | `TULLI_LEAK_KEY_FILE` | | `<data>/leak.key` | key for leak IDs (one secret across commits and refs is one finding). Generated on first start (mode 0600); keep it with your backups. Losing it splits the grouping and stops leak waivers from matching new copies of a secret until a full rescan |
 | `TULLI_TOTP_KEY_FILE` | | `<data>/totp.key` | key that encrypts the TOTP secrets (two-factor sign-in, spec §5.5). Generated on first start (mode 0600); back it up apart from the database dump. Losing it: TOTP codes stop working, people sign in with their recovery codes (or an admin resets them) and set TOTP up again |
+| `TULLI_TOTP_REQUIRED` ⚙ | — | `off` | who must use two-factor sign-in (TOTP) with a password: `off`, `admins` or `everyone` (local and LDAP accounts; OIDC accounts get MFA from their IdP). Someone it covers who has none sets it up right after the password, before any session |
 | `TULLI_UPSTREAM_BASE` | `-upstream-base` | `https://` | upstream base: a bare scheme, or a URL prefix such as `file:///fixtures` for tests |
 | `TULLI_UPSTREAM_HOSTS` ⚙ | `-upstream-hosts` | *(any; none in production)* | upstream hosts tulli mirrors from, comma-separated (`github.com,gitlab.com,codeberg.org`; `host:port` if not the default port). A fetch for any other host is refused before tulli clones anything. `*` allows any host. Unset allows any host, except in production mode, where it allows none |
 | `TULLI_PUBLIC_GIT_URL` ⚙ | — | *(unset)* | the git-over-HTTP(S) URL users reach tulli at (`https://git.tulli.example`), as shown on the `/setup` page; may differ from the web UI's hostname. Unset shows a placeholder |

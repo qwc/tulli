@@ -27,6 +27,14 @@ const (
 	KeyPublicSSH       = "public_ssh_url"
 	KeyPublicWebURL    = "public_web_url"
 	KeyRefreshCooldown = "refresh_cooldown"
+	KeyTOTPRequired    = "totp_required"
+)
+
+// Values of totp_required (spec §5.5): which password accounts must use TOTP.
+const (
+	TOTPRequiredOff      = "off"
+	TOTPRequiredAdmins   = "admins"
+	TOTPRequiredEveryone = "everyone"
 )
 
 // Where an effective value comes from.
@@ -136,6 +144,29 @@ var registry = []def{
 		toJSON: func(v any) any { return v.(time.Duration).String() },
 		dflt:   func(bool) any { return DefaultRefreshCooldown },
 	},
+	{
+		key: KeyTOTPRequired, env: "TULLI_TOTP_REQUIRED",
+		help: "Who must use two-factor sign-in (TOTP) to sign in with a password: off, admins or everyone. " +
+			"Someone it covers who has none sets it up right after the password. OIDC accounts are not affected.",
+		parse: func(s string) (any, error) { return parseTOTPRequired(s) },
+		fromJSON: func(raw json.RawMessage) (any, error) {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, errors.New(`want "off", "admins" or "everyone"`)
+			}
+			return parseTOTPRequired(s)
+		},
+		toJSON: func(v any) any { return v.(string) },
+		dflt:   func(bool) any { return TOTPRequiredOff },
+	},
+}
+
+func parseTOTPRequired(s string) (string, error) {
+	switch v := strings.ToLower(strings.TrimSpace(s)); v {
+	case TOTPRequiredOff, TOTPRequiredAdmins, TOTPRequiredEveryone:
+		return v, nil
+	}
+	return "", fmt.Errorf("%q: want off, admins or everyone", s)
 }
 
 func urlDef(key, env, help string, parse func(string) (string, error)) def {
@@ -458,3 +489,6 @@ func (l *Layered) PublicWebURL() string { return l.snap.Load().vals[KeyPublicWeb
 func (l *Layered) RefreshCooldown() time.Duration {
 	return l.snap.Load().vals[KeyRefreshCooldown].(time.Duration)
 }
+
+// TOTPRequired is who must use TOTP (§5.5): off, admins or everyone.
+func (l *Layered) TOTPRequired() string { return l.snap.Load().vals[KeyTOTPRequired].(string) }

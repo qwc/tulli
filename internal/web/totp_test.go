@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/totp"
 	"codeberg.org/qwc/tulli/internal/web"
@@ -41,7 +42,11 @@ type totpEnv struct {
 	clock *testClock
 }
 
-func newTOTPEnv(t *testing.T) *totpEnv {
+func newTOTPEnv(t *testing.T) *totpEnv { return newTOTPEnvWith(t, nil) }
+
+// newTOTPEnvWith runs the server with runtime settings (start values as
+// given) when start is not nil.
+func newTOTPEnvWith(t *testing.T, start settings.Start) *totpEnv {
 	t.Helper()
 	key, err := totp.LoadOrCreateKey(filepath.Join(t.TempDir(), "totp.key"))
 	if err != nil {
@@ -52,6 +57,13 @@ func newTOTPEnv(t *testing.T) *totpEnv {
 	clock := &testClock{t: time.Now()}
 	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("test-secret"), false, discardLogger()).
 		WithTOTP(box).WithClock(clock.now)
+	if start != nil {
+		l, err := settings.NewLayered(mem, start, false, discardLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		srv.WithSettings(l)
+	}
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return &totpEnv{ts: ts, mem: mem, clock: clock}

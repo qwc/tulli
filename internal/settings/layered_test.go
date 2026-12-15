@@ -216,3 +216,29 @@ func TestLayered_ViewsInRegistryOrder(t *testing.T) {
 		t.Errorf("cooldown default view = %+v", v)
 	}
 }
+
+// totp_required (spec §5.5): off by default, three values, case ignored,
+// anything else refused.
+func TestLayered_TOTPRequired(t *testing.T) {
+	ctx := context.Background()
+	l := newLayered(t, store.NewMem(), nil, false)
+	if l.TOTPRequired() != settings.TOTPRequiredOff {
+		t.Errorf("default = %q, want off", l.TOTPRequired())
+	}
+	l = newLayered(t, store.NewMem(), settings.Start{settings.KeyTOTPRequired: " Admins "}, false)
+	if l.TOTPRequired() != settings.TOTPRequiredAdmins {
+		t.Errorf("start value = %q, want admins", l.TOTPRequired())
+	}
+	if _, _, err := l.Put(ctx, settings.KeyTOTPRequired, json.RawMessage(`"everyone"`), "a"); err != nil || l.TOTPRequired() != settings.TOTPRequiredEveryone {
+		t.Errorf("put everyone: %q %v", l.TOTPRequired(), err)
+	}
+	for _, bad := range []string{`"sometimes"`, `""`, `true`, `["admins"]`} {
+		var inv *settings.InvalidError
+		if _, _, err := l.Put(ctx, settings.KeyTOTPRequired, json.RawMessage(bad), "a"); !errors.As(err, &inv) {
+			t.Errorf("%s: err %v, want InvalidError", bad, err)
+		}
+	}
+	if _, err := settings.NewLayered(store.NewMem(), settings.Start{settings.KeyTOTPRequired: "yes"}, false, nil); err == nil {
+		t.Error("bad TULLI_TOTP_REQUIRED accepted")
+	}
+}
