@@ -1302,6 +1302,118 @@ Human IDs are 404 on `/api/robots`. Full CRUD round trip (IaC).
 **PRs.** (1) this section; (2) the resource, roles, expiry rule, keys,
 rotation, UI, tullictl; (3) the expiry notice (sweep, mail, webhook event).
 
+### 5.7 Per-repo scopes: teams and repo rules (decided 2026-12-15; #3)
+
+Upstreams are public and fetched anonymously (§2.1), so hiding a repo or
+limiting who may fetch it would protect nothing. Per-repo scopes govern
+**decisions** and **routing**. Everyone who is signed in still fetches and
+sees every repo. Deciding about a repo needs a global role, or a grant on
+that repo through a team. Work about a repo is routed to its owning teams.
+
+**Teams** are stored objects (`/api/teams`, admin):
+- `name` is unique; `description` is optional.
+- `members` are user IDs added by hand; robots may be members.
+- `ldap_groups` are group DNs. Their members (nested groups count, as for
+  roles) join the team at sign-in and in the LDAP sync.
+- `oidc_groups` are values written `<provider slug>:<value>`: a groups-claim
+  value, or `org/team` for GitHub. Members join at sign-in through that
+  provider.
+
+Synced members are kept per source and replaced at each sign-in or sync for
+that source. Hand-added members stay until removed. The API shows both:
+`members` (hand-added, writable) and `synced_members` (read-only, with their
+source).
+
+**Repo rules** (`/api/repo-rules`, admin) map an upstream pattern to a team:
+- A rule has `pattern`, `team_id`, and `role`: `reviewer` (decide) or
+  `watcher` (routing only).
+- Patterns match the repo's `host/path`, case-insensitively.
+- The host is literal. A path segment is literal, `*` (exactly one segment),
+  or `**` (any number of segments, including none). Examples:
+  `github.com/kubernetes/*`, `gitlab.com/acme/**`,
+  `github.com/torvalds/linux`.
+- Repos that appear later match automatically.
+- Rules add up; there is no precedence.
+- A repo's **owners** are the teams with a matching rule.
+- Deleting a team deletes its rules.
+
+**Who may decide on a repo:**
+- A global reviewer or admin, as today: global roles stay global, so
+  nothing changes until rules exist.
+- Otherwise, a member of a team with a matching `reviewer` rule.
+
+**Decisions** are every action that is reviewer-guarded today, scoped to
+the repo:
+- block and unblock;
+- waivers (add and remove, including repo-wide and `leak:` waivers);
+- confirming secrets (acks);
+- triage decisions and bulk decisions (all items must be in scope, or the
+  request is refused as a whole, as today's validation);
+- held-tag decisions;
+- update now, rescan, Ask AI;
+- the AI bulk summary.
+
+Admin-only actions stay admin-only (promote now with a reason, repo removal,
+settings, every configuration object).
+- A scoped person's token with scope `api` carries their grants.
+- `api:read` and `git` are unchanged.
+- An out-of-scope decision is a 403 that names the repo.
+- Every decision's audit record says where the permission came from:
+  `tulli.authz = global` or `team:<name>`.
+
+**What scoped people see:**
+- The triage page and `/api/triage` are open to anyone with at least one
+  reviewer grant.
+- Someone without a global reviewer role sees only their repos.
+- Global reviewers see everything, with a **mine** filter (`?mine=1`: repos
+  where they hold any grant, `watcher` included).
+- The repo page and `GET /api/repos/{id}` show the owners (teams with their
+  role) and `can_decide` for the caller. The page hides decision buttons the
+  caller cannot use.
+
+**Routing:**
+- **Quarantine mail** goes to the people who fetched, as today, and also to
+  the members of the owning teams (`reviewer` and `watcher`) who have an
+  email. Each address gets one mail.
+- **Triage mail (new):** members of owning teams get one mail per scan that
+  adds findings to the queue, and one per moved tag held for triage. This
+  is the same trigger as the `triage.pending` event. A repo without owners
+  gets no triage mail; global reviewers watch the queue, as today.
+- **Webhooks** get an optional `teams` filter. With it, `quarantine` and
+  `triage.pending` events are delivered only for repos owned by one of
+  those teams. Other events are unaffected. Empty means all repos, as
+  today.
+
+**Configuration as code (#50):** teams and repo rules are separate
+resources with stable IDs and full CRUD. A team's `PUT` replaces its
+hand-added members and its group lists. A future provider maps them to
+`tulli_team` and `tulli_repo_rule`.
+
+**Tests:**
+- Pattern matching: segments, `*` versus `**`, case, a literal host, no
+  match across hosts.
+- Scoped decide and refuse on every decision endpoint, API and form;
+  bulk all-or-nothing.
+- Global roles unchanged without rules.
+- `tulli.authz` in audits.
+- Admin-only actions not reachable through a grant.
+- A watcher cannot decide.
+- Token scopes still apply.
+- Triage visibility and the mine filter.
+- Team and rule CRUD (404 after delete, rules cascade).
+- Synced membership replaced per source, hand-added members kept, LDAP
+  nested groups, an OIDC claim value, GitHub `org/team`.
+- Owner mail deduplicated, unowned repos unchanged.
+- The webhook team filter.
+
+**PRs:**
+1. This section.
+2. Teams (hand-added members), repo rules, the decision checks, repo page
+   owners and `can_decide`, audit, tullictl.
+3. Membership from LDAP groups and OIDC/GitHub groups.
+4. Routing: the mine filter, owner quarantine and triage mail, the webhook
+   team filter.
+
 ## 6. Enforcement & quarantine model (repo + ref)
 
 ### 6.1 Reachability framing (why this has two difficulty tiers)
