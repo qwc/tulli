@@ -350,7 +350,7 @@ hostname). Without it, a copied link uses the host the admin's browser used.
 - Until then, the account PRs log audit events through `slog` with an
   `event.action` attribute, so the logging PR only changes the format.
 
-**Later:** LDAP and OIDC (6e; OIDC in §5.4), then TOTP. The login flow is built as a sequence
+**Later:** LDAP and OIDC (6e; OIDC in §5.4), then TOTP (§5.5). The login flow is built as a sequence
 of steps from the start, so a second factor slots in after the password.
 
 **Schema sketch.**
@@ -916,7 +916,7 @@ month. They are told where they look:
   `stale` disables say this; an `admin` disable gets the generic refusal.
 
 **MFA.** OIDC accounts get their second factor from the IdP (`require_mfa`
-enforces it per provider). TOTP (next) is for local password accounts only.
+enforces it per provider). TOTP (§5.5) is for password accounts: local and LDAP.
 
 **Sign-in page.** One button per enabled provider above the email/password
 form, which stays for local accounts. Hiding the local form is a later
@@ -1001,6 +1001,145 @@ CREATE TABLE sso_link_marks (                     -- admin: convert a local acco
 ALTER TABLE user_identities ADD COLUMN window_notice_at TIMESTAMPTZ;  -- PR 4: notice mail sent
 ```
 
+
+### 5.5 TOTP second factor (decided 2026-12-15)
+
+A second factor for accounts that sign in with a password checked by tulli:
+local accounts and LDAP accounts (an LDAP bind is still only a password).
+OIDC accounts get MFA from their IdP (`require_mfa`, §5.4) and are not
+affected. Robots have no password and sign in nowhere. The bootstrap admin
+token (§5.1) is not affected either: it is an env secret meant to be unset
+once the first admin exists.
+
+**The codes.** RFC 6238 with the parameters every authenticator app
+supports: HMAC-SHA1, 6 digits, a 30-second step. A code from the step before
+or after is accepted (clock skew). Each step works once per account: tulli
+stores the last step used and refuses that step and any earlier one, so a
+code seen over a shoulder cannot be replayed. The secret is 20 random bytes
+(160 bits).
+
+**Setting it up** (Account page, own account only):
+1. tulli creates a secret and shows it as a QR code (an `otpauth://totp/`
+   URI with issuer `tulli` and the account's email) and as base32 text.
+2. The person enters a code from the app. Only a correct code turns TOTP
+   on; until then the pending secret signs in nothing, and starting again
+   replaces it.
+3. tulli shows **10 recovery codes**, once. Each works once in place of a
+   code. They are stored hashed (SHA-256; each has 80 random bits, so a slow
+   hash adds nothing). The Account page shows how many are left; generating
+   new ones needs a current code and voids the old ones.
+
+Turning TOTP off needs a current code (or a recovery code). While the policy
+(below) requires TOTP for that person, it cannot be turned off, only set up
+again with a new secret.
+
+**Signing in.** The password is checked as today, with the same rate limit
+and the same generic failure. With TOTP on, a correct password does not yet
+issue a session: tulli sets a separate short-lived cookie (signed
+`{uid, epoch, exp}`, 5 minutes, path `/login`) and shows the code form. The
+code form accepts a TOTP code or a recovery code. A wrong code counts as a
+failed sign-in for that account in the existing limiter (5 in 15 minutes
+locks the account's sign-ins for the rest of the window); the attacker
+already has the password at that point, so the 6 digits are what remain.
+A correct code issues the normal session cookie and clears the pending one.
+A changed password, an admin reset or "sign out everywhere" bumps the epoch,
+which also voids pending cookies.
+
+A **set-password link** sets the password but no longer signs in directly
+when TOTP is on: it continues to the code form. A reset link must not be a
+way around the second factor.
+
+**Policy** (a runtime setting, §5.3):
+
+| Key | Type | Env | Default |
+|---|---|---|---|
+| `totp_required` | `off`, `admins`, `everyone` | `TULLI_TOTP_REQUIRED` | `off` |
+
+`everyone` means every account that signs in with a password. Someone the
+policy covers who has no TOTP yet gets the setup steps right after the
+password, still on the pending cookie, and gets a session only once setup
+is done. Turning the policy on therefore locks no one out, and needs no
+announcement period.
+
+**Recovery.**
+- The person's own recovery codes (above).
+- An **admin reset**: an admin removes another user's TOTP (`DELETE
+  /api/users/{id}/totp`, a button on the Users page). It bumps that user's
+  session epoch, deletes the recovery codes, and is audited. The user then
+  signs in with the password alone, or goes through setup if the policy
+  covers them. An admin cannot reset their own TOTP this way; their own
+  recovery codes, another admin or the bootstrap admin token are the way
+  back.
+
+**Storage.** The secret is encrypted with AES-256-GCM. The key is
+`<data>/totp.key`: 32 random bytes, created on first start with mode 0600,
+like `leak.key`. The user ID is the additional authenticated data, so a
+ciphertext copied to another row does not decrypt. A database dump alone
+therefore yields no secrets. If the key file is lost, no stored secret
+decrypts. Recovery codes do not depend on the key, so people still sign in
+with them and set TOTP up again; an admin reset also works. The key file
+belongs in the backup, separate from the database dump.
+
+**API** (#50). The policy is an ordinary setting, with the settings API.
+`GET /api/users/{id}` gains `totp_enabled` (read-only). The admin reset is
+`DELETE /api/users/{id}/totp`: `204`, idempotent, `404` for an unknown user.
+Setting TOTP up and turning it off are not in the API: like a password,
+it is a personal credential, and a leaked API token must not be able to put
+a second factor on someone's account and lock them out. It is not
+configuration, so no Terraform resource will ever manage it.
+
+**Audit events:** `totp-enabled`, `totp-disabled`, `totp-reset` (by an
+admin), `recovery-codes-regenerated`, `login` with `step: totp` on success
+and failure, and `recovery-code-used` with the number left.
+
+**Not now:** WebAuthn/passkeys, remembering a device, asking for a code
+again before sensitive actions (creating a token, changing the password),
+and a mail when a recovery code is used.
+
+**Library:** the TOTP check itself is a few lines over `crypto/hmac`
+(no dependency). The QR code needs an encoder: `rsc.io/qr` (BSD-3, no
+dependencies), vendored, rendered as a PNG `data:` URL.
+
+**Tests** (security properties first):
+- a code is refused outside ±1 step, refused when replayed (same step and
+  earlier steps), and RFC 6238's test vectors pass;
+- a correct password with TOTP on issues no session; the pending cookie
+  alone opens nothing but the code form, expires after 5 minutes and dies
+  with an epoch bump; a forged or other user's pending cookie is refused;
+- wrong codes hit the per-account limiter;
+- a recovery code works once, regenerated codes void the old ones;
+- setup needs a correct code; turning off needs one and is refused while
+  the policy covers the person;
+- a set-password link does not skip the code form;
+- `totp_required`: `admins` and `everyone` force setup before any session,
+  OIDC accounts and the bootstrap token are untouched;
+- admin reset: admin only, not for oneself, bumps the epoch, deletes the
+  recovery codes;
+- the secret does not decrypt under another user ID or another key, and is
+  never in an API response or a log line.
+
+**PRs:** (1) TOTP for password accounts: storage and key file, setup,
+the code step at sign-in (also after a set-password link), recovery codes,
+turning off, admin reset; (2) the `totp_required` policy and the forced
+setup.
+
+```sql
+CREATE TABLE user_totp (
+    user_id      BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    secret_enc   BYTEA NOT NULL,          -- AES-256-GCM, key <data>/totp.key, AAD = user id
+    confirmed_at TIMESTAMPTZ,             -- NULL = setup started, not yet confirmed
+    last_step    BIGINT NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE totp_recovery_codes (
+    id         BIGSERIAL PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash  BYTEA NOT NULL,            -- SHA-256
+    used_at    TIMESTAMPTZ
+);
+CREATE INDEX ON totp_recovery_codes (user_id) WHERE used_at IS NULL;
+```
 ---
 
 ## 6. Enforcement & quarantine model (repo + ref)
