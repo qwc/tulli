@@ -196,11 +196,13 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// value an admin stores through the API wins. Bad start values still stop
 	// tulli here, as before.
 	start := settings.Start{
-		settings.KeyUpstreamHosts: cfg.upstreamHosts,
-		settings.KeyPublicGitURL:  os.Getenv("TULLI_PUBLIC_GIT_URL"),
-		settings.KeyPublicSSH:     os.Getenv("TULLI_PUBLIC_SSH"),
-		settings.KeyPublicWebURL:  os.Getenv("TULLI_PUBLIC_WEB_URL"),
-		settings.KeyTOTPRequired:  os.Getenv("TULLI_TOTP_REQUIRED"),
+		settings.KeyUpstreamHosts:        cfg.upstreamHosts,
+		settings.KeyPublicGitURL:         os.Getenv("TULLI_PUBLIC_GIT_URL"),
+		settings.KeyPublicSSH:            os.Getenv("TULLI_PUBLIC_SSH"),
+		settings.KeyPublicWebURL:         os.Getenv("TULLI_PUBLIC_WEB_URL"),
+		settings.KeyTOTPRequired:         os.Getenv("TULLI_TOTP_REQUIRED"),
+		settings.KeySecretPlaceholders:   os.Getenv("TULLI_SECRET_PLACEHOLDERS"),
+		settings.KeySecretDowngradePaths: os.Getenv("TULLI_SECRET_DOWNGRADE_PATHS"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
@@ -298,7 +300,10 @@ func run(log *slog.Logger, cfg runConfig) int {
 		log.Error("leak key", "path", leakKeyFile, "err", err)
 		os.Exit(1)
 	}
-	worker := scan.NewWorker(scan.NewGitleaks().WithLeakKey(leakKey), st, git.RefsContaining, reconciler, log)
+	gitleaks := scan.NewGitleaks().WithLeakKey(leakKey).WithNoiseRules(func() scan.NoiseRules {
+		return scan.NoiseRules{Placeholders: opSettings.SecretPlaceholders(), DowngradePaths: opSettings.SecretDowngradePaths()}
+	})
+	worker := scan.NewWorker(gitleaks, st, git.RefsContaining, reconciler, log).WithTriageNotifier(hooks)
 	go worker.Run(ctx)
 	go reconciler.Run(ctx, cfg.reconcile)
 

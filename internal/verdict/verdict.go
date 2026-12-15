@@ -40,6 +40,9 @@ type Finding struct {
 	// LeakID identifies the secret itself across commits and refs: a keyed
 	// hash, never the secret (spec §6.6). "" = unknown.
 	LeakID string
+	// Noise says why a secret finding is below HIGH (spec §6.6, #57):
+	// "placeholder:<word>" (LOW) or "path:<class>" (MEDIUM). "" = no rule.
+	Noise string
 }
 
 // RefFinding is a finding attributed to a ref, as written by a full rescan.
@@ -79,6 +82,19 @@ type ManualBlock struct {
 // stable gitleaks Fingerprint (§8.1). Returns the decision and a short human
 // reason for the block message.
 func Resolve(findings []Finding, overridden map[string]bool, block ManualBlock) (decision, reason string) {
+	return ResolveConfirmed(findings, overridden, nil, block)
+}
+
+// Confirmed reports whether a reviewer confirmed f as a real secret, by its
+// fingerprint or its leak (an acknowledgement, keyed like an override).
+func Confirmed(f Finding, confirmed map[string]bool) bool {
+	return confirmed[f.Fingerprint] || (f.LeakID != "" && confirmed[LeakOverrideKey(f.LeakID)])
+}
+
+// ResolveConfirmed is Resolve with the reviewers' confirmations (#57): a
+// secret below HIGH (a placeholder or a hit in docs/tests, spec §6.6) blocks
+// like a HIGH one once a reviewer confirmed it is real. A waiver still wins.
+func ResolveConfirmed(findings []Finding, overridden, confirmed map[string]bool, block ManualBlock) (decision, reason string) {
 	// A manual block is an element of the blocking set that no fingerprint
 	// override can clear; the human's reason leads the message.
 	if block.Active {
@@ -88,31 +104,42 @@ func Resolve(findings []Finding, overridden map[string]bool, block ManualBlock) 
 		return DecisionQuarantined, "manually quarantined"
 	}
 
-	blocking := 0
+	high, confirmedN := 0, 0
 	for _, f := range findings {
-		if f.Severity != SeverityHigh {
-			continue // only HIGH secrets auto-block (§6.6); lower severities inform, not gate
-		}
 		if Waived(f, overridden) {
 			continue // waived by an override (VEX, §8.6), by fingerprint or by leak
 		}
-		blocking++
+		switch {
+		case f.Severity == SeverityHigh:
+			high++
+		case Confirmed(f, confirmed):
+			confirmedN++ // below HIGH (§6.6, #57), blocks once a reviewer confirmed it
+		}
 	}
-	if blocking == 0 {
+	if high+confirmedN == 0 {
 		return DecisionClean, ""
 	}
-	return DecisionQuarantined, secretsReason(blocking, findings)
+	if confirmedN == 0 {
+		return DecisionQuarantined, secretsReason(high, findings)
+	}
+	reason = plural(confirmedN, "confirmed secret")
+	if high > 0 {
+		reason = plural(high, "HIGH secret") + ", " + reason
+	}
+	return DecisionQuarantined, reason + " (" + scannerOf(findings) + ")"
 }
 
 func secretsReason(n int, findings []Finding) string {
-	scanner := "scanner"
+	return plural(n, "HIGH secret") + " (" + scannerOf(findings) + ")"
+}
+
+func scannerOf(findings []Finding) string {
 	for _, f := range findings {
 		if f.Scanner != "" {
-			scanner = f.Scanner
-			break
+			return f.Scanner
 		}
 	}
-	return plural(n, "HIGH secret") + " (" + scanner + ")"
+	return "scanner"
 }
 
 func plural(n int, unit string) string {
@@ -143,6 +170,9 @@ func itoa(n int) string {
 type Store interface {
 	FindingsForRef(ctx context.Context, repoID int64, ref string) ([]Finding, error)
 	OverriddenFingerprints(ctx context.Context, repoID int64, ref string) ([]string, error)
+	// ConfirmedKeys lists the repo's acknowledgement keys (a fingerprint or
+	// "leak:<id>"): secrets a reviewer confirmed as real.
+	ConfirmedKeys(ctx context.Context, repoID int64) ([]string, error)
 	AffectedRefs(ctx context.Context, repoID int64) ([]string, error)
 	// ActiveManualBlock reports the latest human block state for (repo, ref) —
 	// ref "" is the repo-wide block. (false, "") when none.
@@ -172,11 +202,19 @@ func RecomputeRef(ctx context.Context, s Store, repoID int64, ref string) (strin
 	for _, fp := range ov {
 		set[fp] = true
 	}
+	keys, err := s.ConfirmedKeys(ctx, repoID)
+	if err != nil {
+		return "", err
+	}
+	confirmed := make(map[string]bool, len(keys))
+	for _, k := range keys {
+		confirmed[k] = true
+	}
 	active, breason, err := s.ActiveManualBlock(ctx, repoID, ref)
 	if err != nil {
 		return "", err
 	}
-	decision, reason := Resolve(findings, set, ManualBlock{Active: active, Reason: breason})
+	decision, reason := ResolveConfirmed(findings, set, confirmed, ManualBlock{Active: active, Reason: breason})
 	return decision, writeIfChanged(ctx, s, repoID, ref, decision, reason)
 }
 

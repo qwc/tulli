@@ -30,7 +30,7 @@
   {{if .Invalid}}<div class="banner err">The stored value no longer validates and is ignored: {{.Invalid}}</div>{{end}}
   <form method="post" action="/settings/{{.Key}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     {{if .Multiline}}
-    <textarea name="value" rows="5" placeholder="github.com&#10;gitlab.com">{{.Text}}</textarea>
+    <textarea name="value" rows="5"{{if eq .Key "upstream_hosts"}} placeholder="github.com&#10;gitlab.com"{{end}}>{{.Text}}</textarea>
     {{else}}
     <input type="text" name="value" value="{{.Text}}">
     {{end}}

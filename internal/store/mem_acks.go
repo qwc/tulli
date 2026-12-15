@@ -57,3 +57,13 @@ func (m *Mem) DeleteAck(_ context.Context, repoID, id int64) (bool, error) {
 	}
 	return false, nil
 }
+
+// ConfirmedKeys lists the repo's acknowledgement keys (verdict.Store, #57).
+func (m *Mem) ConfirmedKeys(ctx context.Context, repoID int64) ([]string, error) {
+	acks, _ := m.ListAcks(ctx, repoID)
+	out := make([]string, len(acks))
+	for i, a := range acks {
+		out[i] = a.Key
+	}
+	return out, nil
+}

@@ -88,3 +88,59 @@ func TestWorker_EnqueueNeverBlocks(t *testing.T) {
 	}
 	// Reaching here without deadlock is the assertion.
 }
+
+// #57: a MEDIUM secret (docs, tests) and a LOW placeholder hide no ref; one
+// triage.pending notice counts the new MEDIUM ones that are neither waived
+// nor confirmed; a confirmation makes a MEDIUM secret block; a rescan
+// notifies nobody.
+func TestWorker_NoiseFindings(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMem()
+	attr := func(context.Context, string, string) ([]string, error) { return []string{"refs/heads/main"}, nil }
+	med := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityMedium, Commit: "C1", Fingerprint: "fpM", LeakID: "leakM", Noise: "path:docs"}
+	med2 := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityMedium, Commit: "C1", Fingerprint: "fpM2", Noise: "path:test"}
+	waivedMed := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityMedium, Commit: "C1", Fingerprint: "fpW", Noise: "path:docs"}
+	low := verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityLow, Commit: "C1", Fingerprint: "fpL", Noise: "placeholder:example"}
+	if _, err := st.PutOverride(ctx, 5, "", "fpW", "known sample", "rev"); err != nil {
+		t.Fatal(err)
+	}
+	tr := &triageRecorder{}
+	w := NewWorker(stubScanner{findings: []verdict.Finding{med, med2, waivedMed, low}}, st, attr, nil, discardLogger()).
+		WithTriageNotifier(tr)
+	if err := w.process(ctx, core.ScanRequest{RepoID: 5, RepoPath: "/m/x.git"}); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := st.ResolveVerdict(ctx, 5); len(v.HiddenRefs) != 0 || v.RepoBlocked {
+		t.Fatalf("MEDIUM/LOW blocked: %+v", v)
+	}
+	if len(tr.calls) != 1 || tr.calls[0].ref != "refs/heads/main" || tr.calls[0].by[verdict.SeverityMedium] != 2 || len(tr.calls[0].by) != 1 {
+		t.Fatalf("triage notices = %+v, want one with MEDIUM: 2", tr.calls)
+	}
+
+	// A reviewer confirms the docs secret: it blocks.
+	if _, err := st.PutAck(ctx, 5, verdict.LeakOverrideKey("leakM"), "real, rotate", "rev"); err != nil {
+		t.Fatal(err)
+	}
+	if err := verdict.RecomputeRepo(ctx, st, 5); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := st.ResolveVerdict(ctx, 5); len(v.HiddenRefs) != 1 {
+		t.Fatalf("confirmed MEDIUM does not block: %+v", v)
+	}
+
+	// The confirmed one no longer counts; a rescan tells nobody.
+	tr.calls = nil
+	if err := w.process(ctx, core.ScanRequest{RepoID: 5, RepoPath: "/m/x.git"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.calls) != 1 || tr.calls[0].by[verdict.SeverityMedium] != 1 {
+		t.Errorf("second scan notices = %+v, want MEDIUM: 1", tr.calls)
+	}
+	tr.calls = nil
+	if err := w.process(ctx, core.ScanRequest{RepoID: 5, RepoPath: "/m/x.git", Rescan: true}); err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.calls) != 0 {
+		t.Errorf("rescan notified: %+v", tr.calls)
+	}
+}

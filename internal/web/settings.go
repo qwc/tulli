@@ -186,7 +186,7 @@ func (s *Server) renderSettings(w http.ResponseWriter, r *http.Request, me auth.
 	if ok {
 		for _, sv := range a.Views() {
 			v.Rows = append(v.Rows, settingRow{View: sv, Text: settingText(sv.Value), EnvText: settingText(sv.EnvValue),
-				Multiline: sv.Key == settings.KeyUpstreamHosts})
+				Multiline: sv.Key == settings.KeyUpstreamHosts || sv.Key == settings.KeySecretPlaceholders})
 		}
 	}
 	s.render(w, r, status, "settings", me, "Settings", v)

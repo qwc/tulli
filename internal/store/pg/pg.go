@@ -198,6 +198,7 @@ func findingParams(scanID, repoID int64, ref string, f verdict.Finding) sqlc.Ins
 		Description: ptr(f.Description),
 		Snippet:     ptr(f.Snippet),
 		LeakID:      ptr(f.LeakID),
+		Noise:       ptr(f.Noise),
 	}
 }
 
@@ -236,7 +237,7 @@ func (s *Store) FindingsForRef(ctx context.Context, repoID int64, ref string) ([
 			Scanner: r.Scanner, Severity: r.Severity, RuleID: str(r.RuleID),
 			FilePath: str(r.FilePath), Line: line, Commit: str(r.CommitSha),
 			Fingerprint: str(r.Fingerprint), Description: str(r.Description),
-			Snippet: str(r.Snippet), LeakID: str(r.LeakID),
+			Snippet: str(r.Snippet), LeakID: str(r.LeakID), Noise: str(r.Noise),
 		}
 	}
 	return out, nil

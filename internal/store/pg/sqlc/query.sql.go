@@ -686,7 +686,7 @@ func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesPa
 }
 
 const findingsForRef = `-- name: FindingsForRef :many
-SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id
+SELECT scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise
 FROM findings WHERE repo_id = $1 AND ref = $2
 `
 
@@ -706,6 +706,7 @@ type FindingsForRefRow struct {
 	Description *string
 	Snippet     *string
 	LeakID      *string
+	Noise       *string
 }
 
 func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) ([]FindingsForRefRow, error) {
@@ -728,6 +729,7 @@ func (q *Queries) FindingsForRef(ctx context.Context, arg FindingsForRefParams) 
 			&i.Description,
 			&i.Snippet,
 			&i.LeakID,
+			&i.Noise,
 		); err != nil {
 			return nil, err
 		}
@@ -883,10 +885,10 @@ func (q *Queries) InsertAccountLink(ctx context.Context, arg InsertAccountLinkPa
 
 const insertFinding = `-- name: InsertFinding :exec
 INSERT INTO findings
-    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id)
+    (scan_id, repo_id, ref, scanner, severity, rule_id, file_path, line_number, commit_sha, fingerprint, description, snippet, leak_id, noise)
 VALUES ($1, $2, $3, $4, $5, $6, $7,
         $8, $9, $10, $11,
-        $12, $13)
+        $12, $13, $14)
 `
 
 type InsertFindingParams struct {
@@ -903,6 +905,7 @@ type InsertFindingParams struct {
 	Description *string
 	Snippet     *string
 	LeakID      *string
+	Noise       *string
 }
 
 func (q *Queries) InsertFinding(ctx context.Context, arg InsertFindingParams) error {
@@ -920,6 +923,7 @@ func (q *Queries) InsertFinding(ctx context.Context, arg InsertFindingParams) er
 		arg.Description,
 		arg.Snippet,
 		arg.LeakID,
+		arg.Noise,
 	)
 	return err
 }

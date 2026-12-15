@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -28,6 +29,9 @@ const (
 	KeyPublicWebURL    = "public_web_url"
 	KeyRefreshCooldown = "refresh_cooldown"
 	KeyTOTPRequired    = "totp_required"
+	// The secret scanner's noise rules (spec §6.6, #57).
+	KeySecretPlaceholders   = "secret_placeholders"
+	KeySecretDowngradePaths = "secret_downgrade_paths"
 )
 
 // Values of totp_required (spec §5.5): which password accounts must use TOTP.
@@ -159,6 +163,116 @@ var registry = []def{
 		toJSON: func(v any) any { return v.(string) },
 		dflt:   func(bool) any { return TOTPRequiredOff },
 	},
+	listDef(KeySecretPlaceholders, "TULLI_SECRET_PLACEHOLDERS",
+		"Words that mark a found secret as a placeholder (case ignored): such a finding is LOW, never blocks "+
+			"and stays out of the triage queue. One per line or comma-separated; none = no placeholders. "+
+			"Applies to new scans.",
+		ParseSecretPlaceholders, DefaultSecretPlaceholders),
+	listDef(KeySecretDowngradePaths, "TULLI_SECRET_DOWNGRADE_PATHS",
+		"Path classes (docs, example, test, vendor) whose secret findings go to triage as MEDIUM "+
+			"instead of quarantining; none = every finding outside placeholders quarantines. Applies to new scans.",
+		ParseSecretDowngradePaths, DefaultSecretDowngradePaths),
+}
+
+// DefaultSecretPlaceholders are the words that mark a secret as a
+// placeholder (spec §6.6, #57). Vendor example keys such as AWS's
+// AKIAIOSFODNN7EXAMPLE contain "example".
+var DefaultSecretPlaceholders = []string{
+	"example", "sample", "placeholder", "changeme", "change_me", "change-me",
+	"replaceme", "replace_me", "replace-me", "your", "dummy", "redacted",
+	"xxxxx", "*****", "${", "{{",
+}
+
+// DefaultSecretDowngradePaths are the path classes whose secret hits go to
+// triage as MEDIUM instead of quarantining (spec §6.6, #57).
+var DefaultSecretDowngradePaths = []string{"docs", "example", "test"}
+
+const maxPlaceholders = 200
+
+// splitList splits a text list on newlines and commas; "none" is the empty
+// list (a form cannot send an empty value that means "nothing").
+func splitList(s string) []string {
+	if strings.EqualFold(strings.TrimSpace(s), "none") {
+		return []string{}
+	}
+	out := []string{}
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool { return r == '\n' || r == '\r' || r == ',' }) {
+		if f = strings.TrimSpace(f); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// ParseSecretPlaceholders validates placeholder words: lower-cased,
+// deduplicated, each at least 4 characters, or at least 2 when it holds a
+// character a base62 or hex token cannot (such as "${"), at most 100. A
+// shorter word would silence nearly every finding.
+func ParseSecretPlaceholders(words []string) ([]string, error) {
+	out := []string{}
+	for _, w := range words {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" || slices.Contains(out, w) {
+			continue
+		}
+		alnum := strings.IndexFunc(w, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		}) < 0
+		if len(w) > 100 || len(w) < 2 || (alnum && len(w) < 4) {
+			return nil, fmt.Errorf("%q: a placeholder word needs at least 4 characters (2 with a symbol such as ${), at most 100", w)
+		}
+		out = append(out, w)
+	}
+	if len(out) > maxPlaceholders {
+		return nil, fmt.Errorf("at most %d placeholder words", maxPlaceholders)
+	}
+	return out, nil
+}
+
+// ParseSecretDowngradePaths validates path classes: docs, example, test or
+// vendor, in that order, deduplicated. Code cannot be downgraded.
+func ParseSecretDowngradePaths(classes []string) ([]string, error) {
+	allowed := []string{"docs", "example", "test", "vendor"}
+	seen := map[string]bool{}
+	for _, c := range classes {
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c == "" {
+			continue
+		}
+		if !slices.Contains(allowed, c) {
+			return nil, fmt.Errorf("%q: want docs, example, test or vendor (code cannot be downgraded)", c)
+		}
+		seen[c] = true
+	}
+	out := []string{}
+	for _, c := range allowed {
+		if seen[c] {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// listDef is a setting holding a list of strings: text "a, b" or one per
+// line ("none" = empty), JSON an array or such a string.
+func listDef(key, env, help string, parse func([]string) ([]string, error), dflt []string) def {
+	return def{
+		key: key, env: env, help: help,
+		parse: func(s string) (any, error) { return parse(splitList(s)) },
+		fromJSON: func(raw json.RawMessage) (any, error) {
+			var list []string
+			if err := json.Unmarshal(raw, &list); err != nil {
+				var s string
+				if json.Unmarshal(raw, &s) != nil {
+					return nil, errors.New(`want a list of strings, such as ["a", "b"]`)
+				}
+				list = splitList(s)
+			}
+			return parse(list)
+		},
+		toJSON: func(v any) any { return v.([]string) },
+		dflt:   func(bool) any { return slices.Clone(dflt) },
+	}
 }
 
 func parseTOTPRequired(s string) (string, error) {
@@ -492,3 +606,13 @@ func (l *Layered) RefreshCooldown() time.Duration {
 
 // TOTPRequired is who must use TOTP (§5.5): off, admins or everyone.
 func (l *Layered) TOTPRequired() string { return l.snap.Load().vals[KeyTOTPRequired].(string) }
+
+// SecretPlaceholders is secret_placeholders (#57).
+func (l *Layered) SecretPlaceholders() []string {
+	return l.snap.Load().vals[KeySecretPlaceholders].([]string)
+}
+
+// SecretDowngradePaths is secret_downgrade_paths (#57).
+func (l *Layered) SecretDowngradePaths() []string {
+	return l.snap.Load().vals[KeySecretDowngradePaths].([]string)
+}

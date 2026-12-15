@@ -1,12 +1,12 @@
 package web
 
 import (
-	"path"
 	"regexp"
 	"slices"
 	"strings"
 
 	"codeberg.org/qwc/tulli/internal/git"
+	"codeberg.org/qwc/tulli/internal/pathclass"
 )
 
 // Categories (spec §6.6, Stage 1 facets): automatic ref and path classes that
@@ -19,16 +19,16 @@ const (
 	refBranch  = "branch"
 	refOther   = "other"
 
-	pathCode    = "code"
-	pathVendor  = "vendor"
-	pathTest    = "test"
-	pathExample = "example"
-	pathDocs    = "docs"
+	pathCode    = pathclass.Code
+	pathVendor  = pathclass.Vendor
+	pathTest    = pathclass.Test
+	pathExample = pathclass.Example
+	pathDocs    = pathclass.Docs
 )
 
 var (
 	refClasses  = []string{refDefault, refRelease, refTag, refBranch}
-	pathClasses = []string{pathCode, pathTest, pathDocs, pathExample, pathVendor}
+	pathClasses = pathclass.Classes
 	releaseTag  = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+)+([-+.][0-9A-Za-z.+-]*)?$`)
 )
 
@@ -69,46 +69,9 @@ func refRank(c string) int {
 	return 0
 }
 
-var pathDirs = []struct {
-	class string
-	dirs  []string
-}{
-	{pathVendor, []string{"vendor", "node_modules", "third_party", "third-party"}},
-	{pathTest, []string{"test", "tests", "__tests__", "testdata", "test-data", "fixture", "fixtures", "__fixtures__", "spec", "specs", "mock", "mocks", "__mocks__", "e2e"}},
-	{pathExample, []string{"example", "examples", "sample", "samples", "demo", "demos", "template", "templates"}},
-	{pathDocs, []string{"doc", "docs", "documentation"}},
-}
-
-// pathClass classifies a file path by its directories and file name. The
-// first matching class (vendor, test, example, docs) wins; else code.
-func pathClass(p string) string {
-	p = strings.ToLower(strings.TrimPrefix(p, "/"))
-	dirs := strings.Split(path.Dir(p), "/")
-	base := path.Base(p)
-	byName := func(class string) bool {
-		switch class {
-		case pathTest:
-			stem := strings.TrimSuffix(base, path.Ext(base))
-			return strings.HasSuffix(stem, "_test") || strings.HasSuffix(stem, ".test") ||
-				strings.HasSuffix(stem, ".spec") || strings.HasPrefix(base, "test_")
-		case pathExample:
-			for _, s := range []string{".example", ".sample", ".template", ".dist"} {
-				if strings.HasSuffix(base, s) || strings.Contains(base, s+".") {
-					return true
-				}
-			}
-		case pathDocs:
-			return slices.Contains([]string{".md", ".rst", ".adoc"}, path.Ext(base)) || strings.HasPrefix(base, "readme")
-		}
-		return false
-	}
-	for _, c := range pathDirs {
-		if byName(c.class) || slices.ContainsFunc(dirs, func(d string) bool { return slices.Contains(c.dirs, d) }) {
-			return c.class
-		}
-	}
-	return pathCode
-}
+// pathClass classifies a file path (internal/pathclass, shared with the
+// secret scanner's noise rules, #57).
+func pathClass(p string) string { return pathclass.Of(p) }
 
 // classify sets the categories of each group: the path class (code if any
 // occurrence is in code, else the first path's) and the ref classes.

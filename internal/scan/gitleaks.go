@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
+	"strings"
 
+	"codeberg.org/qwc/tulli/internal/pathclass"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
 // Gitleaks is the secret scanner (spec §8.1): it walks git history and reports a
 // finding per leaked secret, each stamped with the Commit it lives on and a
-// stable Fingerprint (used to key overrides, §8.1). Every gitleaks hit is treated
-// as HIGH — a leaked credential is deterministic and low-FP (§6.6), so it
-// auto-quarantines.
+// stable Fingerprint (used to key overrides, §8.1). A hit is HIGH and
+// auto-quarantines (§6.6), unless tulli's noise rules (#57) make it a LOW
+// placeholder or a MEDIUM hit in docs, examples or tests.
 type Gitleaks struct {
 	// runFn executes gitleaks over scope and returns its JSON report. Injectable
 	// so the parser and worker are tested without the binary (absent in dev).
@@ -25,6 +28,42 @@ type Gitleaks struct {
 	blobFn BlobReader
 	// leakKey keys the leak ID (spec §6.6). nil = no leak IDs.
 	leakKey []byte
+	// rules returns the noise rules in force (#57), read at each scan. nil =
+	// none: every hit is HIGH.
+	rules func() NoiseRules
+}
+
+// NoiseRules are tulli's own rules over gitleaks' report (spec §6.6, #57).
+type NoiseRules struct {
+	// Placeholders: a secret containing one of these words (lower case) is
+	// a placeholder: LOW, never blocks, not in the triage queue.
+	Placeholders []string
+	// DowngradePaths: path classes (internal/pathclass) whose hits are
+	// MEDIUM: no auto-quarantine, but triage.
+	DowngradePaths []string
+}
+
+// Classify decides a secret hit's severity and why (verdict.Finding.Noise).
+// The placeholder rule goes first: it judges the secret itself, which
+// upstream cannot change without changing the key.
+func (r NoiseRules) Classify(secret, file string) (severity, noise string) {
+	low := strings.ToLower(secret)
+	for _, w := range r.Placeholders {
+		if w != "" && strings.Contains(low, w) {
+			return verdict.SeverityLow, "placeholder:" + w
+		}
+	}
+	if c := pathclass.Of(file); c != pathclass.Code && slices.Contains(r.DowngradePaths, c) {
+		return verdict.SeverityMedium, "path:" + c
+	}
+	return verdict.SeverityHigh, ""
+}
+
+// WithNoiseRules sets where the noise rules come from (the runtime
+// settings, read at each scan so a change applies to the next one).
+func (g *Gitleaks) WithNoiseRules(rules func() NoiseRules) *Gitleaks {
+	g.rules = rules
+	return g
 }
 
 // WithLeakKey sets the key for leak IDs (LoadOrCreateLeakKey).
@@ -51,9 +90,15 @@ func (g *Gitleaks) Scan(ctx context.Context, scope ScanScope) (ScanResult, error
 		return ScanResult{}, err
 	}
 	res := findingsOf(rows)
+	var rules NoiseRules
+	if g.rules != nil {
+		rules = g.rules()
+	}
 	// The masked snippet is built here, while the report (which holds the
-	// secret) is in memory; only the masked text is kept (spec §6.6).
+	// secret) is in memory; only the masked text is kept (spec §6.6). The
+	// noise rules look at the secret too, for the same reason.
 	for i, r := range rows {
+		res.Findings[i].Severity, res.Findings[i].Noise = rules.Classify(r.Secret, r.File)
 		if g.blobFn != nil {
 			res.Findings[i].Snippet = buildSnippet(ctx, g.blobFn, scope.RepoPath, r)
 		}

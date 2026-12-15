@@ -24,6 +24,9 @@ type findingGroup struct {
 	Fingerprint string `json:"fingerprint,omitempty"` // the one finding, when there is no leak ID
 	Scanner     string `json:"scanner"`
 	Severity    string `json:"severity"`
+	// Noise is why the group's worst finding is below HIGH (#57):
+	// "placeholder:<word>" (LOW) or "path:<class>" (MEDIUM); "" = HIGH.
+	Noise       string `json:"noise,omitempty"`
 	RuleID      string `json:"rule_id"`
 	Description string `json:"description,omitempty"`
 	// FilePath, Line, Commit and SourceURL are the first occurrence (for the
@@ -40,8 +43,8 @@ type findingGroup struct {
 	Waived bool `json:"waived"`
 	// RepoWaiver is set when a repo-wide waiver covers the group.
 	RepoWaiver *groupRef `json:"repo_waiver,omitempty"`
-	// Ack is set when a reviewer confirmed the secret as real: it stays
-	// blocked but leaves the triage queue (spec §6.6).
+	// Ack is set when a reviewer confirmed the secret as real: it leaves the
+	// triage queue and blocks, also when it is below HIGH (spec §6.6, #57).
 	Ack *ackJSON `json:"ack,omitempty"`
 	// PathClass and RefClasses are the categories (spec §6.6): view-only.
 	PathClass  string   `json:"path_class"`
@@ -59,6 +62,22 @@ func (g findingGroup) AckKey() string {
 // Open reports whether the group still needs a decision: not waived on
 // every ref and not confirmed.
 func (g findingGroup) Open() bool { return !g.Waived && g.Ack == nil }
+
+// Placeholder reports a group the noise rules judged a placeholder (#57):
+// LOW, never blocks unless confirmed, kept out of the triage queue.
+func (g findingGroup) Placeholder() bool { return strings.HasPrefix(g.Noise, "placeholder:") }
+
+// NoiseWord and NoisePath split Noise for the badges.
+func (g findingGroup) NoiseWord() string {
+	w, _ := strings.CutPrefix(g.Noise, "placeholder:")
+	return w
+}
+func (g findingGroup) NoisePath() string {
+	if c, ok := strings.CutPrefix(g.Noise, "path:"); ok {
+		return c
+	}
+	return ""
+}
 
 func attachAcks(gs []findingGroup, acks []core.Ack) {
 	by := make(map[string]core.Ack, len(acks))
@@ -122,7 +141,7 @@ func groupFindings(fs []findingView, upstream, defaultRef string) []findingGroup
 			i = len(out)
 			idx[key] = i
 			g := findingGroup{
-				Key: key, LeakID: f.LeakID, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
+				Key: key, LeakID: f.LeakID, Scanner: f.Scanner, Severity: f.Severity, Noise: f.Noise, RuleID: f.RuleID,
 				Description: f.Description, Snippet: f.Snippet,
 			}
 			if f.LeakID == "" {
@@ -136,7 +155,7 @@ func groupFindings(fs []findingView, upstream, defaultRef string) []findingGroup
 			g.Snippet = f.Snippet
 		}
 		if sevRank(f.Severity) > sevRank(g.Severity) {
-			g.Severity = f.Severity
+			g.Severity, g.Noise = f.Severity, f.Noise
 		}
 		// The occurrence (one fingerprint), with the refs it is on.
 		j := slices.IndexFunc(g.Occurrences, func(o occurrence) bool { return o.Fingerprint == f.Fingerprint })
@@ -247,6 +266,9 @@ type hiddenRef struct {
 func hiddenRefReasons(hidden []string, gs []findingGroup) []hiddenRef {
 	open := map[string]int{}
 	for _, g := range gs {
+		if g.Noise != "" && g.Ack == nil {
+			continue // below HIGH and unconfirmed: it hides no ref (#57)
+		}
 		for _, r := range g.Refs {
 			if !r.Waived {
 				open[r.Ref]++

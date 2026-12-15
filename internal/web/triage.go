@@ -149,7 +149,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter) (triageResult,
 				for _, r := range g.Refs {
 					refs = append(refs, r.Ref)
 				}
-				if g.Open() && f.sevOK(g.Severity) &&
+				if g.Open() && !g.Placeholder() && f.sevOK(g.Severity) &&
 					(f.PathClass == "" || g.PathClass == f.PathClass) &&
 					(f.RefClass == "" || slices.Contains(g.RefClasses, f.RefClass)) &&
 					f.match(append([]string{name, g.RuleID, g.Description, g.Scanner}, append(g.Paths, refs...)...)...) {

@@ -810,6 +810,42 @@ decoded `sig` never lands in `last_error`, a network error names the host
 only; storetest round trip (real PG through the migration); API and form
 create; 15 mutants killed.
 
+**Less gitleaks noise (spec §6.6, #57).**
+- `internal/pathclass`: the path classes (code, vendor, test, example, docs),
+  moved out of the web package so the scanner and the UI share them.
+- `internal/settings`: `secret_placeholders` (default
+  `DefaultSecretPlaceholders`; words ≥ 4 characters, ≥ 2 with a symbol, at
+  most 200) and `secret_downgrade_paths` (subset of docs/example/test/vendor,
+  default docs,example,test); text form comma- or line-separated, `none` =
+  empty; `listDef` for list settings.
+- `internal/scan`: `NoiseRules.Classify(secret, file)`: a placeholder word in
+  the secret → LOW `placeholder:<word>`, else a configured path class → MEDIUM
+  `path:<class>`, else HIGH. `Gitleaks.WithNoiseRules` reads the rules at
+  every scan (main: from the settings). The worker sends one `triage.pending`
+  (`WithTriageNotifier`) per scan for new MEDIUM findings that are neither
+  waived nor confirmed; not for a rescan.
+- `internal/verdict`: `ResolveConfirmed`: a secret below HIGH blocks once
+  confirmed (acknowledged), by fingerprint or leak; a waiver wins. The
+  reason reads "1 confirmed secret (gitleaks)". `Store.ConfirmedKeys` (Mem,
+  PG: from `secret_acks`).
+- Storage: migration 00022 `findings.noise`; written by `InsertFinding` and
+  rescans, read by `FindingsForRef`.
+- Web: groups carry `noise` (from their worst finding); placeholders stay out
+  of `/triage`; badges "placeholder: <word>" and "<class>: triage only"
+  replace "likely example" for downgraded groups; a hidden ref counts only
+  findings that block (HIGH or confirmed). Settings page: placeholders as a
+  textarea.
+- Tests: the classifier (precedence, case, code never, no rules = HIGH); the
+  scan reads the rules per scan and stores no secret; the #57 fixture through
+  real gitleaks (README placeholder LOW, docs key MEDIUM, src key HIGH
+  despite a hostile `.gitleaks.toml` and an inline `gitleaks:allow`); the
+  worker (MEDIUM/LOW hide nothing, one notice counting unwaived and
+  unconfirmed MEDIUM, confirm blocks, rescan quiet); `ResolveConfirmed`;
+  settings (defaults, forms, `none`, refusals, 200 words); web (triage
+  without placeholders, badges, confirm blocks and leaves the queue, the
+  worst occurrence wins); rescan stores the new severity and noise (real
+  PG). 21 mutants killed.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

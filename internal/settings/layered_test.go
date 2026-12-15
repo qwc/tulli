@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 	"time"
@@ -240,5 +241,54 @@ func TestLayered_TOTPRequired(t *testing.T) {
 	}
 	if _, err := settings.NewLayered(store.NewMem(), settings.Start{settings.KeyTOTPRequired: "yes"}, false, nil); err == nil {
 		t.Error("bad TULLI_TOTP_REQUIRED accepted")
+	}
+}
+
+// The noise rules (spec §6.6, #57): defaults, text and JSON forms, "none",
+// and refusals of words that would silence everything or of code.
+func TestLayered_SecretNoiseRules(t *testing.T) {
+	ctx := context.Background()
+	l := newLayered(t, store.NewMem(), nil, false)
+	if !reflect.DeepEqual(l.SecretPlaceholders(), settings.DefaultSecretPlaceholders) ||
+		!reflect.DeepEqual(l.SecretDowngradePaths(), []string{"docs", "example", "test"}) {
+		t.Errorf("defaults = %v / %v", l.SecretPlaceholders(), l.SecretDowngradePaths())
+	}
+	l = newLayered(t, store.NewMem(), settings.Start{
+		settings.KeySecretPlaceholders:   "Example, FOO_BAR\n${\nexample",
+		settings.KeySecretDowngradePaths: "Test,docs, test",
+	}, false)
+	if got := l.SecretPlaceholders(); !reflect.DeepEqual(got, []string{"example", "foo_bar", "${"}) {
+		t.Errorf("start placeholders = %v", got)
+	}
+	if got := l.SecretDowngradePaths(); !reflect.DeepEqual(got, []string{"docs", "test"}) {
+		t.Errorf("start downgrade paths = %v", got)
+	}
+	for raw, want := range map[string][]string{`[]`: {}, `"none"`: {}, `["vendor","docs"]`: {"docs", "vendor"}} {
+		if _, _, err := l.Put(ctx, settings.KeySecretDowngradePaths, json.RawMessage(raw), "a"); err != nil ||
+			!reflect.DeepEqual(l.SecretDowngradePaths(), want) {
+			t.Errorf("put %s: %v %v", raw, l.SecretDowngradePaths(), err)
+		}
+	}
+	if _, _, err := l.Put(ctx, settings.KeySecretPlaceholders, json.RawMessage(`"none"`), "a"); err != nil || len(l.SecretPlaceholders()) != 0 {
+		t.Errorf("placeholders none: %v %v", l.SecretPlaceholders(), err)
+	}
+	for key, bads := range map[string][]string{
+		settings.KeySecretPlaceholders:   {`["abc"]`, `["a"]`, `["$"]`, `[" "," x "]`, `42`},
+		settings.KeySecretDowngradePaths: {`["code"]`, `["src"]`, `"docs, code"`},
+	} {
+		for _, bad := range bads {
+			var inv *settings.InvalidError
+			if _, _, err := l.Put(ctx, key, json.RawMessage(bad), "a"); !errors.As(err, &inv) {
+				t.Errorf("%s %s: err %v, want InvalidError", key, bad, err)
+			}
+		}
+	}
+	many := make([]string, 201)
+	for i := range many {
+		many[i] = fmt.Sprintf("word%03d", i)
+	}
+	raw, _ := json.Marshal(many)
+	if _, _, err := l.Put(ctx, settings.KeySecretPlaceholders, raw, "a"); err == nil {
+		t.Error("201 placeholder words accepted")
 	}
 }

@@ -64,6 +64,7 @@ type Finding struct {
 	Ref         *string
 	Snippet     *string
 	LeakID      *string
+	Noise       *string
 }
 
 type ManualBlock struct {

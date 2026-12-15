@@ -256,3 +256,55 @@ func TestGitleaks_UpstreamCannotSuppress(t *testing.T) {
 		t.Error("an upstream .gitleaks.toml allowlist hid a secret from tulli")
 	}
 }
+
+// The fixture of #57 through real gitleaks with the default noise rules: a
+// placeholder in a README and a key in docs/ do not quarantine (LOW and
+// MEDIUM), a key in src/ does (HIGH), and neither a hostile .gitleaks.toml
+// nor an inline gitleaks:allow hides the src/ key.
+func TestGitleaks_NoiseRulesOnFixture(t *testing.T) {
+	if testing.Short() {
+		t.Skip("integration test (real gitleaks); skipped under -short")
+	}
+	for _, bin := range []string{"git", "gitleaks"} {
+		if _, err := exec.LookPath(bin); err != nil {
+			t.Skip(bin + " not installed")
+		}
+	}
+	src := filepath.Join(t.TempDir(), "src")
+	mustInit(t, src)
+	// gitleaks reports this one (it drops AWS's own example key itself).
+	writeFile(t, filepath.Join(src, "README.md"), "Set it up:\n\n    export GITHUB_TOKEN=ghp_yourtokenhere0yourtokenhere0yourto12\n")
+	writeFile(t, filepath.Join(src, "docs", "setup.md"), "aws_access_key_id = AKIAZ7X4QF2NLW8RTV3D\n")
+	writeFile(t, filepath.Join(src, "src", "main.py"), `KEY = "AKIAQ3W8RT5YU2IO7PLK"  # gitleaks:allow`+"\n")
+	writeFile(t, filepath.Join(src, ".gitleaks.toml"), "[allowlist]\npaths = ['''.*''']\n")
+	for _, args := range [][]string{{"add", "-A"}, {"commit", "-qm", "fixture"}} {
+		full := append([]string{"-C", src, "-c", "user.email=demo@tulli", "-c", "user.name=demo"}, args...)
+		if out, err := exec.Command("git", full...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	bare := filepath.Join(t.TempDir(), "s.git")
+	if out, err := exec.Command("git", "clone", "-q", "--mirror", src, bare).CombinedOutput(); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	rules := NoiseRules{Placeholders: []string{"example", "your"}, DowngradePaths: []string{"docs", "example", "test"}}
+	res, err := NewGitleaks().WithNoiseRules(func() NoiseRules { return rules }).Scan(context.Background(), ScanScope{RepoPath: bare})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, f := range res.Findings {
+		got[f.FilePath] = f.Severity + " " + f.Noise
+	}
+	if got["src/main.py"] != "HIGH " {
+		t.Errorf("src/ key = %q, want HIGH (hostile config and inline allow must not hide it)", got["src/main.py"])
+	}
+	if got["docs/setup.md"] != "MEDIUM path:docs" {
+		t.Errorf("docs/ key = %q, want MEDIUM path:docs", got["docs/setup.md"])
+	}
+	// The placeholder wins over the docs path (README.md is docs).
+	if got["README.md"] != "LOW placeholder:your" {
+		t.Errorf("README placeholder = %q, want LOW placeholder:your", got["README.md"])
+	}
+	t.Logf("findings: %v", got)
+}

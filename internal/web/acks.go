@@ -14,7 +14,8 @@ import (
 )
 
 // Acknowledgements (spec §6.6, triage): a reviewer confirms a secret finding
-// is real. It stays blocked; it only leaves the triage queue. Addressable:
+// is real. It leaves the triage queue; a HIGH one stays blocked, and one below
+// HIGH (#57) blocks from now on (verdict.ResolveConfirmed). Addressable:
 // GET/POST /api/repos/{id}/acks, GET/DELETE /api/repos/{id}/acks/{ackID}.
 
 type ackJSON struct {

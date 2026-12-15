@@ -490,6 +490,8 @@ type findingView struct {
 	Snippet string `json:"snippet,omitempty"`
 	// LeakID: the secret's keyed hash; one leak, many findings (spec §6.6).
 	LeakID string `json:"leak_id,omitempty"`
+	// Noise: why a secret is below HIGH ("placeholder:<word>", "path:<class>"; #57).
+	Noise string `json:"noise,omitempty"`
 	// Waived + WaiverReason/WaivedBy are set when an override covers this finding (#21).
 	Waived         bool   `json:"waived"`
 	WaiverReason   string `json:"waiver_reason,omitempty"`
@@ -572,7 +574,7 @@ func (s *Server) findingGroups(ctx context.Context, rp core.RepoInfo, defaultRef
 			fv := findingView{
 				Ref: ref, Scanner: f.Scanner, Severity: f.Severity, RuleID: f.RuleID,
 				FilePath: f.FilePath, Line: f.Line, Commit: f.Commit, Fingerprint: f.Fingerprint,
-				Description: f.Description, Snippet: f.Snippet, LeakID: f.LeakID,
+				Description: f.Description, Snippet: f.Snippet, LeakID: f.LeakID, Noise: f.Noise,
 			}
 			// A waiver covers this finding if its fingerprint matches and the
 			// override is repo-wide (ref "") or scoped to this ref (spec §6.7).

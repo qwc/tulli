@@ -55,6 +55,16 @@ type Worker struct {
 	// rescans marks repos with a rescan (#59) queued or running, so repeated
 	// requests queue one, and the page can say it is running.
 	rescans map[int64]bool
+	// triage hears about new secrets that wait in the triage queue without
+	// blocking (MEDIUM, #57). nil = nobody to tell.
+	triage TriageNotifier
+}
+
+// WithTriageNotifier sets who hears about new MEDIUM secrets (#57): with no
+// quarantine, the triage.pending event is what draws attention to them.
+func (w *Worker) WithTriageNotifier(n TriageNotifier) *Worker {
+	w.triage = n
+	return w
 }
 
 func NewWorker(scanner Scanner, store Store, attr Attributor, rec Reconciler, log *slog.Logger) *Worker {
@@ -164,6 +174,7 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 
 	findingRefs := map[string]bool{}
 	var replaced []verdict.RefFinding // a rescan writes all at once
+	var triaged []verdict.RefFinding  // new MEDIUM findings, one ref each (#57)
 	for _, f := range res.Findings {
 		if f.Commit == "" {
 			continue // unattributable without a commit; skip (gitleaks always has one)
@@ -176,6 +187,9 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 			}
 			w.log.Error("attribute finding failed", "commit", f.Commit, "err", err)
 			continue
+		}
+		if f.Severity == verdict.SeverityMedium && len(refs) > 0 {
+			triaged = append(triaged, verdict.RefFinding{Ref: refs[0], Finding: f})
 		}
 		for _, ref := range refs {
 			findingRefs[ref] = true
@@ -220,6 +234,10 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 		}
 	}
 
+	if !req.Rescan { // a rescan finds what the queue already holds
+		w.notifyTriage(ctx, req.RepoID, triaged)
+	}
+
 	// Staged refresh (§8.9): record each covered update's result last, after the
 	// verdicts exist, so the promotion sweep never sees CLEAN/FINDINGS before the
 	// verdict that decides eligibility. A failed scan returns above and leaves
@@ -234,4 +252,47 @@ func (w *Worker) process(ctx context.Context, req core.ScanRequest) error {
 		}
 	}
 	return nil
+}
+
+// notifyTriage emits one triage.pending event for the new MEDIUM secrets of
+// a scan that are neither waived nor confirmed (#57). A failure is logged:
+// the findings are stored and in the queue either way.
+func (w *Worker) notifyTriage(ctx context.Context, repoID int64, fs []verdict.RefFinding) {
+	if w.triage == nil || len(fs) == 0 {
+		return
+	}
+	keys, err := w.store.ConfirmedKeys(ctx, repoID)
+	if err != nil {
+		w.log.Warn("triage notice: read confirmations", "repo_id", repoID, "err", err)
+		return
+	}
+	confirmed := map[string]bool{}
+	for _, k := range keys {
+		confirmed[k] = true
+	}
+	n, ref := 0, ""
+	for _, rf := range fs {
+		ov, err := w.store.OverriddenFingerprints(ctx, repoID, rf.Ref)
+		if err != nil {
+			w.log.Warn("triage notice: read waivers", "repo_id", repoID, "err", err)
+			return
+		}
+		waived := map[string]bool{}
+		for _, o := range ov {
+			waived[o] = true
+		}
+		if verdict.Waived(rf.Finding, waived) || verdict.Confirmed(rf.Finding, confirmed) {
+			continue
+		}
+		if n == 0 {
+			ref = rf.Ref
+		}
+		n++
+	}
+	if n == 0 {
+		return
+	}
+	if err := w.triage.TriageFindings(ctx, repoID, ref, map[string]int{verdict.SeverityMedium: n}); err != nil {
+		w.log.Warn("triage notice failed", "repo_id", repoID, "err", err)
+	}
 }

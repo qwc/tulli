@@ -68,6 +68,7 @@ type fakeStore struct {
 	findings   map[string][]Finding   // ref -> findings
 	overridden map[string][]string    // ref -> fingerprints
 	blocks     map[string]ManualBlock // ref -> latest manual-block state
+	confirmed  []string               // acknowledgement keys of the repo
 	written    []written
 }
 type written struct {
@@ -79,6 +80,9 @@ func (f *fakeStore) FindingsForRef(_ context.Context, _ int64, ref string) ([]Fi
 }
 func (f *fakeStore) OverriddenFingerprints(_ context.Context, _ int64, ref string) ([]string, error) {
 	return f.overridden[ref], nil
+}
+func (f *fakeStore) ConfirmedKeys(context.Context, int64) ([]string, error) {
+	return f.confirmed, nil
 }
 func (f *fakeStore) AffectedRefs(_ context.Context, _ int64) ([]string, error) {
 	refs := make([]string, 0, len(f.findings))
@@ -212,5 +216,40 @@ func TestRecomputeRef_LeakWaiverClearsNewCopy(t *testing.T) {
 	}
 	if d, err := RecomputeRef(context.Background(), fs, 1, "refs/heads/b"); err != nil || d != DecisionClean {
 		t.Fatalf("decision = %q %v, want CLEAN (the secret was judged before)", d, err)
+	}
+}
+
+// Below HIGH (a placeholder, a hit in docs or tests: spec §6.6, #57), a
+// secret does not block until a reviewer confirms it, by fingerprint or by
+// leak; a waiver still wins.
+func TestResolveConfirmed(t *testing.T) {
+	med := Finding{Scanner: "gitleaks", Severity: SeverityMedium, Fingerprint: "fpM", LeakID: "leakM", Noise: "path:docs"}
+	low := Finding{Scanner: "gitleaks", Severity: SeverityLow, Fingerprint: "fpL", Noise: "placeholder:example"}
+	high := Finding{Scanner: "gitleaks", Severity: SeverityHigh, Fingerprint: "fpH"}
+	if d, _ := ResolveConfirmed([]Finding{med, low}, nil, nil, ManualBlock{}); d != DecisionClean {
+		t.Errorf("unconfirmed MEDIUM/LOW blocked: %s", d)
+	}
+	for name, conf := range map[string]map[string]bool{
+		"by fingerprint": {"fpM": true},
+		"by leak":        {LeakOverrideKey("leakM"): true},
+	} {
+		d, r := ResolveConfirmed([]Finding{med, low}, nil, conf, ManualBlock{})
+		if d != DecisionQuarantined || r != "1 confirmed secret (gitleaks)" {
+			t.Errorf("%s: %s %q", name, d, r)
+		}
+	}
+	if d, _ := ResolveConfirmed([]Finding{low}, nil, map[string]bool{"fpL": true}, ManualBlock{}); d != DecisionQuarantined {
+		t.Error("confirmed placeholder does not block")
+	}
+	if d, _ := ResolveConfirmed([]Finding{med}, map[string]bool{"fpM": true}, map[string]bool{"fpM": true}, ManualBlock{}); d != DecisionClean {
+		t.Error("waiver does not win over a confirmation")
+	}
+	if _, r := ResolveConfirmed([]Finding{high, med}, nil, map[string]bool{"fpM": true}, ManualBlock{}); r != "1 HIGH secret, 1 confirmed secret (gitleaks)" {
+		t.Errorf("mixed reason = %q", r)
+	}
+	// RecomputeRef reads the confirmations.
+	fs := &fakeStore{findings: map[string][]Finding{"refs/heads/main": {med}}, confirmed: []string{"fpM"}}
+	if d, err := RecomputeRef(context.Background(), fs, 1, "refs/heads/main"); err != nil || d != DecisionQuarantined {
+		t.Errorf("RecomputeRef with a confirmation = %s %v", d, err)
 	}
 }

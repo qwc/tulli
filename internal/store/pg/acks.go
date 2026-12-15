@@ -50,3 +50,16 @@ func (s *Store) DeleteAck(ctx context.Context, repoID, id int64) (bool, error) {
 	n, err := s.q.DeleteAck(ctx, sqlc.DeleteAckParams{RepoID: repoID, ID: id})
 	return n > 0, err
 }
+
+// ConfirmedKeys lists the repo's acknowledgement keys (verdict.Store, #57).
+func (s *Store) ConfirmedKeys(ctx context.Context, repoID int64) ([]string, error) {
+	acks, err := s.ListAcks(ctx, repoID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, len(acks))
+	for i, a := range acks {
+		out[i] = a.Key
+	}
+	return out, nil
+}
