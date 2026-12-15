@@ -117,13 +117,13 @@ func (m *Mem) DeleteWebhook(_ context.Context, id int64) (bool, error) {
 	return true, nil
 }
 
-func (m *Mem) EnqueueEvent(_ context.Context, eventID, eventType string, payload []byte, only int64, now time.Time) (int, error) {
+func (m *Mem) EnqueueEvent(_ context.Context, eventID, eventType string, payload []byte, aud webhook.Audience, now time.Time) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w := m.wh()
 	ids := make([]int64, 0, len(w.hooks))
 	for id, h := range w.hooks {
-		if (only > 0 && id == only) || (only == 0 && h.Enabled && h.Subscribes(eventType)) {
+		if h.Receives(eventType, aud) {
 			ids = append(ids, id)
 		}
 	}

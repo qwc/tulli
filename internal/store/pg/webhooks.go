@@ -20,9 +20,23 @@ var _ webhook.Store = (*Store)(nil)
 func webhookRow(r sqlc.Webhook) webhook.Webhook {
 	return webhook.Webhook{
 		ID: r.ID, Name: r.Name, Format: webhook.Format(r.Format), URL: r.Url, Target: r.Target,
-		Events: r.Events, SecretRef: r.SecretRef, Enabled: r.Enabled,
+		Events: r.Events, SecretRef: r.SecretRef, Enabled: r.Enabled, Teams: nilIfEmpty(r.Teams),
 		CreatedAt: ts(r.CreatedAt), UpdatedAt: ts(r.UpdatedAt),
 	}
+}
+
+func nilIfEmpty(v []int64) []int64 {
+	if len(v) == 0 {
+		return nil
+	}
+	return v
+}
+
+func orNoIDs(v []int64) []int64 {
+	if v == nil {
+		return []int64{}
+	}
+	return v
 }
 
 func deliveryRow(r sqlc.WebhookDelivery) webhook.Delivery {
@@ -69,7 +83,7 @@ func (s *Store) WebhookByID(ctx context.Context, id int64) (webhook.Webhook, boo
 func (s *Store) CreateWebhook(ctx context.Context, h webhook.Webhook) (webhook.Webhook, error) {
 	r, err := s.q.InsertWebhook(ctx, sqlc.InsertWebhookParams{
 		Name: h.Name, Format: string(h.Format), Url: h.URL, Target: h.Target,
-		Events: h.Events, SecretRef: h.SecretRef, Enabled: h.Enabled,
+		Events: h.Events, SecretRef: h.SecretRef, Enabled: h.Enabled, Teams: orNoIDs(h.Teams),
 	})
 	if isUniqueViolation(err) {
 		return webhook.Webhook{}, webhook.ErrNameTaken
@@ -89,7 +103,7 @@ func (s *Store) UpdateWebhook(ctx context.Context, h webhook.Webhook) (webhook.W
 	q := s.q.WithTx(tx)
 	r, err := q.UpdateWebhook(ctx, sqlc.UpdateWebhookParams{
 		ID: h.ID, Name: h.Name, Format: string(h.Format), Url: h.URL, Target: h.Target,
-		Events: h.Events, SecretRef: h.SecretRef, Enabled: h.Enabled,
+		Events: h.Events, SecretRef: h.SecretRef, Enabled: h.Enabled, Teams: orNoIDs(h.Teams),
 	})
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -115,13 +129,14 @@ func (s *Store) DeleteWebhook(ctx context.Context, id int64) (bool, error) {
 	return n > 0, err
 }
 
-func (s *Store) EnqueueEvent(ctx context.Context, eventID, eventType string, payload []byte, only int64, now time.Time) (int, error) {
+func (s *Store) EnqueueEvent(ctx context.Context, eventID, eventType string, payload []byte, aud webhook.Audience, now time.Time) (int, error) {
 	var id pgtype.UUID
 	if err := id.Scan(eventID); err != nil {
 		return 0, err
 	}
 	n, err := s.q.EnqueueDeliveries(ctx, sqlc.EnqueueDeliveriesParams{
-		EventID: id, EventType: eventType, Payload: payload, Now: pgTime(now), OnlyID: only,
+		EventID: id, EventType: eventType, Payload: payload, Now: pgTime(now), OnlyID: aud.Only,
+		RepoScoped: aud.Repo, OwnerTeams: orNoIDs(aud.OwnerTeams),
 	})
 	return int(n), err
 }

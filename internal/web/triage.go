@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 )
@@ -29,6 +30,9 @@ type triageFilter struct {
 	// AI is the AI suggestion (spec §6.8): likely_false_positive,
 	// likely_real, needs_human, or "none" (no suggestion yet); secrets only.
 	AI string `json:"ai,omitempty"`
+	// Mine: only repos where the caller holds a team grant, watcher
+	// included (spec §5.7).
+	Mine bool `json:"mine,omitempty"`
 }
 
 // aiFilterValues are the accepted values of the ai= filter.
@@ -56,6 +60,7 @@ func parseTriageFilter(q url.Values) triageFilter {
 	if c := strings.ToLower(strings.TrimSpace(q.Get("ai"))); slices.Contains(aiFilterValues, c) {
 		f.AI = c
 	}
+	f.Mine = q.Get("mine") == "1" || q.Get("mine") == "on" || q.Get("mine") == "true"
 	return f
 }
 
@@ -127,6 +132,8 @@ type triageResult struct {
 	// AIOn: a reviewer is enabled (review buttons are offered).
 	AIAvailable bool `json:"-"`
 	AIOn        bool `json:"-"`
+	// MineOffered: the caller decides everywhere, so "mine" narrows.
+	MineOffered bool `json:"-"`
 }
 
 type repoOption struct {
@@ -146,9 +153,17 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identi
 	}
 	// Without a global reviewer role, only the repos the caller's teams
 	// decide on (spec §5.7).
+	// mine=1: only repos where the caller holds any grant.
+	var mine access.Scope
+	if f.Mine {
+		if mine, err = s.resolver().ScopeOf(ctx, me.UserID); err != nil {
+			return res, err
+		}
+	}
+	res.MineOffered = scope.all
 	var repos []core.RepoInfo
 	for _, rp := range all {
-		if scope.decides(rp.UpstreamURL) {
+		if scope.decides(rp.UpstreamURL) && (!f.Mine || mine.Watches(access.RepoName(rp.UpstreamURL))) {
 			repos = append(repos, rp)
 		}
 	}

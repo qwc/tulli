@@ -972,20 +972,26 @@ SELECT w.id, $1::uuid, $2::text, $3::jsonb,
        $4::timestamptz, $4::timestamptz
 FROM webhooks w
 WHERE ($5::bigint > 0 AND w.id = $5::bigint)
-   OR ($5::bigint = 0 AND w.enabled AND $2::text = ANY (w.events))
+   OR ($5::bigint = 0 AND w.enabled AND $2::text = ANY (w.events)
+       AND (NOT $6::boolean OR cardinality(w.teams) = 0
+            OR w.teams && $7::bigint[]))
 ON CONFLICT (webhook_id, event_id) DO NOTHING
 `
 
 type EnqueueDeliveriesParams struct {
-	EventID   pgtype.UUID
-	EventType string
-	Payload   []byte
-	Now       pgtype.Timestamptz
-	OnlyID    int64
+	EventID    pgtype.UUID
+	EventType  string
+	Payload    []byte
+	Now        pgtype.Timestamptz
+	OnlyID     int64
+	RepoScoped bool
+	OwnerTeams []int64
 }
 
 // One pending delivery per enabled webhook subscribed to the event type, or,
-// with only_id > 0, for that webhook alone. Re-enqueueing is a no-op.
+// with only_id > 0, for that webhook alone. Re-enqueueing is a no-op. For an
+// event about a repo (repo_scoped), a webhook with a teams filter gets it only
+// if one of the repo's owner teams is in the filter (spec §5.7).
 func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesParams) (int64, error) {
 	result, err := q.db.Exec(ctx, enqueueDeliveries,
 		arg.EventID,
@@ -993,6 +999,8 @@ func (q *Queries) EnqueueDeliveries(ctx context.Context, arg EnqueueDeliveriesPa
 		arg.Payload,
 		arg.Now,
 		arg.OnlyID,
+		arg.RepoScoped,
+		arg.OwnerTeams,
 	)
 	if err != nil {
 		return 0, err
@@ -1859,9 +1867,9 @@ func (q *Queries) InsertVerdict(ctx context.Context, arg InsertVerdictParams) er
 }
 
 const insertWebhook = `-- name: InsertWebhook :one
-INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at
+INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled, teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at, teams
 `
 
 type InsertWebhookParams struct {
@@ -1872,6 +1880,7 @@ type InsertWebhookParams struct {
 	Events    []string
 	SecretRef string
 	Enabled   bool
+	Teams     []int64
 }
 
 func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) (Webhook, error) {
@@ -1883,6 +1892,7 @@ func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) (W
 		arg.Events,
 		arg.SecretRef,
 		arg.Enabled,
+		arg.Teams,
 	)
 	var i Webhook
 	err := row.Scan(
@@ -1896,6 +1906,7 @@ func (q *Queries) InsertWebhook(ctx context.Context, arg InsertWebhookParams) (W
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Teams,
 	)
 	return i, err
 }
@@ -2758,7 +2769,7 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 
 const listWebhooks = `-- name: ListWebhooks :many
 
-SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at FROM webhooks ORDER BY id
+SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at, teams FROM webhooks ORDER BY id
 `
 
 // ── Webhooks (spec §5.2) ──
@@ -2782,6 +2793,7 @@ func (q *Queries) ListWebhooks(ctx context.Context) ([]Webhook, error) {
 			&i.Enabled,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Teams,
 		); err != nil {
 			return nil, err
 		}
@@ -4260,9 +4272,9 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 const updateWebhook = `-- name: UpdateWebhook :one
 UPDATE webhooks
 SET name = $2, format = $3, url = $4, target = $5, events = $6, secret_ref = $7,
-    enabled = $8, updated_at = NOW()
+    enabled = $8, teams = $9, updated_at = NOW()
 WHERE id = $1
-RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at
+RETURNING id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at, teams
 `
 
 type UpdateWebhookParams struct {
@@ -4274,6 +4286,7 @@ type UpdateWebhookParams struct {
 	Events    []string
 	SecretRef string
 	Enabled   bool
+	Teams     []int64
 }
 
 func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (Webhook, error) {
@@ -4286,6 +4299,7 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (W
 		arg.Events,
 		arg.SecretRef,
 		arg.Enabled,
+		arg.Teams,
 	)
 	var i Webhook
 	err := row.Scan(
@@ -4299,6 +4313,7 @@ func (q *Queries) UpdateWebhook(ctx context.Context, arg UpdateWebhookParams) (W
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Teams,
 	)
 	return i, err
 }
@@ -4753,7 +4768,7 @@ func (q *Queries) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]VulnM
 }
 
 const webhookByID = `-- name: WebhookByID :one
-SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at FROM webhooks WHERE id = $1
+SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at, teams FROM webhooks WHERE id = $1
 `
 
 func (q *Queries) WebhookByID(ctx context.Context, id int64) (Webhook, error) {
@@ -4770,6 +4785,7 @@ func (q *Queries) WebhookByID(ctx context.Context, id int64) (Webhook, error) {
 		&i.Enabled,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Teams,
 	)
 	return i, err
 }

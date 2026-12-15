@@ -26,6 +26,7 @@ const (
 // Webhooks checks CRUD, fan-out by subscription, leasing, retries, the
 // disable/delete rules, redelivery and pruning.
 func Webhooks(t *testing.T, s WebhookStore) {
+	t.Run("TeamFilter", func(t *testing.T) { webhookTeamFilter(t, s) })
 	ctx := context.Background()
 	now := time.Now().UTC().Truncate(time.Millisecond)
 
@@ -99,18 +100,18 @@ func Webhooks(t *testing.T, s WebhookStore) {
 	}
 
 	// --- Fan-out: enabled + subscribed only, once per event ---
-	n, err := s.EnqueueEvent(ctx, evA, webhook.TypeQuarantine, []byte(`{"id":"a"}`), 0, now)
+	n, err := s.EnqueueEvent(ctx, evA, webhook.TypeQuarantine, []byte(`{"id":"a"}`), webhook.Audience{}, now)
 	if err != nil || n != 2 {
 		t.Fatalf("enqueue quarantine = %d %v, want 2 (room + phone; 'off' is disabled)", n, err)
 	}
-	if n, _ := s.EnqueueEvent(ctx, evA, webhook.TypeQuarantine, []byte(`{"id":"a"}`), 0, now); n != 0 {
+	if n, _ := s.EnqueueEvent(ctx, evA, webhook.TypeQuarantine, []byte(`{"id":"a"}`), webhook.Audience{}, now); n != 0 {
 		t.Errorf("re-enqueue of the same event wrote %d rows, want 0", n)
 	}
-	if n, _ := s.EnqueueEvent(ctx, evB, webhook.TypeTriagePending, []byte(`{"id":"b"}`), 0, now); n != 2 {
+	if n, _ := s.EnqueueEvent(ctx, evB, webhook.TypeTriagePending, []byte(`{"id":"b"}`), webhook.Audience{}, now); n != 2 {
 		t.Errorf("enqueue triage.pending = %d, want 2 (room + phone after its update)", n)
 	}
 	// The test event goes to exactly one webhook, even a disabled one.
-	if n, _ := s.EnqueueEvent(ctx, evC, webhook.TypeTest, []byte(`{"id":"c"}`), off.ID, now); n != 1 {
+	if n, _ := s.EnqueueEvent(ctx, evC, webhook.TypeTest, []byte(`{"id":"c"}`), webhook.Audience{Only: off.ID}, now); n != 1 {
 		t.Errorf("enqueue test for the disabled webhook = %d, want 1", n)
 	}
 
@@ -170,8 +171,8 @@ func Webhooks(t *testing.T, s WebhookStore) {
 	}
 
 	// --- Disabling cancels pending (not test) deliveries ---
-	_, _ = s.EnqueueEvent(ctx, evD, webhook.TypeQuarantine, []byte(`{"id":"d"}`), 0, now)
-	_, _ = s.EnqueueEvent(ctx, evD, webhook.TypeTest, []byte(`{"id":"d"}`), phone.ID, now) // same event ID: no-op for phone
+	_, _ = s.EnqueueEvent(ctx, evD, webhook.TypeQuarantine, []byte(`{"id":"d"}`), webhook.Audience{}, now)
+	_, _ = s.EnqueueEvent(ctx, evD, webhook.TypeTest, []byte(`{"id":"d"}`), webhook.Audience{Only: phone.ID}, now) // same event ID: no-op for phone
 	ph := up
 	ph.Enabled = false
 	if _, _, err := s.UpdateWebhook(ctx, ph); err != nil {
@@ -182,7 +183,7 @@ func Webhooks(t *testing.T, s WebhookStore) {
 			t.Errorf("disabled webhook still has pending delivery %+v", d)
 		}
 	}
-	if n, _ := s.EnqueueEvent(ctx, "55555555-5555-4555-8555-555555555555", webhook.TypeQuarantine, []byte(`{}`), 0, now); n != 1 {
+	if n, _ := s.EnqueueEvent(ctx, "55555555-5555-4555-8555-555555555555", webhook.TypeQuarantine, []byte(`{}`), webhook.Audience{}, now); n != 1 {
 		t.Errorf("after disabling phone: fan-out = %d, want 1 (room)", n)
 	}
 
@@ -243,4 +244,64 @@ func mustList(t *testing.T, s WebhookStore, id int64) []webhook.Delivery {
 		t.Fatal(err)
 	}
 	return ds
+}
+
+// webhookTeamFilter: teams round-trip; a repo event reaches a filtered
+// webhook only if an owner team is in its filter; other events, unfiltered
+// webhooks and test events ignore the filter (spec §5.7).
+func webhookTeamFilter(t *testing.T, s WebhookStore) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	mk := func(name string, teams []int64) webhook.Webhook {
+		h, err := s.CreateWebhook(ctx, webhook.Webhook{Name: name, Format: webhook.FormatNtfy, URL: "https://ntfy.example.org",
+			Target: "t-" + name, Events: []string{webhook.TypeAudit, webhook.TypeQuarantine, webhook.TypeTriagePending}, Enabled: true, Teams: teams})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
+	}
+	all := mk("tf-all", nil)
+	plat := mk("tf-plat", []int64{7, 3})
+	if !reflect.DeepEqual(plat.Teams, []int64{7, 3}) && !reflect.DeepEqual(plat.Teams, []int64{3, 7}) {
+		t.Fatalf("teams = %v", plat.Teams)
+	}
+	if got, _, _ := s.WebhookByID(ctx, all.ID); got.Teams != nil {
+		t.Errorf("no filter read back as %v, want nil", got.Teams)
+	}
+	plat.Teams = []int64{3, 9}
+	if up, _, _ := s.UpdateWebhook(ctx, plat); !reflect.DeepEqual(up.Teams, []int64{3, 9}) {
+		t.Errorf("updated teams = %v", up.Teams)
+	}
+	ids := func(ev string) []int64 {
+		var out []int64
+		for _, h := range []webhook.Webhook{all, plat} {
+			for _, d := range mustList(t, s, h.ID) {
+				if d.EventID == ev {
+					out = append(out, h.ID)
+				}
+			}
+		}
+		return out
+	}
+	cases := []struct {
+		ev, typ string
+		aud     webhook.Audience
+		want    []int64
+	}{
+		{"a1111111-0000-4000-8000-000000000001", webhook.TypeQuarantine, webhook.Audience{Repo: true, OwnerTeams: []int64{9}}, []int64{all.ID, plat.ID}},
+		{"a1111111-0000-4000-8000-000000000002", webhook.TypeTriagePending, webhook.Audience{Repo: true, OwnerTeams: []int64{5}}, []int64{all.ID}},
+		{"a1111111-0000-4000-8000-000000000003", webhook.TypeQuarantine, webhook.Audience{Repo: true}, []int64{all.ID}},
+		{"a1111111-0000-4000-8000-000000000004", webhook.TypeAudit, webhook.Audience{}, []int64{all.ID, plat.ID}},
+		{"a1111111-0000-4000-8000-000000000005", webhook.TypeTest, webhook.Audience{Only: plat.ID}, []int64{plat.ID}},
+	}
+	for _, c := range cases {
+		if _, err := s.EnqueueEvent(ctx, c.ev, c.typ, []byte(`{}`), c.aud, now); err != nil {
+			t.Fatal(err)
+		}
+		if got := ids(c.ev); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s %+v reached %v, want %v", c.typ, c.aud, got, c.want)
+		}
+	}
+	_, _ = s.DeleteWebhook(ctx, all.ID)
+	_, _ = s.DeleteWebhook(ctx, plat.ID)
 }

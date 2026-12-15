@@ -47,6 +47,17 @@ type Dispatcher struct {
 	wake    chan struct{}
 	audit   chan map[string]any // audit records waiting for the outbox
 	dropped atomic.Int64        // audit records dropped because audit was full
+	owners  OwnerTeams          // nil = no team filters apply (every subscriber)
+}
+
+// OwnerTeams lists the teams owning a repo (spec §5.7), for webhook team
+// filters.
+type OwnerTeams func(ctx context.Context, repoID int64) ([]int64, error)
+
+// WithOwners enables webhook team filters.
+func (d *Dispatcher) WithOwners(fn OwnerTeams) *Dispatcher {
+	d.owners = fn
+	return d
 }
 
 // auditQueue bounds the audit records waiting to be written to the outbox.
@@ -136,7 +147,32 @@ func (d *Dispatcher) Emit(ctx context.Context, ev Event, only int64) (int, error
 	if err != nil {
 		return 0, err
 	}
-	n, err := d.store.EnqueueEvent(ctx, ev.ID, ev.Type, payload, only, d.now())
+	return d.enqueue(ctx, ev, payload, Audience{Only: only})
+}
+
+// emitRepo is Emit for an event about one repo: webhooks with a team
+// filter get it only for repos their teams own. If the owners cannot be
+// read, the event goes to every subscriber: an alert in one channel too
+// many beats one lost.
+func (d *Dispatcher) emitRepo(ctx context.Context, ev Event, repoID int64) (int, error) {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return 0, err
+	}
+	aud := Audience{Repo: d.owners != nil}
+	if d.owners != nil {
+		owners, err := d.owners(ctx, repoID)
+		if err != nil {
+			d.log.Warn("webhook: owner lookup failed; sending to every subscriber", "repo_id", repoID, "err", err)
+			aud.Repo = false
+		}
+		aud.OwnerTeams = owners
+	}
+	return d.enqueue(ctx, ev, payload, aud)
+}
+
+func (d *Dispatcher) enqueue(ctx context.Context, ev Event, payload []byte, aud Audience) (int, error) {
+	n, err := d.store.EnqueueEvent(ctx, ev.ID, ev.Type, payload, aud, d.now())
 	if err != nil {
 		return 0, fmt.Errorf("enqueue %s event: %w", ev.Type, err)
 	}
@@ -176,7 +212,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, n notify.Notice) error {
 		RepoID: n.RepoID, Repo: d.repoName(ctx, n.RepoID, n.Repo), RepoWide: n.RepoWide,
 		Refs: refs, Reason: n.Reason, Recipients: rec,
 	}, d.base(), d.now())
-	_, err := d.Emit(ctx, ev, 0)
+	_, err := d.emitRepo(ctx, ev, n.RepoID)
 	return err
 }
 
@@ -190,20 +226,20 @@ func (d *Dispatcher) TriageFindings(ctx context.Context, repoID int64, ref strin
 	if total == 0 {
 		return nil
 	}
-	_, err := d.Emit(ctx, TriageEvent(TriageData{
+	_, err := d.emitRepo(ctx, TriageEvent(TriageData{
 		Kind: TriageFindings, RepoID: repoID, Repo: d.repoName(ctx, repoID, "repo "+strconv.FormatInt(repoID, 10)),
 		Ref: ref, NewFindings: total, BySeverity: bySeverity,
-	}, d.base(), d.now()), 0)
+	}, d.base(), d.now()), repoID)
 	return err
 }
 
 // TriageHeld emits triage.pending for a moved tag tulli holds (§8.9;
 // mirror.HeldNotifier).
 func (d *Dispatcher) TriageHeld(ctx context.Context, u core.RefUpdate) error {
-	_, err := d.Emit(ctx, TriageEvent(TriageData{
+	_, err := d.emitRepo(ctx, TriageEvent(TriageData{
 		Kind: TriageHeldRef, RepoID: u.RepoID, Repo: d.repoName(ctx, u.RepoID, "repo "+strconv.FormatInt(u.RepoID, 10)),
 		Ref: u.Ref, UpdateID: u.ID, OldSHA: u.OldSHA, NewSHA: u.NewSHA,
-	}, d.base(), d.now()), 0)
+	}, d.base(), d.now()), u.RepoID)
 	return err
 }
 

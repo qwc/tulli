@@ -557,14 +557,14 @@ SELECT * FROM webhooks ORDER BY id;
 SELECT * FROM webhooks WHERE id = $1;
 
 -- name: InsertWebhook :one
-INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+INSERT INTO webhooks (name, format, url, target, events, secret_ref, enabled, teams)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 RETURNING *;
 
 -- name: UpdateWebhook :one
 UPDATE webhooks
 SET name = $2, format = $3, url = $4, target = $5, events = $6, secret_ref = $7,
-    enabled = $8, updated_at = NOW()
+    enabled = $8, teams = $9, updated_at = NOW()
 WHERE id = $1
 RETURNING *;
 
@@ -579,13 +579,17 @@ DELETE FROM webhooks WHERE id = $1;
 
 -- name: EnqueueDeliveries :execrows
 -- One pending delivery per enabled webhook subscribed to the event type, or,
--- with only_id > 0, for that webhook alone. Re-enqueueing is a no-op.
+-- with only_id > 0, for that webhook alone. Re-enqueueing is a no-op. For an
+-- event about a repo (repo_scoped), a webhook with a teams filter gets it only
+-- if one of the repo's owner teams is in the filter (spec §5.7).
 INSERT INTO webhook_deliveries (webhook_id, event_id, event_type, payload, next_attempt_at, created_at)
 SELECT w.id, sqlc.arg(event_id)::uuid, sqlc.arg(event_type)::text, sqlc.arg(payload)::jsonb,
        sqlc.arg(now)::timestamptz, sqlc.arg(now)::timestamptz
 FROM webhooks w
 WHERE (sqlc.arg(only_id)::bigint > 0 AND w.id = sqlc.arg(only_id)::bigint)
-   OR (sqlc.arg(only_id)::bigint = 0 AND w.enabled AND sqlc.arg(event_type)::text = ANY (w.events))
+   OR (sqlc.arg(only_id)::bigint = 0 AND w.enabled AND sqlc.arg(event_type)::text = ANY (w.events)
+       AND (NOT sqlc.arg(repo_scoped)::boolean OR cardinality(w.teams) = 0
+            OR w.teams && sqlc.arg(owner_teams)::bigint[]))
 ON CONFLICT (webhook_id, event_id) DO NOTHING;
 
 -- name: ClaimDueDeliveries :many

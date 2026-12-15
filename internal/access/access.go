@@ -8,6 +8,7 @@ package access
 import (
 	"context"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -391,4 +392,59 @@ func (r *Resolver) OwnersOf(ctx context.Context, repo string) ([]Owner, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Team < out[j].Team })
 	return out, nil
+}
+
+// OwnerMember is a member of one or more of a repo's owning teams.
+type OwnerMember struct {
+	UserID int64
+	Teams  []string // the owning teams they are in, by name
+}
+
+// OwnerMembers are the members (hand-added and synced) of the teams owning
+// repo, each once, with the owning teams they belong to.
+func (r *Resolver) OwnerMembers(ctx context.Context, repo string) ([]OwnerMember, error) {
+	owners, err := r.OwnersOf(ctx, repo)
+	if err != nil || len(owners) == 0 {
+		return nil, err
+	}
+	owning := map[int64]bool{}
+	for _, o := range owners {
+		owning[o.TeamID] = true
+	}
+	teams, err := r.st.ListTeams(ctx)
+	if err != nil {
+		return nil, err
+	}
+	by := map[int64][]string{}
+	for _, t := range teams {
+		if !owning[t.ID] {
+			continue
+		}
+		ids := slices.Clone(t.Members)
+		for _, m := range t.Synced {
+			ids = append(ids, m.UserID)
+		}
+		for _, id := range ids {
+			if !slices.Contains(by[id], t.Name) {
+				by[id] = append(by[id], t.Name)
+			}
+		}
+	}
+	out := make([]OwnerMember, 0, len(by))
+	for id, names := range by {
+		sort.Strings(names)
+		out = append(out, OwnerMember{UserID: id, Teams: names})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out, nil
+}
+
+// OwnerTeamIDs are the IDs of the teams owning repo.
+func (r *Resolver) OwnerTeamIDs(ctx context.Context, repo string) ([]int64, error) {
+	owners, err := r.OwnersOf(ctx, repo)
+	ids := make([]int64, len(owners))
+	for i, o := range owners {
+		ids[i] = o.TeamID
+	}
+	return ids, err
 }

@@ -291,12 +291,20 @@ func run(log *slog.Logger, cfg runConfig) int {
 	hooks := webhook.NewDispatcher(st, webhook.SecretResolver{
 		Dir: envOr("TULLI_WEBHOOK_SECRETS_DIR", webhook.DefaultSecretsDir),
 	}, "", log).WithWebBase(opSettings.PublicWebURL)
+	// Owner routing (§5.7): the members of a repo's owning teams get its
+	// quarantine and triage mail; webhooks can filter by owning team.
+	owners := notify.NewOwners(st)
+	hooks.WithOwners(owners.TeamIDs)
+	var triage notify.TriageNotifier = hooks
+	if mailer != nil {
+		triage = notify.TriageMulti{hooks, notify.NewTriageMailer(mailer, owners, opSettings.PublicWebURL)}
+	}
 	notifier = notify.Multi{notifier, hooks}
 	go hooks.Run(ctx)
 	// Audit records also become audit webhook events (opt-in per webhook).
 	// Everything built from here on logs through this logger.
 	log = logging.WithAuditSink(log, hooks)
-	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m)
+	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m).WithOwners(owners)
 	// Leak IDs (spec §6.6): keyed hashes of secrets; the key is generated on
 	// first start and must survive restarts (it lives in the data volume).
 	leakKeyFile := envOr("TULLI_LEAK_KEY_FILE", filepath.Join(cfg.data, "leak.key"))
@@ -326,7 +334,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	}).WithAutoWaive(st) // rules are off until an admin enables one (§6.8 stage 2b)
 	go aiWorker.Run(ctx)
 	worker := scan.NewWorker(gitleaks, st, git.RefsContaining, reconciler, log).
-		WithTriageNotifier(hooks).WithAIQueue(aiWorker)
+		WithTriageNotifier(triage).WithAIQueue(aiWorker)
 	go worker.Run(ctx)
 	go reconciler.Run(ctx, cfg.reconcile)
 
@@ -335,7 +343,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// output goes to the vuln tables + triage queue and NEVER gates (§6.6).
 	trivy := scan.NewTrivy()
 	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log).
-		WithTriageNotifier(hooks)
+		WithTriageNotifier(triage)
 	go deepWorker.Run(ctx)
 	// The image ships a DB pre-warmed at build time; a long-running instance
 	// keeps it current here (#9, #33). Scans themselves stay offline.
@@ -366,7 +374,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
 			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, CooldownFunc: opSettings.RefreshCooldown,
 			AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
-		}, log).WithHeldNotifier(hooks)
+		}, log).WithHeldNotifier(triage)
 		go refresher.Run(ctx)
 		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", opSettings.RefreshCooldown().String(),
 			"age_out", cfg.ageOut.String())

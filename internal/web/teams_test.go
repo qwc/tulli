@@ -487,3 +487,61 @@ func TestAPI_TeamGroups(t *testing.T) {
 		t.Error("synced member not shown on the team page")
 	}
 }
+
+// mine=1 (spec §5.7): a global reviewer narrows triage to repos where they
+// hold any grant, watcher included; the box is offered only to them.
+func TestScope_MineFilter(t *testing.T) {
+	f := newScope(t)
+	ctx := context.Background()
+	raeID := int64(0)
+	users, _ := f.mem.ListUsers(ctx)
+	for _, u := range users {
+		if u.Email == "rae@test.example" {
+			raeID = u.UserID
+		}
+	}
+	w, _ := f.mem.CreateTeam(ctx, access.Team{Name: "rae-watch", Members: []int64{raeID}})
+	_, _ = f.mem.CreateRepoRule(ctx, access.Rule{TeamID: w.ID, Pattern: "github.com/kubernetes/kubernetes", Role: access.RoleWatcher})
+	has := func(raw []byte, repo int64) bool {
+		return strings.Contains(string(raw), fmt.Sprintf(`"repo_id":%d`, repo))
+	}
+	_, raw := req(t, f.ts, "GET", "/api/triage", f.rae, nil)
+	if !has(raw, f.k8s) || !has(raw, f.golang) {
+		t.Fatalf("unfiltered: %s", raw)
+	}
+	_, raw = req(t, f.ts, "GET", "/api/triage?mine=1", f.rae, nil)
+	if !has(raw, f.k8s) || has(raw, f.golang) || !strings.Contains(string(raw), `"mine":true`) {
+		t.Errorf("mine=1: %s", raw)
+	}
+	rc := browserLogin(t, f.ts, f.rae)
+	if _, page := getBody(t, rc, f.ts.URL+"/triage"); !strings.Contains(page, `name="mine"`) {
+		t.Error("no mine box for a global reviewer")
+	}
+	vc := browserLogin(t, f.ts, f.vera)
+	if _, page := getBody(t, vc, f.ts.URL+"/triage"); strings.Contains(page, `name="mine"`) {
+		t.Error("mine box offered to someone who only sees their repos anyway")
+	}
+}
+
+// The webhook team filter is a writable, validated field (spec §5.7).
+func TestAPI_WebhookTeams(t *testing.T) {
+	f := newScope(t)
+	body := map[string]any{"name": "plat", "format": "ntfy", "url": "https://ntfy.example", "target": "plat",
+		"events": []string{"quarantine"}, "teams": []int64{f.platform, f.platform}}
+	code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body)
+	if code != http.StatusCreated || !strings.Contains(string(raw), fmt.Sprintf(`"teams":[%d]`, f.platform)) {
+		t.Fatalf("create: %d %s", code, raw)
+	}
+	body["name"], body["teams"] = "ghost", []int64{9999}
+	if code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body); code != http.StatusBadRequest || !strings.Contains(string(raw), "no team 9999") {
+		t.Errorf("unknown team: %d %s", code, raw)
+	}
+	body["name"], body["teams"] = "every", nil
+	if code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body); code != http.StatusCreated || !strings.Contains(string(raw), `"teams":[]`) {
+		t.Errorf("no filter: %d %s", code, raw)
+	}
+	ac := browserLogin(t, f.ts, adminTok)
+	if _, page := getBody(t, ac, f.ts.URL+"/webhooks"); !strings.Contains(page, `name="team" value="`) {
+		t.Error("no team boxes on the webhook form")
+	}
+}

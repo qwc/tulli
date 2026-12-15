@@ -13,7 +13,7 @@
 <fieldset>
   <legend>Settings</legend>
   <form method="post" action="/webhooks/{{.Hook.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    {{template "webhookfields" (dict "Hook" .Hook "Formats" .Formats "Events" .Events)}}
+    {{template "webhookfields" (dict "Hook" .Hook "Formats" .Formats "Events" .Events "Teams" .Teams)}}
     <p><button class="primary" type="submit">Save</button></p>
   </form>
 </fieldset>

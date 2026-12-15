@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"codeberg.org/qwc/tulli/internal/access"
+	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/notify"
@@ -313,5 +315,37 @@ func TestPruneDeleted_NoRemover(t *testing.T) {
 	NewReconciler(st, discardLogger()).PruneDeleted(ctx) // no WithRemover
 	if _, found, _ := st.RepoByID(ctx, id); !found {
 		t.Fatal("without a remover the row should be untouched")
+	}
+}
+
+// Owner routing (spec §5.7): members of the owning teams who did not fetch
+// are added to the notice as owners; a fetcher who is also an owner is not
+// listed twice.
+func TestReconcile_NotifiesOwners(t *testing.T) {
+	repo := makeBareRepo(t)
+	st := store.NewMem()
+	ctx := context.Background()
+	id, _ := st.UpsertRepo(ctx, "https://h.example/o/r", repo)
+	alice, _ := st.CreateUser(ctx, auth.NewUser{Email: "alice@x.example", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	bob, _ := st.CreateUser(ctx, auth.NewUser{Email: "bob@x.example", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	_ = st.InsertAccessEvent(ctx, core.Access{RepoID: id, UserID: alice, Status: 200})
+	tm, _ := st.CreateTeam(ctx, access.Team{Name: "owners", Members: []int64{alice, bob}})
+	_, _ = st.CreateRepoRule(ctx, access.Rule{TeamID: tm.ID, Pattern: "h.example/o/*", Role: access.RoleWatcher})
+
+	cap := &captureNotifier{}
+	r := NewReconciler(st, discardLogger()).WithNotifier(cap).WithOwners(notify.NewOwners(st))
+	st.SetVerdict(id, "refs/heads/evil", verdict.DecisionQuarantined, "secret")
+	if err := r.ReconcileRepo(ctx, id, repo); err != nil {
+		t.Fatal(err)
+	}
+	if len(cap.notices) != 1 {
+		t.Fatalf("%d notices", len(cap.notices))
+	}
+	n := cap.notices[0]
+	if len(n.Recipients) != 1 || n.Recipients[0].UserID != alice {
+		t.Errorf("fetchers = %+v", n.Recipients)
+	}
+	if len(n.Owners) != 1 || n.Owners[0].UserID != bob || n.Owners[0].Teams[0] != "owners" {
+		t.Errorf("owners = %+v, want bob only", n.Owners)
 	}
 }

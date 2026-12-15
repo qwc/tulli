@@ -222,7 +222,7 @@ robots), and gives it repo rules: an upstream pattern with a role.
 - **reviewer:** members decide about matching repos: waive, confirm, block,
   unblock, approve or reject held updates, update now, rescan, AI review, and
   triage decisions, also in bulk. **watcher:** no decisions; the team is
-  listed as an owner (mail routing comes in a later release).
+  listed as an owner and gets the repo's mail.
 - Rules add up: whoever holds a reviewer rule on a repo through any team may
   decide. Global reviewers and admins keep deciding everywhere; admin-only
   actions (promote-now, removing repos, settings) stay admin-only.
@@ -234,6 +234,16 @@ robots), and gives it repo rules: an upstream pattern with a role.
   The repo page (and `GET /api/repos/{id}`) lists the owning teams and
   whether you may decide (`can_decide`); buttons you cannot use are hidden.
 - Deleting a team deletes its rules; deleting a user drops their memberships.
+- **Routing** to a repo's owning teams (reviewer and watcher rules alike):
+  - *quarantine mail* also goes to their members, not only to the people
+    who fetched; every address gets one mail, saying why it came;
+  - *triage mail*: one mail per scan that adds findings to the queue and
+    one per moved tag held for a decision, with a link to the queue. A repo
+    without owners gets none; global reviewers watch `/triage` as before;
+  - *webhooks* can be limited to some teams (`teams`, see Webhooks);
+  - *mine*: global reviewers can tick **my teams' repos** on `/triage`
+    (`?mine=1`, `tullictl triage mine=1`) for the repos where they hold any
+    rule, watcher included.
 - **Members from groups:** a team can also list LDAP group DNs
   (`ldap_groups`) and sign-in provider groups (`oidc_groups`, written
   `<provider slug>:<value>`: a value of the provider's groups claim, a
@@ -294,8 +304,11 @@ With `TULLI_SMTP_URL` and `TULLI_MAIL_FROM` set, tulli sends mail:
 - **set-password links** to new people and for resets (the admin still sees
   the link, and whether mailing it worked);
 - **quarantine notices** to everyone who fetched a repository that has since
-  been quarantined, with a link to its page (`TULLI_PUBLIC_WEB_URL`). Robots
-  have no email; their notice stays in the log.
+  been quarantined, and to the members of the teams that own it, with a link
+  to its page (`TULLI_PUBLIC_WEB_URL`). Robots have no email; their notice
+  stays in the log;
+- **triage notices** to the members of a repo's owning teams when new work
+  for them lands in the queue (see *Teams*).
 
 Admins can check the settings with **Account → Send me a test mail**.
 
@@ -399,6 +412,12 @@ curl -X POST …/api/webhooks/1/test
 curl …/api/webhooks/1/deliveries
 ```
 
+
+**Team filter.** A webhook's `teams` (API) or *Only repos owned by* (form)
+limits `quarantine` and `triage.pending` to repos one of those teams owns.
+Other events are not filtered; no team ticked means every repo. If the
+owners cannot be read when an event is sent, it goes to every subscriber
+rather than to none. A team that no longer exists matches nothing.
 ### LDAP / Active Directory
 
 With `TULLI_LDAP_URL` set, people sign in with their directory account: email,

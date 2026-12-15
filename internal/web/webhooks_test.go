@@ -27,7 +27,7 @@ type fakeTester struct {
 func (f *fakeTester) SendTest(ctx context.Context, h webhook.Webhook) (string, error) {
 	f.sent = append(f.sent, h.ID)
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(f.sent))
-	_, err := f.mem.EnqueueEvent(ctx, id, webhook.TypeTest, []byte(`{"type":"test"}`), h.ID, time.Now())
+	_, err := f.mem.EnqueueEvent(ctx, id, webhook.TypeTest, []byte(`{"type":"test"}`), webhook.Audience{Only: h.ID}, time.Now())
 	return id, err
 }
 

@@ -26,7 +26,7 @@
 <fieldset>
   <legend>New webhook</legend>
   <form method="post" action="/webhooks"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-    {{template "webhookfields" (dict "Hook" .Form "Formats" .Formats "Events" .Events)}}
+    {{template "webhookfields" (dict "Hook" .Form "Formats" .Formats "Events" .Events "Teams" .Teams)}}
     <p><button class="primary" type="submit">Create webhook</button></p>
   </form>
 </fieldset>

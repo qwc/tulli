@@ -60,8 +60,47 @@ type Webhook struct {
 	Events    []string // subscribed event types, sorted, non-empty
 	SecretRef string   // "", "env:TULLI_WEBHOOK_SECRET_…" or "file:<name>"
 	Enabled   bool
+	// Teams filters events about a repo (quarantine, triage.pending) to
+	// repos one of these teams owns (spec §5.7); empty = every repo. Sorted.
+	Teams     []int64
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// maxTeams bounds a webhook's team filter.
+const maxTeams = 100
+
+// RepoScoped reports whether events of type t are about one repo, so a
+// webhook's team filter applies to them.
+func RepoScoped(t string) bool { return t == TypeQuarantine || t == TypeTriagePending }
+
+// Audience is who an event goes to: one webhook (Only > 0, a test event,
+// whatever it subscribes to), or every enabled subscriber. Repo events
+// carry their repo's owner teams for the team filter.
+type Audience struct {
+	Only       int64
+	Repo       bool    // the event is about one repo: team filters apply
+	OwnerTeams []int64 // the repo's owner teams
+}
+
+// Receives reports whether h gets an event of type t for aud (the
+// in-memory twin of the store's enqueue query).
+func (h Webhook) Receives(t string, aud Audience) bool {
+	if aud.Only > 0 {
+		return h.ID == aud.Only
+	}
+	if !h.Enabled || !h.Subscribes(t) {
+		return false
+	}
+	if !aud.Repo || len(h.Teams) == 0 {
+		return true
+	}
+	for _, id := range aud.OwnerTeams {
+		if slices.Contains(h.Teams, id) {
+			return true
+		}
+	}
+	return false
 }
 
 // Subscribes reports whether the webhook receives events of type t.
@@ -120,7 +159,7 @@ type Store interface {
 	// webhook subscribed to eventType, or, with only > 0, to that one webhook
 	// whatever its subscriptions and state (the test endpoint). Enqueueing the
 	// same event twice for a webhook is a no-op. It returns the number written.
-	EnqueueEvent(ctx context.Context, eventID, eventType string, payload []byte, only int64, now time.Time) (int, error)
+	EnqueueEvent(ctx context.Context, eventID, eventType string, payload []byte, aud Audience, now time.Time) (int, error)
 	// ClaimDueDeliveries returns up to limit pending deliveries due at now and
 	// pushes their next attempt to leaseUntil, so a concurrent claimer (or this
 	// one after a crash) does not take them before then.
@@ -223,6 +262,21 @@ func Normalize(h Webhook) (Webhook, error) {
 	}
 	slices.Sort(events)
 	h.Events = events
+
+	if len(h.Teams) > maxTeams {
+		return h, errors.New("too many teams in the filter")
+	}
+	var teams []int64
+	for _, t := range h.Teams {
+		if t <= 0 {
+			return h, errors.New("teams: not a team ID")
+		}
+		if !slices.Contains(teams, t) {
+			teams = append(teams, t)
+		}
+	}
+	slices.Sort(teams)
+	h.Teams = teams
 
 	if h.SecretRef != "" {
 		if _, _, err := ParseSecretRef(h.SecretRef); err != nil {

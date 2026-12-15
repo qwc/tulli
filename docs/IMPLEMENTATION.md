@@ -1098,6 +1098,30 @@ create; 15 mutants killed.
   per-provider sources); GitHub end to end (team list read for a team rule,
   org and org/team, case, leaving); API and page.
 
+**Routing to owning teams (spec §5.7, #3, PR 4 of 4).**
+- `access.Resolver.OwnerMembers` (members of owning teams, any source, with
+  team names) and `OwnerTeamIDs`.
+- `notify.Owners` (`Recipients(repoID)`: active humans only; `TeamIDs`).
+  `Notice.Owners`: the reconciler (`WithOwners`) adds owners who did not
+  fetch; `MailNotifier` sends one mail per address with a fetched or owner
+  text and footer. `notify.TriageMailer` (findings: severity counts, link
+  to `/triage?repo=`; held tag: SHAs, link to the repo) and `TriageMulti`;
+  `cmd/tulli` fans the scan workers' and refresher's triage trigger out to
+  the dispatcher and, with mail on, the mailer.
+- Webhooks: migration 00029 `webhooks.teams`; `Webhook.Teams`,
+  `Audience{Only, Repo, OwnerTeams}`, `Webhook.Receives` (Mem) and the
+  enqueue query (PG) apply the filter to repo events; the dispatcher's
+  `emitRepo` looks owners up (`WithOwners`), sending to everyone if that
+  fails. API field `teams` (existing teams only), form checkboxes.
+- Triage `?mine=1` (`triageFilter.Mine`): repos where the caller holds any
+  grant; the box is offered to global reviewers.
+- Tests: owner resolution (disabled, robots, synced, dedupe), quarantine
+  mail to owners (one per address, texts), triage mail (counts worst first,
+  one line headers, unowned repos silent, held tags), reconciler owners,
+  dispatcher filter (owned, other owner, no owner, non-repo event, lookup
+  failure), store contract for the filter on Mem and PG, mine filter API
+  and page, webhook `teams` API and form.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

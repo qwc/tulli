@@ -19,7 +19,7 @@
 //	tullictl tokens | token-new <name> <scopes> [days] | token-revoke <id>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
 //	tullictl rescan   <repoID>                        (reviewer; rescan full history, #59)
-//	tullictl triage   [query string, e.g. kind=secret&q=docs]   (reviewer; the queue as JSON)
+//	tullictl triage   [query string, e.g. kind=secret&q=docs or mine=1]   (reviewer or team grant; the queue as JSON)
 //	tullictl triage-decide <triageID> <accept|dismiss|quarantine> [note...]   (reviewer; a CVE match)
 //	tullictl confirm  <repoID> <leak_id|fingerprint> <reason...>   (reviewer; a real secret, stays blocked)
 //	tullictl confirm-undo <repoID> <ackID>            (reviewer)

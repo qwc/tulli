@@ -406,6 +406,7 @@ type Webhook struct {
 	Enabled   bool
 	CreatedAt pgtype.Timestamptz
 	UpdatedAt pgtype.Timestamptz
+	Teams     []int64
 }
 
 type WebhookDelivery struct {

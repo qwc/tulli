@@ -46,6 +46,7 @@
       <option value="">all</option>
       {{range .Data.All}}<option value="{{.ID}}" {{if eq $.Data.Filter.Repo .ID}}selected{{end}}>{{.Name}}</option>{{end}}
     </select></div>
+  {{if .Data.MineOffered}}<div><label><input type="checkbox" name="mine" value="1" {{if .Data.Filter.Mine}}checked{{end}}> my teams' repos</label></div>{{end}}
   <div><button type="submit">Filter</button> {{if .Data.Filter.Active}}<a href="/triage">reset</a>{{end}}</div>
 </form>
 

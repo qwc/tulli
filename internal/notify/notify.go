@@ -27,6 +27,9 @@ type Notice struct {
 	Refs       []string
 	Reason     string
 	Recipients []core.Recipient
+	// Owners: members of the repo's owning teams who did not fetch it
+	// (spec §5.7); mailed too, never listed as having fetched.
+	Owners []OwnerRecipient
 	// EventID identifies the notice everywhere it goes: the notifications row
 	// records it (PayloadDescriptor) and webhooks send it as the event ID, so
 	// a receiver can match the two (spec §5.2). "" = none assigned.

@@ -2,6 +2,7 @@ package webhook_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -396,5 +397,45 @@ func TestDispatcher_TeamsURLStaysSecret(t *testing.T) {
 	dl = only(t, mem, h.ID)
 	if dl.State != webhook.StatePending || dl.LastError == "" || strings.Contains(dl.LastError, "S3CRET") || strings.Contains(dl.LastError, "workflows") {
 		t.Errorf("network error = %+v", dl)
+	}
+}
+
+// The team filter (spec §5.7): repo events reach a filtered webhook only
+// for repos its teams own; other events and unfiltered webhooks are
+// unaffected; an owner lookup failure sends to every subscriber.
+func TestDispatcher_TeamFilter(t *testing.T) {
+	ev := []string{webhook.TypeQuarantine, webhook.TypeTriagePending, webhook.TypeTokenExpiring}
+	mem, d, _, all := setup(t, webhook.Webhook{Name: "all", Format: webhook.FormatNtfy, URL: "https://ntfy.example",
+		Target: "all", Events: ev, Enabled: true}, nil)
+	ctx := context.Background()
+	plat, err := mem.CreateWebhook(ctx, webhook.Webhook{Name: "plat", Format: webhook.FormatNtfy, URL: "https://ntfy.example",
+		Target: "plat", Events: ev, Enabled: true, Teams: []int64{7}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[int64][]int64{1: {7}, 2: {8}}
+	fail := false
+	d.WithOwners(func(_ context.Context, repo int64) ([]int64, error) {
+		if fail {
+			return nil, errors.New("db down")
+		}
+		return owners[repo], nil
+	})
+	count := func(h webhook.Webhook) int {
+		ds, _ := mem.ListDeliveries(ctx, h.ID, 100)
+		return len(ds)
+	}
+	_ = d.Deliver(ctx, notice(1))                                                // owned by 7: both
+	_ = d.TriageFindings(ctx, 2, "refs/heads/main", map[string]int{"HIGH": 1})   // owned by 8: all only
+	_ = d.TriageHeld(ctx, core.RefUpdate{ID: 1, RepoID: 3, Ref: "refs/tags/v1"}) // no owners: all only
+	_ = d.TokenExpiring(ctx, webhook.TokenExpiringData{TokenID: 1})              // not a repo event: both
+	_ = d.Deliver(ctx, notice(2))                                                // a quarantine owned by 8: all only
+	if count(all) != 5 || count(plat) != 2 {
+		t.Errorf("deliveries all=%d plat=%d, want 5 and 2", count(all), count(plat))
+	}
+	fail = true
+	_ = d.TriageFindings(ctx, 2, "refs/heads/main", map[string]int{"HIGH": 1})
+	if count(plat) != 3 {
+		t.Errorf("owner lookup failure: plat=%d, want the event sent to every subscriber", count(plat))
 	}
 }

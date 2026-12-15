@@ -12,6 +12,11 @@
     {{range .Events}}<label><input type="checkbox" name="event" value="{{.}}" {{if has $.Hook.Events .}}checked{{end}}> <code>{{.}}</code></label>{{end}}
     <label><input type="checkbox" name="enabled" {{if .Hook.Enabled}}checked{{end}}> enabled</label>
   </div>
+  {{if .Teams}}
+  <div><label>Only repos owned by (quarantine, triage.pending; none ticked = every repo)</label>
+    {{range .Teams}}<label><input type="checkbox" name="team" value="{{.ID}}" {{if hasID $.Hook.Teams .ID}}checked{{end}}> {{.Name}}</label>{{end}}
+  </div>
+  {{end}}
 </div>
 <p class="muted">
   <strong>matrix</strong>: URL = the homeserver, target = the room ID (room settings, Advanced), secret = the bot account's access token.

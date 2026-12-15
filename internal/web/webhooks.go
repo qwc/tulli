@@ -3,12 +3,14 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"codeberg.org/qwc/tulli/internal/access"
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/webhook"
 )
@@ -34,14 +36,17 @@ const maxDeliveriesListed = 100
 
 // webhookJSON is a webhook as the API reads and writes it.
 type webhookJSON struct {
-	ID        int64     `json:"id,omitempty"`
-	Name      string    `json:"name"`
-	Format    string    `json:"format"`
-	URL       string    `json:"url"`
-	Target    string    `json:"target"`
-	Events    []string  `json:"events"`
-	SecretRef string    `json:"secret_ref"`
-	Enabled   *bool     `json:"enabled,omitempty"` // omitted on write = true
+	ID        int64    `json:"id,omitempty"`
+	Name      string   `json:"name"`
+	Format    string   `json:"format"`
+	URL       string   `json:"url"`
+	Target    string   `json:"target"`
+	Events    []string `json:"events"`
+	SecretRef string   `json:"secret_ref"`
+	Enabled   *bool    `json:"enabled,omitempty"` // omitted on write = true
+	// Teams: quarantine and triage.pending only for repos these teams own
+	// (spec §5.7); empty = every repo.
+	Teams     []int64   `json:"teams"`
 	CreatedAt time.Time `json:"created_at,omitzero"`
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
@@ -52,14 +57,18 @@ func toWebhookJSON(h webhook.Webhook) webhookJSON {
 	if ev == nil {
 		ev = []string{}
 	}
+	teams := h.Teams
+	if teams == nil {
+		teams = []int64{}
+	}
 	return webhookJSON{ID: h.ID, Name: h.Name, Format: string(h.Format), URL: h.URL, Target: h.Target,
-		Events: ev, SecretRef: h.SecretRef, Enabled: &on, CreatedAt: h.CreatedAt.UTC(), UpdatedAt: h.UpdatedAt.UTC()}
+		Events: ev, SecretRef: h.SecretRef, Enabled: &on, Teams: teams, CreatedAt: h.CreatedAt.UTC(), UpdatedAt: h.UpdatedAt.UTC()}
 }
 
 func (j webhookJSON) webhook(id int64) webhook.Webhook {
 	on := j.Enabled == nil || *j.Enabled
 	return webhook.Webhook{ID: id, Name: j.Name, Format: webhook.Format(j.Format), URL: j.URL, Target: j.Target,
-		Events: j.Events, SecretRef: j.SecretRef, Enabled: on}
+		Events: j.Events, SecretRef: j.SecretRef, Enabled: on, Teams: j.Teams}
 }
 
 type deliveryJSON struct {
@@ -104,6 +113,13 @@ func (s *Server) saveWebhook(r *http.Request, me auth.Identity, h webhook.Webhoo
 		return h, http.StatusBadRequest, err
 	}
 	ctx := r.Context()
+	for _, id := range h.Teams {
+		if _, ok, err := s.store.TeamByID(ctx, id); err != nil {
+			return h, http.StatusInternalServerError, errors.New("team lookup failed")
+		} else if !ok {
+			return h, http.StatusBadRequest, fmt.Errorf("teams: no team %d", id)
+		}
+	}
 	action := "webhook-create"
 	var saved webhook.Webhook
 	if h.ID == 0 {
@@ -125,7 +141,7 @@ func (s *Server) saveWebhook(r *http.Request, me auth.Identity, h webhook.Webhoo
 	}
 	s.audit(r, action, "success", me.Login, me.UserID, "webhook.id", saved.ID, "webhook.name", saved.Name,
 		"webhook.format", string(saved.Format), "url.original", saved.URL, "webhook.events", strings.Join(saved.Events, ","),
-		"webhook.enabled", saved.Enabled)
+		"webhook.enabled", saved.Enabled, "webhook.teams", orNoTeams(saved.Teams))
 	return saved, http.StatusOK, nil
 }
 
@@ -315,6 +331,7 @@ type webhooksView struct {
 	Error   string
 	Formats []webhook.Format
 	Events  []string
+	Teams   []access.Team // for the team filter
 }
 
 type webhookView struct {
@@ -324,6 +341,7 @@ type webhookView struct {
 	Message    string
 	Formats    []webhook.Format
 	Events     []string
+	Teams      []access.Team
 }
 
 // webhookMessages are the confirmations a redirect can ask for. Only these
@@ -337,7 +355,25 @@ var webhookMessages = map[string]string{
 func formWebhook(r *http.Request, id int64) webhook.Webhook {
 	return webhook.Webhook{ID: id, Name: r.FormValue("name"), Format: webhook.Format(r.FormValue("format")),
 		URL: r.FormValue("url"), Target: r.FormValue("target"), Events: r.Form["event"],
-		SecretRef: r.FormValue("secret_ref"), Enabled: r.FormValue("enabled") == "on"}
+		SecretRef: r.FormValue("secret_ref"), Enabled: r.FormValue("enabled") == "on", Teams: formIDs(r.Form["team"])}
+}
+
+// formIDs reads checkbox IDs; a value that is not a number becomes 0, which
+// validation refuses.
+func formIDs(vals []string) []int64 {
+	var out []int64
+	for _, v := range vals {
+		id, _ := strconv.ParseInt(v, 10, 64)
+		out = append(out, id)
+	}
+	return out
+}
+
+func orNoTeams(v []int64) []int64 {
+	if v == nil {
+		return []int64{}
+	}
+	return v
 }
 
 func (s *Server) renderWebhooks(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v webhooksView) {
@@ -347,6 +383,7 @@ func (s *Server) renderWebhooks(w http.ResponseWriter, r *http.Request, me auth.
 		return
 	}
 	v.Hooks, v.Formats, v.Events = list, webhook.Formats, webhook.EventTypes
+	v.Teams, _ = s.store.ListTeams(r.Context())
 	if v.Form.Format == "" {
 		v.Form = webhook.Webhook{Format: webhook.FormatMatrix, Events: slices.Clone(webhook.DefaultEventTypes), Enabled: true}
 	}
@@ -365,6 +402,7 @@ func (s *Server) renderWebhook(w http.ResponseWriter, r *http.Request, me auth.I
 	v.Hook.CreatedAt, v.Hook.UpdatedAt = h.CreatedAt, h.UpdatedAt
 	v.Deliveries, _ = s.store.ListDeliveries(r.Context(), id, maxDeliveriesListed)
 	v.Formats, v.Events = webhook.Formats, webhook.EventTypes
+	v.Teams, _ = s.store.ListTeams(r.Context())
 	s.render(w, r, status, "webhook", me, "Webhook "+h.Name, v)
 }
 

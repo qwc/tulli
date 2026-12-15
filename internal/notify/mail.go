@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/mail"
 )
 
@@ -34,24 +35,48 @@ func (n *MailNotifier) Deliver(ctx context.Context, notice Notice) error {
 	if n.baseFn != nil {
 		base = strings.TrimRight(n.baseFn(), "/")
 	}
-	subject, body := renderNotice(notice, base)
+	subject, fetchedBody := renderNotice(notice, base, true)
+	_, ownerBody := renderNotice(notice, base, false)
 	var errs []error
-	for _, r := range notice.Recipients {
-		if r.Email == "" {
-			continue // robots: the log notice is theirs
+	sent := map[string]bool{} // one mail per address
+	send := func(r core.Recipient, body string) {
+		key := strings.ToLower(r.Email)
+		if r.Email == "" || sent[key] {
+			return // robots: the log notice is theirs
 		}
-		greeting := "Hello,"
-		if r.Login != "" && r.Login != r.Email {
-			greeting = "Hello " + r.Login + ","
-		}
-		if err := n.sender.Send(ctx, mail.Message{To: []string{r.Email}, Subject: subject, Text: greeting + "\n\n" + body}); err != nil {
+		sent[key] = true
+		if err := n.sender.Send(ctx, mail.Message{To: []string{r.Email}, Subject: subject, Text: greeting(r) + "\n\n" + body}); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", r.Email, err))
 		}
+	}
+	for _, r := range notice.Recipients {
+		send(r, fetchedBody+"You get this mail because your account fetched this repository.\n")
+	}
+	for _, o := range notice.Owners {
+		send(o.Recipient, ownerBody+ownerFooter(o.Teams))
 	}
 	return errors.Join(errs...)
 }
 
-func renderNotice(n Notice, webBase string) (subject, body string) {
+func greeting(r core.Recipient) string {
+	if r.Login != "" && r.Login != r.Email {
+		return "Hello " + r.Login + ","
+	}
+	return "Hello,"
+}
+
+// ownerFooter says why an owner gets a mail.
+func ownerFooter(teams []string) string {
+	noun := "team " + teams[0] + ", which owns"
+	if len(teams) > 1 {
+		noun = "teams " + strings.Join(teams, ", ") + ", which own"
+	}
+	return "You get this mail because you are in " + noun + " this repository in tulli.\n"
+}
+
+// renderNotice: fetched = the reader fetched the repo (else they own it).
+// The body ends before the reason footer.
+func renderNotice(n Notice, webBase string, fetched bool) (subject, body string) {
 	what := "the whole repository"
 	short := "repo-wide"
 	if !n.RepoWide {
@@ -61,16 +86,23 @@ func renderNotice(n Notice, webBase string) (subject, body string) {
 	// Keep the subject one line even if a ref name were odd.
 	subject = strings.NewReplacer("\r", " ", "\n", " ").Replace("[tulli] quarantined: " + n.Repo + " (" + short + ")")
 	var b strings.Builder
-	fmt.Fprintf(&b, "You fetched %s through tulli. tulli has since quarantined %s.\n\n", n.Repo, what)
+	if fetched {
+		fmt.Fprintf(&b, "You fetched %s through tulli. tulli has since quarantined %s.\n\n", n.Repo, what)
+	} else {
+		fmt.Fprintf(&b, "tulli has quarantined %s of %s.\n\n", what, n.Repo)
+	}
 	if n.Reason != "" {
 		fmt.Fprintf(&b, "Reason: %s\n\n", n.Reason)
 	}
-	b.WriteString("tulli no longer serves it. If you built or ran code from it, check what you\n" +
-		"fetched before the quarantine and ask the reviewers how to proceed.\n\n")
+	if fetched {
+		b.WriteString("tulli no longer serves it. If you built or ran code from it, check what you\n" +
+			"fetched before the quarantine and ask the reviewers how to proceed.\n\n")
+	} else {
+		b.WriteString("tulli no longer serves it. Your team can review the findings and decide.\n\n")
+	}
 	if webBase != "" {
 		fmt.Fprintf(&b, "Details: %s/repos/%s\n\n", webBase, strconv.FormatInt(n.RepoID, 10))
 	}
-	b.WriteString("You get this mail because your account fetched this repository.\n")
 	return subject, b.String()
 }
 

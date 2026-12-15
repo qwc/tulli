@@ -1391,7 +1391,12 @@ settings, every configuration object).
 - **Webhooks** get an optional `teams` filter. With it, `quarantine` and
   `triage.pending` events are delivered only for repos owned by one of
   those teams. Other events are unaffected. Empty means all repos, as
-  today.
+  today. A team ID must exist when the filter is written. If the owners
+  cannot be read when an event is sent, the event goes to every subscriber
+  (an alert too many beats one lost).
+- Owner mail goes to active people only (no robots, no disabled
+  accounts). A failed owner lookup costs the owner mail, never the mail to
+  the people who fetched.
 
 **Configuration as code (#50):** teams and repo rules are separate
 resources with stable IDs and full CRUD. A team's `PUT` replaces its

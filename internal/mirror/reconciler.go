@@ -44,7 +44,20 @@ type Reconciler struct {
 	store    Store
 	notifier notify.Notifier // nil = notifications disabled
 	remover  Remover         // nil = repo pruning disabled (#24)
+	owners   OwnerDirectory  // nil = no owner routing (§5.7)
 	log      *slog.Logger
+}
+
+// OwnerDirectory resolves the members of a repo's owning teams
+// (notify.Owners).
+type OwnerDirectory interface {
+	Recipients(ctx context.Context, repoID int64) (string, []notify.OwnerRecipient, error)
+}
+
+// WithOwners also notifies the members of a repo's owning teams (§5.7).
+func (r *Reconciler) WithOwners(o OwnerDirectory) *Reconciler {
+	r.owners = o
+	return r
 }
 
 func NewReconciler(store Store, log *slog.Logger) *Reconciler {
@@ -102,14 +115,31 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 		return
 	}
 	ids := make([]int64, len(recipients))
+	fetched := map[int64]bool{}
 	for i, rc := range recipients {
 		ids[i] = rc.UserID
+		fetched[rc.UserID] = true
+	}
+	// Owners who did not fetch are told too; a failed lookup only costs the
+	// owner mail, never the fetchers'.
+	var owners []notify.OwnerRecipient
+	if r.owners != nil {
+		_, all, err := r.owners.Recipients(ctx, repoID)
+		if err != nil {
+			r.log.Error("notify: owner lookup failed", "repo_id", repoID, "err", err)
+		}
+		for _, o := range all {
+			if !fetched[o.UserID] {
+				owners = append(owners, o)
+				ids = append(ids, o.UserID)
+			}
+		}
 	}
 
 	deliver := func(ref string, repoWide bool, refs []string, reason string) {
 		notice := notify.Notice{
 			RepoID: repoID, Repo: repoPath, RepoWide: repoWide, Refs: refs,
-			Reason: reason, Recipients: recipients, EventID: notify.NewEventID(),
+			Reason: reason, Recipients: recipients, Owners: owners, EventID: notify.NewEventID(),
 		}
 		inserted, err := r.store.RecordNotificationForLatestVerdict(ctx, repoID, ref, ids, notify.PayloadDescriptor(notice))
 		if err != nil {

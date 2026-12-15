@@ -48,7 +48,8 @@ func parseTemplates() map[string]*template.Template {
 			}
 			return "—"
 		},
-		"has": slices.Contains[[]string],
+		"has":   slices.Contains[[]string],
+		"hasID": slices.Contains[[]int64],
 		"percent": func(v any) string { // a confidence 0..1 as "93%"
 			var f float64
 			switch x := v.(type) {
