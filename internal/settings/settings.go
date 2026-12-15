@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // HostPolicy is which upstream hosts tulli mirrors from: any host, a list, or
@@ -105,11 +106,11 @@ func AllowsHost(p Provider, host string) bool {
 
 // ParseHosts parses an upstream host list such as
 // "github.com, gitlab.com codeberg.org". Entries are separated by commas or
-// whitespace, lowercased and deduplicated; a scheme and a trailing slash are
+// any whitespace (a browser's textarea sends lines as CRLF), lowercased and deduplicated; a scheme and a trailing slash are
 // tolerated ("https://github.com/" is github.com). An empty string or "*"
 // means any host (nil).
 func ParseHosts(s string) ([]string, error) {
-	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' })
+	fields := strings.FieldsFunc(s, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 	if len(fields) == 1 && fields[0] == "*" {
 		return nil, nil
 	}
@@ -121,7 +122,7 @@ func ParseHosts(s string) ([]string, error) {
 			h = h[i+3:]
 		}
 		h = strings.TrimSuffix(h, "/")
-		if h == "" || h == "*" || strings.ContainsAny(h, "/@?#*") {
+		if h == "" || h == "*" || strings.ContainsAny(h, "/@?#*") || strings.ContainsFunc(h, unicode.IsControl) {
 			return nil, fmt.Errorf("upstream host %q: want a host name such as github.com (or host:port)", f)
 		}
 		if !seen[h] {

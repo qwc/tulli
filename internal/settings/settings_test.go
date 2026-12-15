@@ -21,6 +21,10 @@ func TestParseHosts(t *testing.T) {
 		{"user@github.com", nil, true},
 		{"*.github.com", nil, true},
 		{"github.com,*", nil, true}, // "*" only on its own
+		// A browser's textarea sends one host per line as CRLF.
+		{"github.com\r\ngitlab.com\r\n", []string{"github.com", "gitlab.com"}, false},
+		{"github.com\rgitlab.com\t\vcodeberg.org", []string{"github.com", "gitlab.com", "codeberg.org"}, false},
+		{"git\x00hub.com", nil, true},
 	}
 	for _, tc := range cases {
 		got, err := ParseHosts(tc.in)

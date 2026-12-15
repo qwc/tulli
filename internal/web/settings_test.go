@@ -183,7 +183,7 @@ func TestSettingsUI_SaveConfirmAndReset(t *testing.T) {
 	}
 
 	// Dropping gitlab.com would cut off the mirrored repo: asks first.
-	resp, err := postForm(t, c, ts, "/settings/upstream_hosts", url.Values{"value": {"github.com\ngo.googlesource.com"}})
+	resp, err := postForm(t, c, ts, "/settings/upstream_hosts", url.Values{"value": {"github.com\r\ngo.googlesource.com"}}) // a textarea sends CRLF
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,12 +195,12 @@ func TestSettingsUI_SaveConfirmAndReset(t *testing.T) {
 	if l.UpstreamHosts().Allows("go.googlesource.com") {
 		t.Fatal("saved without confirmation")
 	}
-	resp, err = postForm(t, c, ts, "/settings/upstream_hosts", url.Values{"value": {"github.com\ngo.googlesource.com"}, "confirm": {"yes"}})
+	resp, err = postForm(t, c, ts, "/settings/upstream_hosts", url.Values{"value": {"github.com\r\ngo.googlesource.com"}, "confirm": {"yes"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
-	if !l.UpstreamHosts().Allows("go.googlesource.com") || l.UpstreamHosts().Allows("gitlab.com") {
+	if !l.UpstreamHosts().Allows("go.googlesource.com") || !l.UpstreamHosts().Allows("github.com") || l.UpstreamHosts().Allows("gitlab.com") {
 		t.Fatalf("confirmed save not applied: %+v", l.UpstreamHosts())
 	}
 
