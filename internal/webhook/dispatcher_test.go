@@ -362,3 +362,39 @@ func TestDispatcher_AuditNeverBlocks(t *testing.T) {
 		t.Fatal("AuditRecord blocked with a full queue")
 	}
 }
+
+// Teams: the Workflows URL comes from the secret at send time, and neither a
+// network error nor an echoing receiver puts it into last_error.
+func TestDispatcher_TeamsURLStaysSecret(t *testing.T) {
+	rcv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("bad request to " + r.URL.String() + " sig " + r.URL.Query().Get("sig")))
+	}))
+	t.Cleanup(rcv.Close)
+	teamsURL := rcv.URL + "/workflows/abc/triggers/manual/paths/invoke?api-version=1&sig=S3CRETsig%2Fx"
+	env := map[string]string{"TULLI_WEBHOOK_SECRET_TEAMS": teamsURL}
+	mem, d, c, h := setup(t, webhook.Webhook{Name: "channel", Format: webhook.FormatTeams,
+		Events: []string{webhook.TypeQuarantine}, SecretRef: "env:TULLI_WEBHOOK_SECRET_TEAMS", Enabled: true}, env)
+	d = d.WithClient(rcv.Client())
+	if h.URL != "" {
+		t.Fatalf("stored url = %q", h.URL)
+	}
+	_ = d.Deliver(context.Background(), notice(1))
+	d.RunOnce(context.Background())
+	dl := only(t, mem, h.ID)
+	if dl.State != webhook.StateFailed || dl.LastStatus != 400 {
+		t.Fatalf("delivery = %+v", dl)
+	}
+	if strings.Contains(dl.LastError, "S3CRET") {
+		t.Errorf("Workflows URL in last_error: %q", dl.LastError)
+	}
+
+	// A network error names the host, not the path and query.
+	rcv.Close()
+	_, _ = mem.Redeliver(context.Background(), h.ID, dl.ID, c.now())
+	d.RunOnce(context.Background())
+	dl = only(t, mem, h.ID)
+	if dl.State != webhook.StatePending || dl.LastError == "" || strings.Contains(dl.LastError, "S3CRET") || strings.Contains(dl.LastError, "workflows") {
+		t.Errorf("network error = %+v", dl)
+	}
+}

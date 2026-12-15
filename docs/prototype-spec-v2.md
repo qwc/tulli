@@ -394,11 +394,11 @@ stable ID, managed through the API. There is no env-only webhook config.
 | Field | Meaning |
 |---|---|
 | `name` | unique label |
-| `format` | `json`, `matrix` or `ntfy` (see below) |
-| `url` | `json`: the endpoint; `matrix`: the homeserver base URL; `ntfy`: the server base URL |
-| `target` | `matrix`: the room ID (`!abc:example.org`); `ntfy`: the topic; `json`: empty |
+| `format` | `json`, `matrix`, `ntfy` or `teams` (see below) |
+| `url` | `json`: the endpoint; `matrix`: the homeserver base URL; `ntfy`: the server base URL; `teams`: empty |
+| `target` | `matrix`: the room ID (`!abc:example.org`); `ntfy`: the topic; `json`, `teams`: empty |
 | `events` | which event types it receives (non-empty subset) |
-| `secret_ref` | where the secret lives (below); `matrix` requires one |
+| `secret_ref` | where the secret lives (below); `matrix` and `teams` require one |
 | `enabled` | a disabled webhook gets no new deliveries; its pending ones are cancelled |
 
 API (admin only), all idempotent, returning what they accept:
@@ -442,8 +442,22 @@ does depends on the format.
   An optional secret is sent as `Authorization: Bearer` (an ntfy `tk_…` token)
   for a protected topic. ntfy does not deduplicate, so a retry may show twice.
 
-Slack-compatible (`{"text"}`, also Mattermost / Rocket.Chat / Discord) and
-Teams are later formats if someone asks.
+- `teams` (added 2026-12-15): Microsoft Teams through a channel's
+  Workflows trigger ("When a Teams webhook request is received"; the old
+  Office 365 connectors are retired). `POST` of `{"type": "message",
+  "attachments": [Adaptive Card]}`: the title (in the `Attention` colour for
+  `quarantine`) and the text as `TextRun`s, which Teams shows without
+  Markdown, so upstream ref names cannot become links; an `Action.OpenUrl`
+  button to the repo page. **The Workflows URL is the secret**: its `sig=`
+  parameter lets anyone post. So `url` and `target` stay empty and
+  `secret_ref` holds the URL (`https://` only), which keeps it out of the
+  database, the API, the UI and Terraform state. Errors stored in
+  `last_error` never carry it: a URL secret is also scrubbed by its path,
+  query and query values, and a request error names only the host. Teams
+  does not deduplicate; a retry may post twice.
+
+Slack-compatible (`{"text"}`, also Mattermost / Rocket.Chat / Discord) is a
+later format if someone asks.
 
 **Events.** Every event has a UUID, a type, a timestamp and a `data` object;
 the text formats render a one-line summary plus a link to the web UI
@@ -508,7 +522,7 @@ no email in payloads; hostile ref names escaped.
 CREATE TABLE webhooks (
     id          BIGSERIAL PRIMARY KEY,
     name        TEXT NOT NULL UNIQUE,
-    format      TEXT NOT NULL CHECK (format IN ('json','matrix','ntfy')),
+    format      TEXT NOT NULL CHECK (format IN ('json','matrix','ntfy','teams')),  -- teams: 00021
     url         TEXT NOT NULL,
     target      TEXT NOT NULL DEFAULT '',
     events      TEXT[] NOT NULL,

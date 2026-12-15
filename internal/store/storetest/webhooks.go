@@ -54,6 +54,19 @@ func Webhooks(t *testing.T, s WebhookStore) {
 		t.Errorf("duplicate name: err = %v, want ErrNameTaken", err)
 	}
 
+	// teams (migration 00021): no URL, the Workflows URL sits behind secret_ref.
+	teams, err := s.CreateWebhook(ctx, webhook.Webhook{Name: "channel", Format: webhook.FormatTeams,
+		SecretRef: "file:teams_url", Events: []string{webhook.TypeAudit}, Enabled: true})
+	if err != nil {
+		t.Fatalf("create teams webhook: %v", err)
+	}
+	if g, ok, _ := s.WebhookByID(ctx, teams.ID); !ok || g.Format != webhook.FormatTeams || g.URL != "" || g.SecretRef != "file:teams_url" {
+		t.Errorf("teams webhook read back = %+v", g)
+	}
+	if ok, err := s.DeleteWebhook(ctx, teams.ID); !ok || err != nil {
+		t.Fatalf("delete teams webhook: %v %v", ok, err)
+	}
+
 	got, ok, err := s.WebhookByID(ctx, room.ID)
 	if err != nil || !ok {
 		t.Fatalf("WebhookByID = %v %v", ok, err)

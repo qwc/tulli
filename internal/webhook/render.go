@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html"
 	"mime"
 	"net/http"
@@ -100,6 +101,18 @@ func BuildRequest(ctx context.Context, h Webhook, ev Event, secret []byte, now t
 		hdr.Set("Content-Type", "application/json")
 		hdr.Set("Authorization", "Bearer "+string(secret))
 
+	case FormatTeams:
+		u, err := TeamsURL(secret)
+		if err != nil {
+			return nil, err
+		}
+		target = u
+		body, err = json.Marshal(teamsMessage(ev))
+		if err != nil {
+			return nil, err
+		}
+		hdr.Set("Content-Type", "application/json")
+
 	case FormatNtfy:
 		target = h.URL + "/" + url.PathEscape(h.Target)
 		body = []byte(ev.Text)
@@ -138,4 +151,50 @@ func headerText(s string) string {
 		}
 	}
 	return s
+}
+
+// TeamsURL checks the resolved secret of a teams webhook: the Workflows URL,
+// https only. The error never repeats the secret.
+func TeamsURL(secret []byte) (string, error) {
+	s := strings.TrimSpace(string(secret))
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+		return "", errors.New("the secret of a teams webhook must be the https:// Workflows URL")
+	}
+	return s, nil
+}
+
+// teamsMessage is the body Teams Workflows ("When a Teams webhook request is
+// received") and the older incoming webhooks accept: a message with one
+// Adaptive Card. Text goes into TextRuns, which Teams renders without
+// Markdown, so a ref name like "[x](https://…)" cannot become a link.
+func teamsMessage(ev Event) map[string]any {
+	title := map[string]any{"type": "TextRun", "text": oneLine(ev.Title), "weight": "Bolder", "size": "Medium"}
+	if ev.Priority == "high" {
+		title["color"] = "Attention"
+	}
+	body := []any{
+		map[string]any{"type": "RichTextBlock", "inlines": []any{title}},
+	}
+	if ev.Text != "" {
+		body = append(body, map[string]any{"type": "RichTextBlock",
+			"inlines": []any{map[string]any{"type": "TextRun", "text": ev.Text}}})
+	}
+	card := map[string]any{
+		"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+		"type":    "AdaptiveCard",
+		"version": "1.4",
+		"body":    body,
+		"msteams": map[string]any{"width": "Full"},
+	}
+	if ev.Link != "" {
+		card["actions"] = []any{map[string]any{"type": "Action.OpenUrl", "title": "Open in tulli", "url": ev.Link}}
+	}
+	return map[string]any{
+		"type": "message",
+		"attachments": []any{map[string]any{
+			"contentType": "application/vnd.microsoft.card.adaptive",
+			"content":     card,
+		}},
+	}
 }

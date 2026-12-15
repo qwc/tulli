@@ -3,8 +3,10 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -269,5 +271,126 @@ func TestAuditEvent(t *testing.T) {
 	}
 	if _, err := Normalize(Webhook{Name: "siem", Format: FormatJSON, URL: "https://siem.example/in", Events: []string{TypeAudit}}); err != nil {
 		t.Errorf("audit subscription rejected: %v", err)
+	}
+}
+
+// A teams webhook keeps its Workflows URL (which carries sig=…) behind
+// secret_ref: url and target stay empty, so the API, the UI and Terraform
+// state never show it.
+func TestNormalize_Teams(t *testing.T) {
+	ok := Webhook{Name: "channel", Format: FormatTeams, SecretRef: "file:teams_url", Events: []string{TypeQuarantine}}
+	if _, err := Normalize(ok); err != nil {
+		t.Fatalf("teams rejected: %v", err)
+	}
+	for name, mutate := range map[string]func(*Webhook){
+		"url given":    func(h *Webhook) { h.URL = "https://prod.westeurope.logic.azure.com/workflows/x?sig=abc" },
+		"target given": func(h *Webhook) { h.Target = "general" },
+		"no secret":    func(h *Webhook) { h.SecretRef = "" },
+	} {
+		h := ok
+		mutate(&h)
+		if _, err := Normalize(h); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+func TestBuildRequest_Teams(t *testing.T) {
+	h := Webhook{ID: 6, Format: FormatTeams}
+	ev := hostileQuarantine()
+	ev.Text = "[click me](https://evil.example) " + ev.Text
+	secret := []byte(" https://prod.westeurope.logic.azure.com/workflows/abc/triggers/manual/paths/invoke?api-version=1&sig=SECRETSIG \n")
+	req, err := BuildRequest(context.Background(), h, ev, secret, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if req.Method != "POST" || req.URL.Host != "prod.westeurope.logic.azure.com" || req.URL.Query().Get("sig") != "SECRETSIG" ||
+		req.Header.Get("Content-Type") != "application/json" || req.Header.Get("Authorization") != "" {
+		t.Errorf("request = %s %s %v", req.Method, req.URL, req.Header)
+	}
+	var msg struct {
+		Type        string
+		Attachments []struct {
+			ContentType string
+			Content     struct {
+				Type, Version string
+				Body          []struct {
+					Type    string
+					Inlines []struct{ Type, Text, Color string }
+				}
+				Actions []struct{ Type, Title, URL string }
+			}
+		}
+	}
+	if err := json.NewDecoder(req.Body).Decode(&msg); err != nil {
+		t.Fatal(err)
+	}
+	if msg.Type != "message" || len(msg.Attachments) != 1 || msg.Attachments[0].ContentType != "application/vnd.microsoft.card.adaptive" {
+		t.Fatalf("message = %+v", msg)
+	}
+	card := msg.Attachments[0].Content
+	if card.Type != "AdaptiveCard" || len(card.Body) != 2 {
+		t.Fatalf("card = %+v", card)
+	}
+	// Upstream text only in TextRuns: Teams does not render Markdown there.
+	for _, b := range card.Body {
+		if b.Type != "RichTextBlock" {
+			t.Errorf("block %q may render Markdown", b.Type)
+		}
+		for _, in := range b.Inlines {
+			if in.Type != "TextRun" {
+				t.Errorf("inline %q", in.Type)
+			}
+		}
+	}
+	title := card.Body[0].Inlines[0]
+	if title.Text != ev.Title || title.Color != "Attention" || strings.ContainsAny(title.Text, "\r\n") {
+		t.Errorf("title = %+v", title)
+	}
+	if card.Body[1].Inlines[0].Text != ev.Text {
+		t.Errorf("text = %q", card.Body[1].Inlines[0].Text)
+	}
+	if len(card.Actions) != 1 || card.Actions[0].Type != "Action.OpenUrl" || card.Actions[0].URL != "https://tulli.example/repos/7" {
+		t.Errorf("actions = %+v", card.Actions)
+	}
+
+	// Not an https URL: refused, and the error does not repeat it.
+	for _, bad := range []string{"http://prod.example/workflows?sig=SECRETSIG", "SECRETSIG", "", "https://u:SECRETSIG@x.example/"} {
+		_, err := BuildRequest(context.Background(), h, ev, []byte(bad), time.Now())
+		if err == nil || strings.Contains(err.Error(), "SECRETSIG") {
+			t.Errorf("secret %q: err %v", bad, err)
+		}
+	}
+	// No link: no action. Lower priority: no colour.
+	ev.Link, ev.Priority = "", "default"
+	req, _ = BuildRequest(context.Background(), h, ev, secret, time.Now())
+	b, _ := io.ReadAll(req.Body)
+	if strings.Contains(string(b), "Action.OpenUrl") || strings.Contains(string(b), "Attention") {
+		t.Errorf("body = %s", b)
+	}
+}
+
+// A URL secret comes out as one marker however much of it is echoed, and
+// a request error names only the host.
+func TestScrubURLSecretAndRequestError(t *testing.T) {
+	secret := []byte("https://h.example/workflows/abc?api-version=1&sig=S3CRET%2Fx\n")
+	for in, want := range map[string]string{
+		"to https://h.example/workflows/abc?api-version=1&sig=S3CRET%2Fx": "to [secret]",
+		"to /workflows/abc?api-version=1&sig=S3CRET%2Fx":                  "to [secret]?[secret]",
+		"sig S3CRET/x":     "sig [secret]",
+		"sig S3CRET%2Fx":   "sig [secret]",
+		"nothing secret":   "nothing secret",
+		"api-version=1 ok": "api-version=1 ok",
+	} {
+		if got := scrub(in, secret); got != want {
+			t.Errorf("scrub(%q) = %q, want %q", in, got, want)
+		}
+	}
+	err := &url.Error{Op: "Post", URL: "https://h.example/workflows/abc?sig=x", Err: errors.New("connection refused")}
+	if got := requestError(err); got != "Post https://h.example/…: connection refused" {
+		t.Errorf("requestError = %q", got)
+	}
+	if got := requestError(errors.New("plain")); got != "plain" {
+		t.Errorf("requestError(plain) = %q", got)
 	}
 }

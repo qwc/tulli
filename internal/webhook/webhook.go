@@ -27,10 +27,11 @@ const (
 	FormatJSON   Format = "json"   // signed JSON envelope (Standard Webhooks)
 	FormatMatrix Format = "matrix" // m.notice into a Matrix room, as a bot
 	FormatNtfy   Format = "ntfy"   // plain-text message to an ntfy topic
+	FormatTeams  Format = "teams"  // Adaptive Card to a Microsoft Teams Workflows URL
 )
 
 // Formats lists the valid formats.
-var Formats = []Format{FormatJSON, FormatMatrix, FormatNtfy}
+var Formats = []Format{FormatJSON, FormatMatrix, FormatNtfy, FormatTeams}
 
 // Event types a webhook can subscribe to. TypeTest is sent only by the test
 // endpoint and cannot be subscribed to.
@@ -53,8 +54,8 @@ type Webhook struct {
 	ID        int64
 	Name      string
 	Format    Format
-	URL       string   // json: the endpoint; matrix: homeserver base; ntfy: server base
-	Target    string   // matrix: room ID; ntfy: topic; json: empty
+	URL       string   // json: the endpoint; matrix: homeserver base; ntfy: server base; teams: empty
+	Target    string   // matrix: room ID; ntfy: topic; json, teams: empty
 	Events    []string // subscribed event types, sorted, non-empty
 	SecretRef string   // "", "env:TULLI_WEBHOOK_SECRET_…" or "file:<name>"
 	Enabled   bool
@@ -165,14 +166,27 @@ func Normalize(h Webhook) (Webhook, error) {
 		return h, errors.New("the name is too long")
 	}
 	if !slices.Contains(Formats, h.Format) {
-		return h, fmt.Errorf("format must be one of json, matrix, ntfy")
+		return h, fmt.Errorf("format must be one of json, matrix, ntfy, teams")
 	}
 	if len(h.URL) > maxURL || len(h.Target) > maxTarget {
 		return h, errors.New("the URL or target is too long")
 	}
-	u, err := url.Parse(h.URL)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
-		return h, errors.New("the URL must be http(s)://host/…, without user info or #fragment")
+	var u *url.URL
+	if h.Format == FormatTeams {
+		// The Workflows URL carries its own signature (sig=…): whoever has
+		// it can post into the channel. It is the secret, not configuration.
+		if h.URL != "" || h.Target != "" {
+			return h, errors.New("a teams webhook has no URL or target here: the Workflows URL is a secret, so put it behind secret_ref")
+		}
+		if h.SecretRef == "" {
+			return h, errors.New("a teams webhook needs secret_ref: where the Workflows URL is kept (env:TULLI_WEBHOOK_SECRET_… or file:…)")
+		}
+	} else {
+		var err error
+		u, err = url.Parse(h.URL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
+			return h, errors.New("the URL must be http(s)://host/…, without user info or #fragment")
+		}
 	}
 
 	switch h.Format {

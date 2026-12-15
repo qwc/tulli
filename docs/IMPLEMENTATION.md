@@ -792,6 +792,24 @@ handler stores the client address there for every request). An optional
   UI create/edit/test/delete and CSRF on the new forms; deep worker and
   refresher notify once and not again.
 
+**Teams webhook format (spec §5.2).** Format `teams`: an Adaptive Card
+(`teamsMessage`: a `message` with one card, title and text as `TextRun`s in
+`RichTextBlock`s so upstream text is never Markdown, title in `Attention`
+colour at high priority, `Action.OpenUrl` to the repo page) POSTed to a Teams
+Workflows URL. That URL carries its own `sig=`, so it is the secret: `url` and
+`target` must be empty, `secret_ref` is required, and `TeamsURL` checks the
+resolved value is `https://` (errors never repeat it). `scrub` now also
+removes a URL secret's path, query and each query value (raw, decoded,
+escaped), longest first; `requestError` names only scheme and host of a
+failed request. Migration 00021 widens the format check. The list page shows
+"URL in <secret_ref>" instead of a URL. Tests: validation (URL or target
+refused, secret required), the card (TextRuns only, hostile Markdown kept as
+text, colour and action rules), non-https and user-info secrets refused
+without echo, scrub forms exactly, a TLS fake receiver echoing path, query and
+decoded `sig` never lands in `last_error`, a network error names the host
+only; storetest round trip (real PG through the migration); API and form
+create; 15 mutants killed.
+
 **Runtime settings (spec §5.3).** Stored value > start value (env or flag) >
 default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 `public_web_url` and `refresh_cooldown`.

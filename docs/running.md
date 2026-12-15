@@ -229,7 +229,7 @@ A plain-text relay is accepted only without a username, so no password ever
 crosses the network in clear. A notice is recorded once per verdict before
 it is sent; a failed delivery is logged and not retried.
 
-### Webhooks: Matrix, ntfy, JSON
+### Webhooks: Matrix, ntfy, Teams, JSON
 
 Webhooks tell other systems what tulli does. An admin adds them under
 **Webhooks** in the web UI or through the API (`/api/webhooks`, see below).
@@ -266,6 +266,21 @@ TULLI_WEBHOOK_SECRET_NTFY=tk_…
 
 with secret reference `env:TULLI_WEBHOOK_SECRET_NTFY`. Quarantines arrive with
 high priority, triage at default priority.
+
+**Microsoft Teams.** In the channel: **…** → **Workflows** → "Send
+webhook alerts to a channel" (or a flow with the trigger "When a Teams
+webhook request is received" and "Post card in a chat or channel"). Copy the
+URL it shows. Anyone holding that URL can post into the channel, so tulli
+treats it as the secret:
+
+```sh
+TULLI_WEBHOOK_SECRET_TEAMS='https://prod-…logic.azure.com/workflows/…&sig=…'
+```
+
+Then add a webhook with format `teams`, URL and target **empty**, and secret
+reference `env:TULLI_WEBHOOK_SECRET_TEAMS` (or a `file:` in the secrets
+directory). Messages arrive as Adaptive Cards with an *Open in tulli*
+button; quarantines are highlighted.
 
 **JSON.** Format `json` and the endpoint URL. Requests are signed per
 [Standard Webhooks](https://www.standardwebhooks.com/) (`webhook-id`,

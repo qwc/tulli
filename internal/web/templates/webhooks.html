@@ -13,7 +13,7 @@
     <tr>
       <td><a href="/webhooks/{{.ID}}">{{.Name}}</a></td>
       <td>{{.Format}}</td>
-      <td><code>{{.URL}}</code>{{if .Target}} → <code>{{.Target}}</code>{{end}}</td>
+      <td>{{if .URL}}<code>{{.URL}}</code>{{else}}<span class="muted">URL in <code>{{.SecretRef}}</code></span>{{end}}{{if .Target}} → <code>{{.Target}}</code>{{end}}</td>
       <td>{{range $i, $e := .Events}}{{if $i}}, {{end}}<code>{{$e}}</code>{{end}}</td>
       <td>{{if .Enabled}}enabled{{else}}<span class="muted">disabled</span>{{end}}</td>
     </tr>

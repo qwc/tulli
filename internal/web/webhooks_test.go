@@ -296,3 +296,42 @@ func TestAudit_ReachesAuditWebhook(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A teams webhook: created through the API and the form with no URL (the
+// Workflows URL is a secret), and refused if someone puts the URL in.
+func TestWebhooks_Teams(t *testing.T) {
+	ts, mem, _, _ := newWebhookAPI(t, true)
+	teams := map[string]any{"name": "channel", "format": "teams", "events": []string{"quarantine"},
+		"secret_ref": "file:teams_url", "enabled": true}
+	code, body := req(t, ts, "POST", "/api/webhooks", adminTok, teams)
+	if code != http.StatusCreated {
+		t.Fatalf("create: %d %s", code, body)
+	}
+	var h hookJSON
+	mustJSON(t, body, &h)
+	if h.Format != "teams" || h.URL != "" || h.SecretRef != "file:teams_url" {
+		t.Errorf("created = %+v", h)
+	}
+	teams["name"], teams["url"] = "leaky", "https://prod.westeurope.logic.azure.com/workflows/x?sig=abc"
+	if code, body := req(t, ts, "POST", "/api/webhooks", adminTok, teams); code != http.StatusBadRequest || !strings.Contains(string(body), "secret_ref") {
+		t.Errorf("URL in the clear: %d %s", code, body)
+	}
+
+	c := browserLogin(t, ts, adminTok)
+	resp, err := postForm(t, c, ts, "/webhooks", url.Values{"name": {"form channel"}, "format": {"teams"}, "url": {""},
+		"target": {""}, "secret_ref": {"env:TULLI_WEBHOOK_SECRET_TEAMS"}, "event": {"quarantine"}, "enabled": {"on"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusSeeOther {
+		t.Fatalf("form create: %d", resp.StatusCode)
+	}
+	_, page := getBody(t, c, ts.URL+"/webhooks")
+	if !strings.Contains(page, "URL in <code>env:TULLI_WEBHOOK_SECRET_TEAMS</code>") {
+		t.Error("list does not say where the URL is")
+	}
+	if hooks, _ := mem.ListWebhooks(context.Background()); len(hooks) != 2 {
+		t.Errorf("%d webhooks", len(hooks))
+	}
+}

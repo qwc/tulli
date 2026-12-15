@@ -3,10 +3,13 @@ package webhook
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -321,7 +324,7 @@ func (d *Dispatcher) send(ctx context.Context, dl Delivery) Result {
 	}
 	resp, err := d.client.Do(req)
 	if err != nil {
-		return Result{State: StatePending, Error: scrub(err.Error(), secret)}
+		return Result{State: StatePending, Error: scrub(requestError(err), secret)}
 	}
 	defer resp.Body.Close()
 	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
@@ -390,9 +393,45 @@ func describe(resp *http.Response, body []byte, secret []byte) string {
 }
 
 // scrub removes the secret from a message, in case a receiver echoes it.
+// When the secret is a URL (a Teams Workflows URL), a receiver may echo just
+// its path and query, or the sig= value encoded differently, so those parts
+// are removed too.
 func scrub(s string, secret []byte) string {
-	if len(secret) < 4 {
-		return s
+	for _, f := range secretForms(secret) {
+		s = strings.ReplaceAll(s, f, "[secret]")
 	}
-	return strings.ReplaceAll(s, string(secret), "[secret]")
+	return s
+}
+
+// secretForms lists the strings scrub removes, longest first, each at least
+// 4 bytes long.
+func secretForms(secret []byte) []string {
+	whole := strings.TrimSpace(string(secret))
+	forms := []string{string(secret), whole}
+	if u, err := url.Parse(whole); err == nil && u.Host != "" {
+		forms = append(forms, u.EscapedPath(), u.RawQuery)
+		for _, vs := range u.Query() {
+			for _, v := range vs {
+				forms = append(forms, v, url.QueryEscape(v), url.PathEscape(v))
+			}
+		}
+	}
+	forms = slices.DeleteFunc(forms, func(f string) bool { return len(f) < 4 })
+	slices.SortFunc(forms, func(a, b string) int { return len(b) - len(a) })
+	return slices.Compact(forms)
+}
+
+// requestError describes a failed request without its URL's path and query:
+// a Teams Workflows URL is a secret (its sig= parameter), and the error's
+// copy of it may be encoded differently from the secret scrub looks for.
+func requestError(err error) string {
+	var ue *url.Error
+	if !errors.As(err, &ue) {
+		return err.Error()
+	}
+	where := "the webhook URL"
+	if u, perr := url.Parse(ue.URL); perr == nil && u.Host != "" {
+		where = u.Scheme + "://" + u.Host + "/…"
+	}
+	return ue.Op + " " + where + ": " + ue.Err.Error()
 }
