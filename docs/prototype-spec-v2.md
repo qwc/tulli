@@ -1196,6 +1196,99 @@ CREATE INDEX totp_recovery_codes_user ON totp_recovery_codes (user_id) WHERE use
 ```
 ---
 
+### 5.6 Robot users (decided 2026-12-15; #2)
+
+Robots are CI jobs, mirrors-of-mirrors and automation (later the Terraform
+provider, #50). They are `users` rows with `kind = robot`: a name, no email,
+no password, never a web session (already enforced: password login and the
+session check refuse anything but a human, and a token never opens a
+session). This section makes them first-class.
+
+**Roles.** A new robot is a **viewer** unless it says otherwise. **Reviewer**
+is allowed. **Admin** is allowed only with an explicit confirmation
+(`"confirm_admin": true` in the API, a checkbox in the UI), on create and on
+every update that keeps or sets admin. An admin robot is flagged in the list
+and on its page, and its create and update audit records carry
+`tulli.robot.admin = true`. Rationale: the Terraform provider needs an admin
+credential, and a robot is better for that than a person's token. A robot
+must still never become an admin by accident.
+
+**Tokens must expire.** A robot token's lifetime is 1–365 days, 90 by
+default (0 or omitted = 90). "Never" is refused. This holds on every path
+that creates a token for a robot (`/api/robots/{id}/tokens`,
+`/api/users/{id}/tokens`, the pages). Human tokens stay as in §5.1.
+
+**Expiry notice.** 14 days before a live robot token expires, tulli tells
+the admins once: a mail to every admin with an email, and the webhook event
+`token.expiring` (subscribable like the others, §5.2; payload: robot id and
+name, token id and name, expiry; never the secret). `tokens.expiry_notice_at`
+records that the notice went out. A token that was rotated (below) or
+revoked gets no notice. A sweep runs hourly; the interval is
+`TULLI_TOKEN_NOTICE_INTERVAL`.
+
+**Rotation.** `POST /api/robots/{id}/tokens/{tid}/rotate`
+`{"grace_hours": 24}` issues a new token with the same name and scopes and
+the same lifetime the old one was created with (counted from now). The new
+secret is shown once. The old token keeps working for the grace period
+(0–168 hours, default 24; 0 cuts it off at once): its expiry becomes the
+earlier of its own and now + grace. `tokens.rotated_to` points to the new
+token, and the page shows "rotated, valid until …". Rotating a token that is
+already rotated, revoked or expired is refused (409). Audited as
+`token-rotate` with both token IDs and the grace period.
+
+**API: `/api/robots`** (admin), shaped for a `tulli_robot` resource:
+
+| Method and path | Does |
+|---|---|
+| `GET /api/robots` | list |
+| `POST /api/robots` | create: `name` (required, unique among robots), `role` (default `viewer`), `description` (who owns it and what for, ≤ 500), `disabled`, `confirm_admin` |
+| `GET /api/robots/{id}` | read: the fields above plus `created_at`, `last_used_at` (newest use of its tokens; SSH key use is not recorded), live token and key counts |
+| `PUT /api/robots/{id}` | replace name, role, description, disabled (`confirm_admin` again for admin) |
+| `DELETE /api/robots/{id}` | delete the robot, its tokens and its keys (FK cascade); its past fetches stay in `access_events` without the account. 404 once gone |
+| `GET/POST /api/robots/{id}/tokens`, `DELETE …/{tid}`, `POST …/{tid}/rotate` | tokens (the secret only in the create/rotate answer) |
+| `GET/POST /api/robots/{id}/keys`, `DELETE …/{kid}` | SSH public keys, with fingerprint and added time |
+
+The `{id}` of a human is 404 on these paths. Disabling sets the account's
+disabled reason ("disabled by <admin>"): its tokens and keys stop working
+at once, and enabling brings them back. Every change is audited
+(`robot-create`, `robot-update`, `robot-delete`, `token-*`,
+`ssh-key-add`, `ssh-key-delete`).
+
+The older paths stay. `POST /api/users` with `kind = robot` follows the same
+role rules. `/api/users/{id}/tokens` follows the same expiry rule. The users
+page links robots to their robot page and no longer edits them itself.
+
+**UI.** `/robots` (admin; nav *Robots*): the list (role with an admin flag,
+description, last used, token and key counts, disabled) and a create form.
+`/robots/{id}`: edit, disable or enable, delete (confirmed), the tokens
+(create, rotate with grace, revoke, state: live / rotated until … /
+expiring soon / expired / revoked), the SSH keys (add, remove).
+
+**tullictl.** `robots`, `robot <id>`, `robot-create <file.json|->`,
+`robot-set <id> <file.json|->`, `robot-rm <id>`, `robot-tokens <id>`,
+`robot-token-create <id> <name> <scopes> [days]`,
+`robot-token-rotate <id> <tid> [grace-hours]`,
+`robot-token-revoke <id> <tid>`, `robot-keys <id>`,
+`robot-key-add <id> <pubkey-file|->`, `robot-key-rm <id> <kid>`.
+
+**Storage.** Migrations: `users.description`, `tokens.rotated_to`,
+`tokens.lifetime_days` (recorded at creation; NULL for older tokens, and
+rotation then uses 90) with PR 2; `tokens.expiry_notice_at` with PR 3.
+
+**Tests.** A robot never gets a web session (password, bootstrap field,
+token as password). Admin without `confirm_admin` is refused on create and
+update, also through `/api/users`. A robot token without expiry or over 365
+days is refused on every path; a human's is unchanged. Rotation: the new
+token works, the old one works within the grace and not after it, grace 0
+cuts it off, a second rotation is refused, scopes are kept, audited. The
+expiry notice goes out once, 14 days ahead, to mail and the webhook, never
+for rotated or revoked tokens, and never contains a secret. Disable stops
+tokens and keys, enable restores them. Delete cascades and is 404 after.
+Human IDs are 404 on `/api/robots`. Full CRUD round trip (IaC).
+
+**PRs.** (1) this section; (2) the resource, roles, expiry rule, keys,
+rotation, UI, tullictl; (3) the expiry notice (sweep, mail, webhook event).
+
 ## 6. Enforcement & quarantine model (repo + ref)
 
 ### 6.1 Reachability framing (why this has two difficulty tiers)
