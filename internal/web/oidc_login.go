@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -144,25 +145,42 @@ func (s *Server) signInProviders(ctx context.Context) []oidc.Provider {
 	}
 	out := list[:0]
 	for _, p := range list {
-		if p.Enabled && p.Type != oidc.TypeGitHub { // github: next PR
+		if p.Enabled {
 			out = append(out, p)
 		}
 	}
 	return out
 }
 
-// oauthConfig is the client configuration for p; it resolves the secret.
-func (s *Server) oauthConfig(r *http.Request, p oidc.Provider, rp *gooidc.Provider) (*oauth2.Config, error) {
+// oauthConfig is the client configuration for p; it resolves the secret and,
+// for OIDC types, discovers the endpoints (rp is nil for github).
+func (s *Server) oauthConfig(r *http.Request, p oidc.Provider) (*oauth2.Config, *gooidc.Provider, error) {
+	var (
+		endpoint oauth2.Endpoint
+		scopes   []string
+		rp       *gooidc.Provider
+	)
+	if p.Type == oidc.TypeGitHub {
+		authURL, tokenURL := oidc.GitHubEndpoints(p.Issuer)
+		endpoint = oauth2.Endpoint{AuthURL: authURL, TokenURL: tokenURL, AuthStyle: oauth2.AuthStyleInParams}
+		scopes = append(slices.Clone(oidc.GitHubScopes), p.Scopes...)
+	} else {
+		var err error
+		if rp, err = s.oidcRP.discover(r.Context(), p.Issuer); err != nil {
+			return nil, nil, fmt.Errorf("discovery: %w", err)
+		}
+		endpoint = rp.Endpoint()
+		scopes = append([]string{gooidc.ScopeOpenID, "email", "profile"}, p.Scopes...)
+	}
 	secret, err := s.oidcSecrets.Resolve(p.SecretRef)
 	if err != nil {
-		return nil, fmt.Errorf("client secret: %w", err)
+		return nil, nil, fmt.Errorf("client secret: %w", err)
 	}
-	scopes := append([]string{gooidc.ScopeOpenID, "email", "profile"}, p.Scopes...)
-	return &oauth2.Config{ClientID: p.ClientID, ClientSecret: string(secret), Endpoint: rp.Endpoint(),
-		RedirectURL: s.webBase(r) + p.CallbackPath(), Scopes: scopes}, nil
+	return &oauth2.Config{ClientID: p.ClientID, ClientSecret: string(secret), Endpoint: endpoint,
+		RedirectURL: s.webBase(r) + p.CallbackPath(), Scopes: scopes}, rp, nil
 }
 
-// usableProvider looks up an enabled provider this PR can sign in with.
+// usableProvider looks up an enabled provider.
 func (s *Server) usableProvider(r *http.Request) (oidc.Provider, error) {
 	p, ok, err := s.store.OIDCProviderBySlug(r.Context(), r.PathValue("slug"))
 	switch {
@@ -170,8 +188,6 @@ func (s *Server) usableProvider(r *http.Request) (oidc.Provider, error) {
 		return p, err
 	case !ok || !p.Enabled:
 		return p, &oidc.Refusal{Reason: "unknown or disabled provider"}
-	case p.Type == oidc.TypeGitHub:
-		return p, &oidc.Refusal{Reason: "github sign-in is not available yet"}
 	case s.production && s.publicWebURL() == "":
 		return p, errors.New("public_web_url is not set (needed for the redirect URI in production)")
 	}
@@ -192,20 +208,20 @@ func (s *Server) getOIDCStart(w http.ResponseWriter, r *http.Request) {
 		s.oidcFailed(w, r, p, err)
 		return
 	}
-	rp, err := s.oidcRP.discover(r.Context(), p.Issuer)
-	if err != nil {
-		s.oidcFailed(w, r, p, fmt.Errorf("discovery: %w", err))
-		return
-	}
-	cfg, err := s.oauthConfig(r, p, rp)
+	cfg, _, err := s.oauthConfig(r, p)
 	if err != nil {
 		s.oidcFailed(w, r, p, err)
 		return
 	}
-	f := oidcFlow{Slug: p.Slug, State: randomToken(), Nonce: randomToken(), Verifier: oauth2.GenerateVerifier(),
+	f := oidcFlow{Slug: p.Slug, State: randomToken(), Verifier: oauth2.GenerateVerifier(),
 		Return: safeReturn(r.URL.Query().Get("return"), ""), Expires: time.Now().Add(oidcFlowTTL).Unix()}
+	opts := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(f.Verifier)}
+	if p.Type != oidc.TypeGitHub { // no ID token, so no nonce; state and PKCE protect the flow
+		f.Nonce = randomToken()
+		opts = append(opts, gooidc.Nonce(f.Nonce))
+	}
 	s.setFlowCookie(w, f)
-	http.Redirect(w, r, cfg.AuthCodeURL(f.State, oauth2.S256ChallengeOption(f.Verifier), gooidc.Nonce(f.Nonce)), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(f.State, opts...), http.StatusFound)
 }
 
 // getOIDCCallback: GET /login/oidc/{slug}/callback.
@@ -265,22 +281,25 @@ func (s *Server) getOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 // oidcExchange trades the code for tokens and verifies the ID token:
 // signature (JWKS, asymmetric only), iss, aud, exp, nonce; entra: tid.
+// github has no ID token: the access token reads the person from the API.
 func (s *Server) oidcExchange(r *http.Request, p oidc.Provider, f oidcFlow, code string) (oidc.Claims, error) {
 	if code == "" {
 		return oidc.Claims{}, &oidc.Refusal{Reason: "no authorization code"}
 	}
 	ctx := gooidc.ClientContext(r.Context(), s.oidcRP.client)
-	rp, err := s.oidcRP.discover(ctx, p.Issuer)
-	if err != nil {
-		return oidc.Claims{}, fmt.Errorf("discovery: %w", err)
-	}
-	cfg, err := s.oauthConfig(r, p, rp)
+	cfg, rp, err := s.oauthConfig(r.WithContext(ctx), p)
 	if err != nil {
 		return oidc.Claims{}, err
 	}
 	tok, err := cfg.Exchange(context.WithValue(ctx, oauth2.HTTPClient, s.oidcRP.client), code, oauth2.VerifierOption(f.Verifier))
 	if err != nil {
 		return oidc.Claims{}, &oidc.Refusal{Reason: "code exchange failed: " + truncate(err.Error(), 200)}
+	}
+	if p.Type == oidc.TypeGitHub {
+		if tok.AccessToken == "" {
+			return oidc.Claims{}, &oidc.Refusal{Reason: "no access token in the token response"}
+		}
+		return oidc.GitHubClaims(ctx, s.oidcRP.client, p, tok.AccessToken)
 	}
 	raw, _ := tok.Extra("id_token").(string)
 	if raw == "" {

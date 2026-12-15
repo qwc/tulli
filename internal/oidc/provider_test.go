@@ -185,6 +185,24 @@ func TestNormalize_GoogleAndGitHubRules(t *testing.T) {
 	if got, err := Normalize(h); err != nil || got.Issuer != "https://github.example.com/api/v3" {
 		t.Errorf("GHES API base: %q %v", got.Issuer, err)
 	}
+	h = base(TypeGitHub)
+	h.RequireMFA = true
+	if _, err := Normalize(h); err == nil {
+		t.Error("github with require_mfa accepted (GitHub sends no amr: it would refuse everyone)")
+	}
+}
+
+func TestGitHubEndpoints(t *testing.T) {
+	for api, web := range map[string]string{
+		"https://api.github.com":            "https://github.com",
+		"https://github.example.com/api/v3": "https://github.example.com",
+		"http://127.0.0.1:9999":             "http://127.0.0.1:9999",
+	} {
+		a, tok := GitHubEndpoints(api)
+		if a != web+"/login/oauth/authorize" || tok != web+"/login/oauth/access_token" {
+			t.Errorf("%s → %s %s", api, a, tok)
+		}
+	}
 }
 
 func TestNormalize_LoopbackIssuerForTests(t *testing.T) {

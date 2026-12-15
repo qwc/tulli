@@ -778,7 +778,20 @@ everyone it lets through gets `viewer` unless `role_map` says more.
    `aud` = client ID, `exp`, `nonce`. `entra`: `tid` must equal `tenant_id`.
    `github` has no ID token: the access token reads `GET /user` (numeric `id`),
    `GET /user/emails` (primary and verified) and the org/team membership the
-   access rules need (scopes `read:user user:email read:org`).
+   access rules need (scopes `read:user user:email read:org`): active org
+   memberships (`GET /user/memberships/orgs`; an open invitation does not
+   count) and, only if `allowed` or `role_map` names a team, `GET
+   /user/teams`. Values compare in lower case. A membership list longer than
+   tulli reads (10 pages of 100) fails the sign-in rather than being
+   truncated. The token is sent only to the configured API base and is not
+   kept after the sign-in. The authorize and token endpoints come from the API
+   base (`api.github.com` → `github.com`, `https://host/api/v3` →
+   `https://host`). Register a GitHub **OAuth app** (a GitHub App's
+   user tokens ignore scopes). An org that restricts OAuth app access hides
+   its memberships until an owner approves the app; until then its members
+   are refused. GitHub sends no `amr`, so `require_mfa` cannot be set on a
+   `github` provider (it would refuse everyone); require two-factor
+   authentication in the org's settings instead.
 3. Access rules (`allowed`, `require_mfa`), then account linking (below), then
    a normal tulli session (`{uid, epoch, exp}`, §5.1). The login is audited
    with the provider slug; a refusal is audited with its reason but shows the

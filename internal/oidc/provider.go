@@ -204,6 +204,9 @@ func Normalize(p Provider) (Provider, error) {
 		if p.TenantID != "" || p.GroupsClaim != "" {
 			return p, errors.New("github providers have no tenant_id or groups_claim; allowed lists orgs or org/team")
 		}
+		if p.RequireMFA {
+			return p, errors.New("github sends no amr claim, so require_mfa would refuse everyone; require two-factor authentication in the org's settings instead")
+		}
 		value = func(s string) (string, error) {
 			s = strings.ToLower(s)
 			if !ghOrgRe.MatchString(s) {

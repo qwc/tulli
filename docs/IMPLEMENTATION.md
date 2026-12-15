@@ -885,7 +885,7 @@ validates them; PR 2 (below) signs in through them.
   ID token via go-oidc with asymmetric algorithms only, nonce; `claimsFrom`:
   entra `tid` must match and the subject is `oid`, email never counts as
   verified; google `hd` feeds `allowed`). Discovery is cached per issuer.
-  github providers get no button yet (PR 3). In production a provider cannot
+  github is PR 3 (below). In production a provider cannot
   be enabled, and nobody signs in, while `public_web_url` is unset.
 - SSO conversion (admin only): `GET/PUT/DELETE /api/users/{id}/sso-link`,
   Users page "Convert to SSO", `tullictl sso-link | sso-link-show |
@@ -903,6 +903,30 @@ validates them; PR 2 (below) signs in through them.
   public key, unknown kid, wrong key, no subject, allowed, require_mfa,
   disabled provider; SSO conversion end to end; the production rule. Nonce,
   state, PKCE and cookie clearing are mutation-checked.
+
+**GitHub sign-in (spec §5.4, PR 3 of 5).**
+- `internal/oidc/github.go`: `GitHubEndpoints` (authorize and token URL from
+  the API base: `api.github.com` → `github.com`, GHES `/api/v3` stripped,
+  anything else serves both), `GitHubClaims` (with the access token: `GET
+  /user` → subject = numeric `id`, name falls back to the login; `GET
+  /user/emails` → the primary address, verified only if GitHub says so;
+  active `GET /user/memberships/orgs` as `org`, and `GET /user/teams` as
+  `org/team` only when a rule names a team; all lower case). Fixed paths on
+  the API base only (Link headers are not followed); more than 10 full pages
+  is an error, never a truncated list; 401/403 from the API is a refusal.
+- `internal/web/oidc_login.go`: `oauthConfig` covers github (no discovery,
+  scopes `read:user user:email read:org` + extra, client credentials in the
+  body); the github flow has state and PKCE but no nonce (no ID token).
+  github providers now get a button.
+- `Normalize` refuses `require_mfa` on github (GitHub sends no `amr`).
+- Tests against a fake github.com + API (token endpoint checking secret and
+  PKCE, 200-with-error like GitHub): sign-in, numeric subject survives a
+  rename, authorize parameters (scopes, S256, no nonce), not in an allowed
+  org, pending invitation, forged state, membership 403, bad verification
+  code, unverified email does not link, verified links without touching the
+  role, teams across pages and case, role_map by team, oversized team list
+  refused. The pending filter, verified flag, lower-casing, team read,
+  truncation guard and 403-as-refusal are mutation-checked.
 ---
 
 ## 6. Testing
