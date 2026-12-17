@@ -18,6 +18,7 @@ var (
 	_ storetest.OverrideStore     = (*Store)(nil)
 	_ storetest.SettingStore      = (*Store)(nil)
 	_ storetest.OIDCStore         = (*Store)(nil)
+	_ storetest.WebSessionStore   = (*Store)(nil)
 )
 
 // The staged-refresh contract (spec §8.9) against a real Postgres: the same
@@ -48,4 +49,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("Robots", func(t *testing.T) { storetest.Robots(t, s) })
 	t.Run("TokenNotice", func(t *testing.T) { storetest.TokenNotice(t, s) })
 	t.Run("Teams", func(t *testing.T) { storetest.Teams(t, s) })
+	t.Run("WebSessions", func(t *testing.T) { storetest.WebSessions(t, s) })
 }

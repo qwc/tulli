@@ -257,6 +257,15 @@ carve-out into its own executable stays a `main()`+Dockerfile change.
   Bearer-token requests (tullictl, robots) are exempt, because browsers never
   add that header on their own. A test asserts that every rendered POST form
   carries the token.
+- **Server-side sessions (`internal/web/websessions.go`, #7, spec §5.1).**
+  The session cookie holds a random 32-byte secret; `web_sessions`
+  (migration 00030) stores its SHA-256 with user, epoch, times, IP and user
+  agent. Every request looks the row up and still re-reads the user; a row
+  whose epoch is older than the user's is dead. Sign out deletes the row.
+  The pending second-step cookie (§5.5) stays a short signed cookie
+  (`session.go`), and the session secret still keys CSRF and other HMACs.
+  Account page and `/api/sessions` list and end your sessions; admins use
+  `/api/users/{id}/sessions` or the Users page.
 - **Navigation (`internal/web/admin.go`).** The top bar holds the daily
   pages only: Repos, Triage (if allowed), Setup, and Admin for admins. The
   username next to "Sign out" links to `/account`. Admin pages share a

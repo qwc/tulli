@@ -51,6 +51,9 @@ type Mem struct {
 	totp      map[int64]totp.Record   // user_id -> TOTP (§5.5)
 	recovery  map[int64][]memRecovery // user_id -> recovery codes
 
+	webSessions    map[int64]memWebSession // browser sessions (§5.1, #7), see mem_websessions.go
+	nextWebSession int64
+
 	// Deep lane (SBOM / CVE) — spec §8.5, triage/notify §6d.
 	vulns         map[string]int64 // "source|source_id" -> vuln id
 	vulnByID      map[int64]memVuln

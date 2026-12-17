@@ -51,3 +51,7 @@ func TestMem_OIDCProvidersContract(t *testing.T) { storetest.OIDCProviders(t, Ne
 func TestMem_OIDCSignInContract(t *testing.T)    { storetest.OIDCSignIn(t, NewMem()) }
 func TestMem_OIDCWindowContract(t *testing.T)    { storetest.OIDCWindow(t, NewMem()) }
 func TestMem_TOTPContract(t *testing.T)          { storetest.TOTP(t, NewMem()) }
+
+var _ storetest.WebSessionStore = (*Mem)(nil)
+
+func TestMem_WebSessionsContract(t *testing.T) { storetest.WebSessions(t, NewMem()) }

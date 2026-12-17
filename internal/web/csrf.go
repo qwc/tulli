@@ -36,7 +36,7 @@ func (s *Server) csrfToken(r *http.Request) string {
 	if err != nil || c.Value == "" {
 		return ""
 	}
-	if _, _, ok := s.sessions.verify(c.Value); !ok {
+	if _, ok := s.sessionOf(r.Context(), c.Value); !ok {
 		return ""
 	}
 	return s.sessions.sign("csrf:" + c.Value)

@@ -584,6 +584,39 @@ func (q *Queries) CreateToken(ctx context.Context, arg CreateTokenParams) (int64
 	return id, err
 }
 
+const createWebSession = `-- name: CreateWebSession :one
+
+INSERT INTO web_sessions (user_id, token_hash, epoch, ip, user_agent, created_at, last_seen_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
+RETURNING id
+`
+
+type CreateWebSessionParams struct {
+	UserID    *int64
+	TokenHash string
+	Epoch     int64
+	Ip        string
+	UserAgent string
+	CreatedAt pgtype.Timestamptz
+	ExpiresAt pgtype.Timestamptz
+}
+
+// Browser sessions (spec §5.1, #7).
+func (q *Queries) CreateWebSession(ctx context.Context, arg CreateWebSessionParams) (int64, error) {
+	row := q.db.QueryRow(ctx, createWebSession,
+		arg.UserID,
+		arg.TokenHash,
+		arg.Epoch,
+		arg.Ip,
+		arg.UserAgent,
+		arg.CreatedAt,
+		arg.ExpiresAt,
+	)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const currentDecision = `-- name: CurrentDecision :one
 SELECT decision FROM verdicts
 WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2
@@ -683,6 +716,15 @@ func (q *Queries) DeleteAck(ctx context.Context, arg DeleteAckParams) (int64, er
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteExpiredWebSessions = `-- name: DeleteExpiredWebSessions :exec
+DELETE FROM web_sessions WHERE expires_at <= $1
+`
+
+func (q *Queries) DeleteExpiredWebSessions(ctx context.Context, expiresAt pgtype.Timestamptz) error {
+	_, err := q.db.Exec(ctx, deleteExpiredWebSessions, expiresAt)
+	return err
 }
 
 const deleteOverrideReturning = `-- name: DeleteOverrideReturning :one
@@ -799,6 +841,16 @@ func (q *Queries) DeleteSetting(ctx context.Context, key string) (int64, error) 
 	return result.RowsAffected(), nil
 }
 
+const deleteStaleWebSessions = `-- name: DeleteStaleWebSessions :exec
+DELETE FROM web_sessions s USING users u
+WHERE s.user_id = u.id AND s.user_id = $1 AND s.epoch <> u.session_epoch
+`
+
+func (q *Queries) DeleteStaleWebSessions(ctx context.Context, userID *int64) error {
+	_, err := q.db.Exec(ctx, deleteStaleWebSessions, userID)
+	return err
+}
+
 const deleteTOTP = `-- name: DeleteTOTP :execrows
 DELETE FROM user_totp WHERE user_id = $1
 `
@@ -869,6 +921,44 @@ WHERE p.id = $1
 
 func (q *Queries) DeleteUnusedOIDCProvider(ctx context.Context, id int64) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteUnusedOIDCProvider, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteWebSession = `-- name: DeleteWebSession :execrows
+DELETE FROM web_sessions WHERE id = $1 AND user_id = $2
+`
+
+type DeleteWebSessionParams struct {
+	ID     int64
+	UserID *int64
+}
+
+func (q *Queries) DeleteWebSession(ctx context.Context, arg DeleteWebSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebSession, arg.ID, arg.UserID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteWebSessionByHash = `-- name: DeleteWebSessionByHash :exec
+DELETE FROM web_sessions WHERE token_hash = $1
+`
+
+func (q *Queries) DeleteWebSessionByHash(ctx context.Context, tokenHash string) error {
+	_, err := q.db.Exec(ctx, deleteWebSessionByHash, tokenHash)
+	return err
+}
+
+const deleteWebSessions = `-- name: DeleteWebSessions :execrows
+DELETE FROM web_sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteWebSessions(ctx context.Context, userID *int64) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteWebSessions, userID)
 	if err != nil {
 		return 0, err
 	}
@@ -2767,6 +2857,58 @@ func (q *Queries) ListUsers(ctx context.Context) ([]ListUsersRow, error) {
 	return items, nil
 }
 
+const listWebSessions = `-- name: ListWebSessions :many
+SELECT s.id, s.user_id, s.epoch, s.ip, s.user_agent, s.created_at, s.last_seen_at, s.expires_at
+FROM web_sessions s JOIN users u ON u.id = s.user_id
+WHERE s.user_id = $1 AND s.expires_at > $2 AND s.epoch = u.session_epoch
+ORDER BY s.created_at DESC, s.id DESC
+`
+
+type ListWebSessionsParams struct {
+	UserID    *int64
+	ExpiresAt pgtype.Timestamptz
+}
+
+type ListWebSessionsRow struct {
+	ID         int64
+	UserID     *int64
+	Epoch      int64
+	Ip         string
+	UserAgent  string
+	CreatedAt  pgtype.Timestamptz
+	LastSeenAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) ListWebSessions(ctx context.Context, arg ListWebSessionsParams) ([]ListWebSessionsRow, error) {
+	rows, err := q.db.Query(ctx, listWebSessions, arg.UserID, arg.ExpiresAt)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListWebSessionsRow
+	for rows.Next() {
+		var i ListWebSessionsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Epoch,
+			&i.Ip,
+			&i.UserAgent,
+			&i.CreatedAt,
+			&i.LastSeenAt,
+			&i.ExpiresAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listWebhooks = `-- name: ListWebhooks :many
 
 SELECT id, name, format, url, target, events, secret_ref, enabled, created_at, updated_at, teams FROM webhooks ORDER BY id
@@ -3981,6 +4123,20 @@ func (q *Queries) TouchToken(ctx context.Context, arg TouchTokenParams) error {
 	return err
 }
 
+const touchWebSession = `-- name: TouchWebSession :exec
+UPDATE web_sessions SET last_seen_at = $2 WHERE id = $1
+`
+
+type TouchWebSessionParams struct {
+	ID         int64
+	LastSeenAt pgtype.Timestamptz
+}
+
+func (q *Queries) TouchWebSession(ctx context.Context, arg TouchWebSessionParams) error {
+	_, err := q.db.Exec(ctx, touchWebSession, arg.ID, arg.LastSeenAt)
+	return err
+}
+
 const triageByID = `-- name: TriageByID :one
 SELECT tr.repo_id, tr.ref, v.source_id
 FROM triage tr
@@ -4765,6 +4921,43 @@ func (q *Queries) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]VulnM
 		return nil, err
 	}
 	return items, nil
+}
+
+const webSessionByHash = `-- name: WebSessionByHash :one
+SELECT id, user_id, epoch, ip, user_agent, created_at, last_seen_at, expires_at
+FROM web_sessions WHERE token_hash = $1 AND expires_at > $2
+`
+
+type WebSessionByHashParams struct {
+	TokenHash string
+	ExpiresAt pgtype.Timestamptz
+}
+
+type WebSessionByHashRow struct {
+	ID         int64
+	UserID     *int64
+	Epoch      int64
+	Ip         string
+	UserAgent  string
+	CreatedAt  pgtype.Timestamptz
+	LastSeenAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
+func (q *Queries) WebSessionByHash(ctx context.Context, arg WebSessionByHashParams) (WebSessionByHashRow, error) {
+	row := q.db.QueryRow(ctx, webSessionByHash, arg.TokenHash, arg.ExpiresAt)
+	var i WebSessionByHashRow
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Epoch,
+		&i.Ip,
+		&i.UserAgent,
+		&i.CreatedAt,
+		&i.LastSeenAt,
+		&i.ExpiresAt,
+	)
+	return i, err
 }
 
 const webhookByID = `-- name: WebhookByID :one

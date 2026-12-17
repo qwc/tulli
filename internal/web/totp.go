@@ -291,7 +291,10 @@ func (s *Server) postLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	}
 	s.audit(r, "login", "success", a.Login, a.UserID, "step", "totp", "method", method)
 	s.clearPending(w)
-	s.setSession(w, a.UserID, a.SessionEpoch)
+	if err := s.setSession(w, r, a.UserID, a.SessionEpoch); err != nil {
+		sessionFailed(w)
+		return
+	}
 	http.Redirect(w, r, s.landing(r.Context(), a.UserID), http.StatusSeeOther)
 }
 
@@ -413,7 +416,7 @@ func (s *Server) totpSetupConfirm(w http.ResponseWriter, r *http.Request, me aut
 	if err := s.store.BumpSessionEpoch(ctx, a.UserID); err != nil {
 		s.log.Error("bump epoch failed", "err", err)
 	}
-	if err := s.renewSession(ctx, w, a.UserID); err != nil {
+	if err := s.renewSession(w, r, a.UserID); err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
@@ -520,7 +523,7 @@ func (s *Server) postLoginTOTPSetup(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("bump epoch failed", "err", err)
 	}
 	s.clearPending(w)
-	if err := s.renewSession(ctx, w, a.UserID); err != nil {
+	if err := s.renewSession(w, r, a.UserID); err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}

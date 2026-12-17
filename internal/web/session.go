@@ -16,14 +16,9 @@ import (
 // bootstrap token is still configured — see authenticate().
 const bootstrapAdminUID int64 = -1
 
-// sessions issues and verifies the browser session cookie. The cookie is a
-// stateless, HMAC-signed assertion "this is user N until T" — it carries no
-// role, so role/kind are re-resolved from the store on every request and a
-// demoted or deleted user loses access immediately (revocation). Being
-// stateless (no server-side table), any carved-out web replica sharing the
-// secret validates the same cookie. This is deliberately a small seam: a
-// DB-backed revocable session store can replace it later without touching the
-// handlers.
+// sessions issues and verifies short signed cookies: the pending second-step
+// cookie (§5.5). It also holds the session secret that keys the CSRF token and
+// other HMACs. Browser sessions themselves are server-side (websessions.go).
 type sessions struct {
 	secret []byte
 	ttl    time.Duration

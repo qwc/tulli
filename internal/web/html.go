@@ -191,33 +191,6 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	_, _ = buf.WriteTo(w)
 }
 
-// --- session cookie helpers ---
-
-func (s *Server) setSession(w http.ResponseWriter, uid, epoch int64) {
-	value, expiry := s.sessions.issue(uid, epoch)
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    value,
-		Path:     "/",
-		Expires:  expiry,
-		HttpOnly: true,
-		Secure:   s.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
-func (s *Server) clearSession(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   s.secureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
-}
-
 // --- HTML auth guard (redirect to login instead of a JSON 401) ---
 
 // guardHTML authenticates via cookie/bearer and enforces a minimum role,
@@ -289,7 +262,10 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 	if tok := strings.TrimSpace(r.FormValue("token")); tok != "" {
 		if s.adminToken != "" && subtle.ConstantTimeCompare([]byte(tok), []byte(s.adminToken)) == 1 {
 			s.audit(r, "login", "success", "bootstrap-admin", 0, "method", "bootstrap-token")
-			s.setSession(w, bootstrapAdminUID, 0)
+			if err := s.setSession(w, r, bootstrapAdminUID, 0); err != nil {
+				sessionFailed(w)
+				return
+			}
 			http.Redirect(w, r, "/", http.StatusSeeOther)
 			return
 		}
@@ -343,7 +319,10 @@ func (s *Server) postLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.audit(r, "login", "success", a.Login, a.UserID, "provider", provider)
-	s.setSession(w, a.UserID, a.SessionEpoch)
+	if err := s.setSession(w, r, a.UserID, a.SessionEpoch); err != nil {
+		sessionFailed(w)
+		return
+	}
 	// Someone with no token and no SSH key can't fetch yet: start at setup.
 	if has, err := s.store.HasLiveCredentials(r.Context(), a.UserID); err == nil && !has {
 		http.Redirect(w, r, "/setup", http.StatusSeeOther)
@@ -357,7 +336,10 @@ func (s *Server) postLogout(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "This form has expired or came from another site. Go back, reload the page and try again.", http.StatusForbidden)
 		return
 	}
-	s.clearSession(w)
+	if me, ok := s.authenticate(r); ok {
+		s.audit(r, "logout", "success", me.Login, me.UserID)
+	}
+	s.clearSession(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 

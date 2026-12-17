@@ -878,3 +878,39 @@ RETURNING id, repo_id, ref, fingerprint, reason, actor, created_at, auto_waiver_
 
 -- name: DeleteOverrideReturning :one
 DELETE FROM overrides WHERE repo_id = $1 AND id = $2 RETURNING fingerprint;
+
+-- Browser sessions (spec §5.1, #7).
+
+-- name: CreateWebSession :one
+INSERT INTO web_sessions (user_id, token_hash, epoch, ip, user_agent, created_at, last_seen_at, expires_at)
+VALUES ($1, $2, $3, $4, $5, $6, $6, $7)
+RETURNING id;
+
+-- name: DeleteExpiredWebSessions :exec
+DELETE FROM web_sessions WHERE expires_at <= $1;
+
+-- name: DeleteStaleWebSessions :exec
+DELETE FROM web_sessions s USING users u
+WHERE s.user_id = u.id AND s.user_id = $1 AND s.epoch <> u.session_epoch;
+
+-- name: WebSessionByHash :one
+SELECT id, user_id, epoch, ip, user_agent, created_at, last_seen_at, expires_at
+FROM web_sessions WHERE token_hash = $1 AND expires_at > $2;
+
+-- name: TouchWebSession :exec
+UPDATE web_sessions SET last_seen_at = $2 WHERE id = $1;
+
+-- name: ListWebSessions :many
+SELECT s.id, s.user_id, s.epoch, s.ip, s.user_agent, s.created_at, s.last_seen_at, s.expires_at
+FROM web_sessions s JOIN users u ON u.id = s.user_id
+WHERE s.user_id = $1 AND s.expires_at > $2 AND s.epoch = u.session_epoch
+ORDER BY s.created_at DESC, s.id DESC;
+
+-- name: DeleteWebSessionByHash :exec
+DELETE FROM web_sessions WHERE token_hash = $1;
+
+-- name: DeleteWebSession :execrows
+DELETE FROM web_sessions WHERE id = $1 AND user_id = $2;
+
+-- name: DeleteWebSessions :execrows
+DELETE FROM web_sessions WHERE user_id = $1;

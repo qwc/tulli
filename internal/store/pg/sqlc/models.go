@@ -395,6 +395,18 @@ type Vulnerability struct {
 	Refs       []byte
 }
 
+type WebSession struct {
+	ID         int64
+	UserID     *int64
+	TokenHash  string
+	Epoch      int64
+	Ip         string
+	UserAgent  string
+	CreatedAt  pgtype.Timestamptz
+	LastSeenAt pgtype.Timestamptz
+	ExpiresAt  pgtype.Timestamptz
+}
+
 type Webhook struct {
 	ID        int64
 	Name      string

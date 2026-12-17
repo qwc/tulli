@@ -62,6 +62,11 @@
           <button class="danger" type="submit" title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
         </form>
         {{end}}
+        {{if .Sessions}}
+        <form method="post" action="/users/{{.UserID}}/sessions/revoke"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          <button type="submit" title="Signs them out of every browser; tokens and SSH keys keep working">End {{.Sessions}} session{{if ne .Sessions 1}}s{{end}}</button>
+        </form>
+        {{end}}
         {{if .TOTP}}
         <span class="badge">2FA</span>
         {{if not .Self}}

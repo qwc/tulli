@@ -54,6 +54,7 @@ type accountView struct {
 	CanPassword    bool // local account (change password here)
 	Bootstrap      bool
 	TOTP           *totpAccountView // nil = not offered (no password, or TOTP not configured)
+	Sessions       []sessionRow     // live browser sessions, newest first (§5.1)
 }
 
 func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v accountView) {
@@ -63,6 +64,10 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.I
 		v.Account = a
 		v.CanPassword = a.Source == auth.SourceLocal && a.PasswordHash != ""
 		v.TOTP = s.totpAccount(r.Context(), a)
+		var err error
+		if v.Sessions, err = s.sessionRows(r, a.UserID); err != nil {
+			s.log.Error("list sessions failed", "user.id", a.UserID, "err", err)
+		}
 	}
 	s.render(w, r, status, "account", me, "Account", v)
 }
@@ -74,6 +79,8 @@ func (s *Server) accountPage(w http.ResponseWriter, r *http.Request, me auth.Ide
 		v.Message = "Password changed. Your other sessions are signed out."
 	case "totp-off":
 		v.Message = "Two-factor sign-in is off. Your recovery codes no longer work."
+	case "session":
+		v.Message = "Session ended."
 	}
 	s.renderAccount(w, r, me, http.StatusOK, v)
 }
@@ -102,7 +109,7 @@ func (s *Server) accountChangePassword(w http.ResponseWriter, r *http.Request, m
 	}
 	s.audit(r, "password-change", "success", me.Login, me.UserID)
 	// The new epoch ended every session; keep this one.
-	if err := s.renewSession(ctx, w, a.UserID); err != nil {
+	if err := s.renewSession(w, r, a.UserID); err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
@@ -120,7 +127,10 @@ func (s *Server) accountSignOutAll(w http.ResponseWriter, r *http.Request, me au
 		return
 	}
 	s.audit(r, "signout-all", "success", me.Login, me.UserID)
-	s.clearSession(w)
+	if _, err := s.store.DeleteWebSessions(r.Context(), me.UserID); err != nil {
+		s.log.Warn("deleting sessions after sign out everywhere failed", "err", err) // the epoch bump already ended them
+	}
+	s.clearSession(w, r)
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
 
@@ -142,14 +152,14 @@ func (s *Server) storePassword(ctx context.Context, uid int64, pw string) error 
 	return s.store.SetPasswordHash(ctx, uid, h)
 }
 
-// renewSession issues this browser a cookie at the user's current epoch.
-func (s *Server) renewSession(ctx context.Context, w http.ResponseWriter, uid int64) error {
-	a, ok, err := s.store.AccountByID(ctx, uid)
+// renewSession starts a new session for this browser at the user's current
+// epoch (after a password change, which ended the old one).
+func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, uid int64) error {
+	a, ok, err := s.store.AccountByID(r.Context(), uid)
 	if err != nil || !ok {
 		return errNoAccount
 	}
-	s.setSession(w, uid, a.SessionEpoch)
-	return nil
+	return s.setSession(w, r, uid, a.SessionEpoch)
 }
 
 type accountErr string
@@ -241,7 +251,7 @@ func (s *Server) postSetPassword(w http.ResponseWriter, r *http.Request) {
 		s.startPending(w, r, a2, step)
 		return
 	}
-	if err := s.renewSession(ctx, w, uid); err != nil {
+	if err := s.renewSession(w, r, uid); err != nil {
 		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
@@ -327,6 +337,8 @@ type userRow struct {
 	Self  bool         // the signed-in admin (cannot disable themselves)
 	TOTP  bool         // two-factor sign-in is on (§5.5)
 	SSO   *ssoLinkJSON // pending conversion to single sign-on (§5.4)
+	// Sessions counts live browser sessions (§5.1).
+	Sessions int
 }
 
 type usersView struct {
@@ -358,6 +370,11 @@ func (s *Server) renderUsers(w http.ResponseWriter, r *http.Request, me auth.Ide
 			continue
 		}
 		row := userRow{Account: a, Self: a.UserID == me.UserID}
+		if a.Kind == auth.KindHuman {
+			if ss, err := s.store.ListWebSessions(ctx, a.UserID, s.clock()); err == nil {
+				row.Sessions = len(ss)
+			}
+		}
 		_, row.TOTP, _ = s.store.TOTPByUser(ctx, a.UserID)
 		if a.Source == auth.SourceLocal {
 			if m, ok, err := s.store.SSOMarkByUser(ctx, a.UserID); err == nil && ok {

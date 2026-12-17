@@ -276,7 +276,10 @@ func (s *Server) getOIDCCallback(w http.ResponseWriter, r *http.Request) {
 			"tulli.team.source", p.IdentityProvider(), "tulli.team.added", res.TeamsAdded, "tulli.team.removed", res.TeamsRemoved)
 	}
 	s.audit(r, "login", "success", a.Login, a.UserID, kv...)
-	s.setSession(w, a.UserID, a.SessionEpoch)
+	if err := s.setSession(w, r, a.UserID, a.SessionEpoch); err != nil {
+		sessionFailed(w)
+		return
+	}
 	if f.Return != "" {
 		http.Redirect(w, r, f.Return, http.StatusSeeOther)
 		return

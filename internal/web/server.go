@@ -102,6 +102,8 @@ type Store interface {
 	auth.RobotStore
 	// Teams and repo rules (§5.7), see scope.go and teams.go.
 	access.Store
+	// Browser sessions (§5.1, #7), see websessions.go.
+	auth.WebSessionStore
 }
 
 type Server struct {
@@ -258,6 +260,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiGetSSOLink))
 	mux.HandleFunc("PUT /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiPutSSOLink))
 	mux.HandleFunc("DELETE /api/users/{id}/sso-link", s.guard(auth.RoleAdmin, s.apiDeleteSSOLink))
+	mux.HandleFunc("GET /api/sessions", s.guard(auth.RoleViewer, s.apiSessions(false)))
+	mux.HandleFunc("DELETE /api/sessions/{sid}", s.guard(auth.RoleViewer, s.apiSessionDelete(false)))
+	mux.HandleFunc("GET /api/users/{id}/sessions", s.guard(auth.RoleAdmin, s.apiSessions(true)))
+	mux.HandleFunc("DELETE /api/users/{id}/sessions", s.guard(auth.RoleAdmin, s.apiSessionsDeleteAll))
+	mux.HandleFunc("DELETE /api/users/{id}/sessions/{sid}", s.guard(auth.RoleAdmin, s.apiSessionDelete(true)))
 	mux.HandleFunc("GET /api/users/{id}/totp", s.guard(auth.RoleAdmin, s.apiGetTOTP))
 	mux.HandleFunc("DELETE /api/users/{id}/totp", s.guard(auth.RoleAdmin, s.apiDeleteTOTP))
 	mux.HandleFunc("GET /api/settings", s.guard(auth.RoleAdmin, s.apiSettingsList))
@@ -322,6 +329,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /account", s.guardHTML(auth.RoleViewer, s.accountPage))
 	mux.HandleFunc("POST /account/password", s.guardHTML(auth.RoleViewer, s.accountChangePassword))
 	mux.HandleFunc("POST /account/signout-all", s.guardHTML(auth.RoleViewer, s.accountSignOutAll))
+	mux.HandleFunc("POST /account/sessions/{sid}/revoke", s.guardHTML(auth.RoleViewer, s.accountSessionRevoke))
 	mux.HandleFunc("GET /account/totp", s.guardHTML(auth.RoleViewer, s.totpSetupPage))
 	mux.HandleFunc("POST /account/totp", s.guardHTML(auth.RoleViewer, s.totpSetupConfirm))
 	mux.HandleFunc("POST /account/totp/recovery-codes", s.guardHTML(auth.RoleViewer, s.totpNewCodes))
@@ -351,6 +359,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
 	mux.HandleFunc("POST /users/{id}/totp/reset", s.guardHTML(auth.RoleAdmin, s.usersResetTOTP))
+	mux.HandleFunc("POST /users/{id}/sessions/revoke", s.guardHTML(auth.RoleAdmin, s.usersSessionsRevoke))
 	mux.HandleFunc("GET /teams", s.guardHTML(auth.RoleAdmin, s.teamsPage))
 	mux.HandleFunc("POST /teams", s.guardHTML(auth.RoleAdmin, s.teamsCreate))
 	mux.HandleFunc("GET /teams/{id}", s.guardHTML(auth.RoleAdmin, s.teamPage))
@@ -466,34 +475,6 @@ func (s *Server) identityFromToken(ctx context.Context, tok string) (auth.Identi
 		return auth.Anonymous, false
 	}
 	return id, ok
-}
-
-// identityFromSession verifies a session cookie and re-resolves the principal.
-// The bootstrap-admin session (sentinel uid) is honoured only while the
-// bootstrap token is still configured; a real user's role/kind is re-read from
-// the store every request, so demotion/deletion revokes access immediately.
-func (s *Server) identityFromSession(ctx context.Context, value string) (auth.Identity, bool) {
-	uid, epoch, ok := s.sessions.verify(value)
-	if !ok {
-		return auth.Anonymous, false
-	}
-	if uid == bootstrapAdminUID {
-		if s.adminToken == "" {
-			return auth.Anonymous, false // bootstrap disabled → its sessions are void
-		}
-		return bootstrapAdminIdentity(), true
-	}
-	a, ok, err := s.store.AccountByID(ctx, uid)
-	if err != nil {
-		s.log.Error("web session user lookup failed", "err", err)
-		return auth.Anonymous, false
-	}
-	// A bumped epoch (password changed, "sign out everywhere") voids the
-	// cookie; robots never hold sessions.
-	if !ok || a.SessionEpoch != epoch || a.Kind != auth.KindHuman || a.Disabled != "" {
-		return auth.Anonymous, false
-	}
-	return a.Identity, true
 }
 
 // bootstrapAdminIdentity is the synthetic principal for the config bootstrap
