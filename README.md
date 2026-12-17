@@ -181,23 +181,30 @@ only, never push) serving git over HTTP and SSH, with Postgres for state.
 - **Scanning and review:** gitleaks fast lane with fail-open-once (upstream
   cannot hide a secret with `gitleaks:allow`) · Trivy SBOM/CVE deep lane ·
   one triage queue for secrets, CVEs and held tags, grouped by repo, with
-  filters and bulk decisions · manual blocks and waivers with full
-  provenance.
+  filters and bulk decisions · placeholders and docs/example/test paths
+  rated down so they don't drown real leaks · optional AI pre-review of
+  secret findings (Claude or any OpenAI-compatible API): it suggests, a
+  human decides, unless an admin turns on narrow auto-waive rules · manual
+  blocks and waivers with full provenance.
 - **Accounts and sign-in:** local accounts with passwords, LDAP (with group
   sync), OIDC / OAuth2 sign-in (Entra ID, Google, GitHub, Forgejo) with a
   sign-in window that retires stale accounts, TOTP two-factor sign-in with an
   optional policy · SSH keys and scoped tokens (a fetch-only `git` scope per
-  machine) · roles (viewer / reviewer / admin).
-- **Telling people:** mail to whoever fetched a quarantined repo · webhooks
-  to Matrix, ntfy, Microsoft Teams or signed JSON · a structured audit log
-  (ECS), also as a webhook feed.
+  machine) · roles (viewer / reviewer / admin) · robot users for CI, whose
+  tokens must expire and can be rotated with a grace period · teams and
+  repo rules that scope review decisions to the repos a team owns, with
+  membership from LDAP or OIDC groups.
+- **Telling people:** mail to whoever fetched a quarantined repo and to the
+  team that owns it · webhooks to Matrix, ntfy, Microsoft Teams or signed
+  JSON · a structured audit log (ECS), also as a webhook feed.
 - **Running it:** runtime settings an admin changes in the UI or API without a
-  restart · a `/setup` page with copy-paste git configuration · web UI, JSON
-  API and the `tullictl` CLI · Docker image (amd64 and arm64), compose stack,
-  CI.
+  restart · an admin overview that flags what needs attention · a `/setup`
+  page with copy-paste git configuration · web UI, JSON API and the
+  `tullictl` CLI · Docker image (amd64 and arm64), compose stack, CI.
 
-**Next:** less gitleaks noise from placeholders and docs (#57), first-class
-robot users, per-repo access control, and hardening before production use.
+**Next:** hardening for production use (#7), a versioned `/api/v1` with an
+OpenAPI description (#50), then a Terraform / OpenTofu provider, then
+ref-level pull attribution (#4).
 See the [issue tracker](https://git.mmo.to/qwc-open/tulli/issues).
 
 ## Documentation
