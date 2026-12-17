@@ -1474,6 +1474,99 @@ hand-added members and its group lists. A future provider maps them to
 4. Routing: the mine filter, owner quarantine and triage mail, the webhook
    team filter.
 
+### 5.8 API v1 (decided 2026-12-17; #50)
+
+The JSON API becomes a versioned contract that `tullictl`, scripts and a
+later Terraform / OpenTofu provider (#50) can rely on. Before this, the API
+was a by-product of the web UI: 95 routes under `/api`, lists as bare arrays,
+errors as `{"error": "…"}`, and gaps in CRUD (users could only be created).
+
+**Path.** Everything moves to **`/api/v1`**. This is a hard cut: `/api/…`
+answers 404 afterwards. There is no release yet and the only instance is the
+dogfood one, so an alias would protect nobody. `tullictl` moves in the same
+change. Wherever this document names an `/api/…` path, `/api/v1/…` is meant
+from then on. A later incompatible change gets `/api/v2`, served side by side
+for a while.
+
+**Errors.** RFC 9457 `application/problem+json`:
+`{"type": "about:blank", "title": "Not Found", "status": 404, "detail": "no such webhook"}`.
+Validation failures (400) add `errors`, one entry per bad field, so Terraform
+can point at the attribute:
+`"errors": [{"field": "events[1]", "message": "unknown event type"}]`.
+`field` is the JSON path in the request body. Request bodies stay strict:
+an unknown field is a 400.
+
+**Lists.** Every list returns an envelope:
+`{"items": [ … ], "next_cursor": null}`. Lists that can grow without bound
+page: repos, users, webhook deliveries, overrides, acks, AI reviews and
+auto-waivers. They take `?limit=` (default 100, maximum 500) and `?cursor=`
+(opaque; keyset on the id), and return `next_cursor` until the last page.
+Configuration lists (teams, rules, webhooks, providers, reviewers, robots,
+settings, tokens, sessions) are small and return everything with
+`next_cursor: null`. The triage queue keeps its grouped shape (`items` are
+repo groups) and its filters. Filters are query parameters with the names
+the UI uses (`q`, `severity`, `ref`, `path`, `kind`, `repo`, `mine`).
+
+**Objects.**
+- Every configuration object has a stable numeric `id`; read by id; `PUT`
+  replaces it in full (what Terraform sends) and returns it; `DELETE` answers
+  204, then 404. No PATCH.
+- One-off actions stay `POST …/{action}`: block, unblock, refresh, rescan,
+  test, rotate, redeliver, disable, enable, password-link.
+- Every documented field is always present; an unset value is `null`, not an
+  omitted key. Times are RFC 3339 in UTC.
+- Secrets are never returned. A token or recovery code is shown once in the
+  create response. `secret_ref` is a reference, not a secret, and is
+  returned.
+- No ETag / If-Match yet. Adding it later is compatible.
+
+**Users** (the gap #50 named):
+- `GET /users` (people only; robots stay under `/robots`, so the provider
+  gets two clean resources), `GET /users/{id}`, `PUT /users/{id}` (name,
+  email, role, `disabled`), `DELETE /users/{id}`. A robot id under `/users`
+  is 404.
+- `PUT` follows the same rules as the Users page: directory and SSO accounts
+  keep the fields their source owns; `disabled: true` is an admin disable,
+  `false` enables; a system reason (directory, stale) is shown as
+  `disabled_reason` and cannot be set.
+- **Delete makes a tombstone.** The row stays, because past decisions and
+  events name it. From then on the API answers 404 for it and the UI does not
+  list it. Sessions, tokens, SSH keys, TOTP, team memberships and external
+  identity links are deleted, and the email is freed, so the same person can
+  be created again or sign in again through LDAP/OIDC as a new account. An
+  admin cannot delete themselves, and the last active admin cannot be
+  deleted. Audited.
+- SSH keys of people get what robots have: `GET /users/{id}/keys`,
+  `DELETE /users/{id}/keys/{kid}`.
+- Tokens: `GET /tokens/{id}` and `GET /users/{id}/tokens/{tid}`.
+
+**Auth** does not change: bearer tokens with the `api` or `api:read` scope,
+the session cookie plus CSRF for the UI.
+
+**OpenAPI.** A hand-written OpenAPI 3.1 document (`internal/web/openapi.yaml`),
+embedded and served at `GET /api/v1/openapi.json` without authentication (it
+holds no data). Generating it from Go means comments that drift or rewriting
+every handler; writing it by hand keeps the handlers as they are. Two tests
+keep it honest:
+- the set of routes registered under `/api/v1` equals the set of paths and
+  methods in the document, so an endpoint without a description fails CI;
+- the JSON bodies the API tests receive are validated against the
+  document's schemas (a test-only validator library).
+
+**Tests** besides those two: `/api/…` is 404; problem+json on 400, 401, 403,
+404, 409; field errors for a bad body; paging (limit, cursor, last page,
+`limit` above 500 refused); user tombstone (404 after delete, email reusable,
+sessions and tokens gone, LDAP sign-in creates a new account, cannot delete
+self or the last admin); key list and delete; token read by id.
+
+**PRs:**
+1. This section.
+2. `/api/v1`, problem+json, list envelopes and paging, `tullictl`.
+3. The CRUD gaps: users (with tombstones), people's SSH keys, token read.
+4. The OpenAPI document and its two tests.
+
+Then the Terraform / OpenTofu provider (#50), in its own repository.
+
 ## 6. Enforcement & quarantine model (repo + ref)
 
 ### 6.1 Reachability framing (why this has two difficulty tiers)
