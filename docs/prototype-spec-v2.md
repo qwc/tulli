@@ -330,9 +330,13 @@ keeps working until it expires. Sessions therefore move into the database.
   epoch check work as before.
 - **Sign out deletes the row**, so the cookie is dead at once, wherever a copy
   of it is.
-- Bumping `users.session_epoch` (password change, used reset link, "sign out
-  everywhere", TOTP on, admin TOTP reset, SSO conversion) also deletes all of
-  that user's rows, in the same store call.
+- Each row records the user's `session_epoch` at sign-in. A row from an
+  older epoch is dead: refused at lookup and hidden from lists. So every
+  epoch bump (password change, used reset link, "sign out everywhere", TOTP
+  on, admin TOTP reset, disable, SSO conversion) ends all older sessions
+  without each of those code paths having to touch the sessions table. Dead
+  rows are deleted when that user next signs in; "sign out everywhere" also
+  deletes them at once.
 - Lifetime stays an absolute 12 hours from sign-in; there is no idle timeout
   and no sliding renewal. Last seen is written at most once a minute, so a
   page view does not always cost a write. Expired rows are deleted when
