@@ -44,13 +44,23 @@ func (noopScanner) Scan(context.Context, scan.ScanScope) (scan.ScanResult, error
 type fakeSecretScanner struct {
 	secretRef   string
 	fingerprint string
+	// release, if set, holds every scan until it is closed, so a test can
+	// observe the state before the scan lands without racing it.
+	release <-chan struct{}
 }
 
 func (f fakeSecretScanner) Name() string { return "gitleaks" }
 func (f fakeSecretScanner) Descriptor() scan.Descriptor {
 	return scan.Descriptor{Attribution: scan.Commit, Lane: scan.Fast}
 }
-func (f fakeSecretScanner) Scan(_ context.Context, sc scan.ScanScope) (scan.ScanResult, error) {
+func (f fakeSecretScanner) Scan(ctx context.Context, sc scan.ScanScope) (scan.ScanResult, error) {
+	if f.release != nil {
+		select {
+		case <-f.release:
+		case <-ctx.Done():
+			return scan.ScanResult{}, ctx.Err()
+		}
+	}
 	out, err := exec.Command("git", "--git-dir", sc.RepoPath, "rev-parse", f.secretRef).Output()
 	if err != nil {
 		return scan.ScanResult{}, err
@@ -378,7 +388,14 @@ func TestE2E_ScanQuarantineAndOverrideLift(t *testing.T) {
 	makeUpstreamBranch(t, repo, "evil", "AKIAIOSFODNN7EXAMPLE\n")
 
 	const fp = "fp-aws-1"
-	s := newStack(t, "file://"+up, fakeSecretScanner{secretRef: "refs/heads/evil", fingerprint: fp})
+	// The scan is held until the first fetch has been checked: ls-remote over
+	// protocol v2 is two requests, and an instant scan could otherwise hide
+	// evil between them.
+	release := make(chan struct{})
+	var once sync.Once
+	releaseScan := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(releaseScan)
+	s := newStack(t, "file://"+up, fakeSecretScanner{secretRef: "refs/heads/evil", fingerprint: fp, release: release})
 	base := "file://" + up
 	url := s.ts.URL + "/repos/example.com/acme/widget"
 
@@ -386,6 +403,7 @@ func TestE2E_ScanQuarantineAndOverrideLift(t *testing.T) {
 	if refs := lsRemote(t, url); !refs["refs/heads/evil"] {
 		t.Fatalf("evil should be advertised before the scan lands; got %v", refs)
 	}
+	releaseScan()
 
 	// The scan runs off-request; wait for it to retro-quarantine evil.
 	waitRefGone(t, url, "refs/heads/evil", 5*time.Second)
