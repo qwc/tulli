@@ -84,12 +84,18 @@ jobs:
           mkdir -p /kaniko/.docker
           printf '{"auths":{"%s":{"auth":"%s"}}}' "${IMAGE%%/*}" "$auth" > /kaniko/.docker/config.json
 
+          # The OCI labels say which commit an image is (#40): the gondolin
+          # update timer logs org.opencontainers.image.revision. They sit in
+          # each arch's image config, so the multi-arch tags carry them too.
           # git context: kaniko clones this repo at exactly $GIT_SHA (https).
           repo="${SERVER_URL#https://}/$REPOSITORY.git"
           /kaniko/executor \
             --context="git://$repo#$GIT_REF#$GIT_SHA" \
             --dockerfile=Dockerfile \
             --build-arg="TARGETARCH=$ARCH" \
+            --label="org.opencontainers.image.revision=$GIT_SHA" \
+            --label="org.opencontainers.image.source=$SERVER_URL/$REPOSITORY" \
+            --label="org.opencontainers.image.version=$base" \
             --destination="$IMAGE:$base-$ARCH"
 
   manifest:
