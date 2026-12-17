@@ -33,18 +33,18 @@ func (s *Server) WithAIReview(st aireview.Store, w AIReviewer) *Server {
 }
 
 type aiReviewerJSON struct {
-	ID            int64     `json:"id,omitempty"`
+	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
 	Provider      string    `json:"provider"`
 	Model         string    `json:"model"`
 	BaseURL       string    `json:"base_url"`
 	SecretRef     string    `json:"secret_ref"`
 	Prompt        string    `json:"prompt"`
-	PromptVersion string    `json:"prompt_version,omitempty"` // read-only
+	PromptVersion string    `json:"prompt_version"` // read-only
 	DailyBudget   int       `json:"daily_budget"`
 	Enabled       bool      `json:"enabled"`
-	CreatedAt     time.Time `json:"created_at,omitzero"`
-	UpdatedAt     time.Time `json:"updated_at,omitzero"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func toAIReviewerJSON(r aireview.Reviewer) aiReviewerJSON {
@@ -62,21 +62,21 @@ type aiReviewJSON struct {
 	ID            int64      `json:"id"`
 	Key           string     `json:"key"`
 	State         string     `json:"state"`
-	Suggestion    string     `json:"suggestion,omitempty"`
-	Confidence    *float64   `json:"confidence,omitempty"`
-	Rationale     string     `json:"rationale,omitempty"`
-	Reviewer      string     `json:"reviewer,omitempty"`
-	ReviewerID    int64      `json:"reviewer_id,omitempty"`
-	PromptVersion string     `json:"prompt_version,omitempty"`
+	Suggestion    string     `json:"suggestion"`
+	Confidence    *float64   `json:"confidence"`
+	Rationale     string     `json:"rationale"`
+	Reviewer      string     `json:"reviewer"`
+	ReviewerID    *int64     `json:"reviewer_id"`
+	PromptVersion string     `json:"prompt_version"`
 	Attempts      int        `json:"attempts"`
-	LastError     string     `json:"last_error,omitempty"`
+	LastError     string     `json:"last_error"`
 	QueuedAt      time.Time  `json:"queued_at"`
-	FinishedAt    *time.Time `json:"finished_at,omitempty"`
+	FinishedAt    *time.Time `json:"finished_at"`
 }
 
 func toAIReviewJSON(r aireview.Review) aiReviewJSON {
 	out := aiReviewJSON{ID: r.ID, Key: r.Key, State: r.State, Suggestion: r.Suggestion, Rationale: r.Rationale,
-		Reviewer: r.Reviewer, ReviewerID: r.ReviewerID, PromptVersion: r.PromptVersion, Attempts: r.Attempts,
+		Reviewer: r.Reviewer, ReviewerID: optNum(r.ReviewerID), PromptVersion: r.PromptVersion, Attempts: r.Attempts,
 		LastError: r.LastError, QueuedAt: r.QueuedAt.UTC(), FinishedAt: optTime(r.FinishedAt)}
 	if r.Suggestion != "" {
 		c := float64(int(r.Confidence*100+0.5)) / 100
@@ -188,7 +188,7 @@ func (s *Server) apiAIReviewerCreate(w http.ResponseWriter, r *http.Request, me 
 	}
 	saved, code, err := s.saveAIReviewer(r, me, req.reviewer(0))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/ai-reviewers/"+strconv.FormatInt(saved.ID, 10))
@@ -209,12 +209,12 @@ func (s *Server) apiAIReviewerPut(w http.ResponseWriter, r *http.Request, me aut
 		return
 	}
 	if req.ID != 0 && req.ID != id {
-		writeErr(w, http.StatusBadRequest, "the id in the body does not match the path")
+		writeProblem(w, http.StatusBadRequest, "the id in the body does not match the path", fieldError{Field: "id", Message: "does not match the path"})
 		return
 	}
 	saved, code, err := s.saveAIReviewer(r, me, req.reviewer(id))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAIReviewerJSON(saved))
@@ -294,24 +294,24 @@ func (s *Server) apiAIReviewsList(w http.ResponseWriter, r *http.Request, _ auth
 // fresh one (shared by the API and the pages).
 func (s *Server) applyAIReviewRequest(ctx context.Context, repoID int64, leakID, fingerprint, actor string) (string, *intentError) {
 	if s.aiStore == nil || s.aiWorker == nil {
-		return "", &intentError{http.StatusServiceUnavailable, "AI pre-review is not running in this process"}
+		return "", &intentError{code: http.StatusServiceUnavailable, msg: "AI pre-review is not running in this process"}
 	}
 	key, ie := ackKey(strings.TrimSpace(leakID), strings.TrimSpace(fingerprint))
 	if ie != nil {
-		return "", &intentError{http.StatusBadRequest, "a review request needs either a leak_id or a fingerprint"}
+		return "", &intentError{code: http.StatusBadRequest, msg: "a review request needs either a leak_id or a fingerprint", field: "leak_id"}
 	}
 	if _, found, err := s.store.RepoByID(ctx, repoID); err != nil {
-		return "", &intentError{http.StatusInternalServerError, "repo lookup failed"}
+		return "", &intentError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
 	} else if !found {
-		return "", &intentError{http.StatusNotFound, "no such repo"}
+		return "", &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	switch err := s.aiWorker.Request(ctx, repoID, key); {
 	case errors.Is(err, aireview.ErrNoReviewer):
-		return "", &intentError{http.StatusConflict, err.Error()}
+		return "", &intentError{code: http.StatusConflict, msg: err.Error()}
 	case errors.Is(err, aireview.ErrNotOpen):
-		return "", &intentError{http.StatusNotFound, err.Error()}
+		return "", &intentError{code: http.StatusNotFound, msg: err.Error()}
 	case err != nil:
-		return "", &intentError{http.StatusInternalServerError, "queueing the review failed"}
+		return "", &intentError{code: http.StatusInternalServerError, msg: "queueing the review failed"}
 	}
 	logging.Audit(ctx, s.log, "ai-review-request", logging.Success, "user.name", actor,
 		"tulli.repo.id", repoID, "tulli.ai.key", key)
@@ -331,7 +331,7 @@ func (s *Server) apiAIReviewRequest(w http.ResponseWriter, r *http.Request, me a
 	}
 	key, ie := s.applyAIReviewRequest(r.Context(), repoID, req.LeakID, req.Fingerprint, me.Login)
 	if ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"key": key, "state": aireview.StatePending})

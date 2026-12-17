@@ -22,10 +22,10 @@ const maxBulkItems = 500
 
 type bulkItem struct {
 	Kind        string `json:"kind"` // secret, cve
-	RepoID      int64  `json:"repo_id,omitempty"`
-	LeakID      string `json:"leak_id,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"`
-	ID          int64  `json:"id,omitempty"` // CVE triage item
+	RepoID      int64  `json:"repo_id"`
+	LeakID      string `json:"leak_id"`
+	Fingerprint string `json:"fingerprint"`
+	ID          int64  `json:"id"` // CVE triage item
 }
 
 type bulkReq struct {
@@ -35,7 +35,7 @@ type bulkReq struct {
 	// AISummary: the waive follows an AI summary (spec §6.8 stage 2a), as
 	// POST /api/v1/triage/ai-summary returned it. It must be genuine, fresh and
 	// cover every item; the bulk audit event records it.
-	AISummary *aiSummaryRef `json:"ai_summary,omitempty"`
+	AISummary *aiSummaryRef `json:"ai_summary"`
 }
 
 type bulkInvalid struct {
@@ -51,9 +51,9 @@ type bulkCVE struct {
 type bulkResult struct {
 	Decision  string         `json:"decision"`
 	Count     int            `json:"count"`
-	Overrides []overrideJSON `json:"overrides,omitempty"`
-	Acks      []ackJSON      `json:"acks,omitempty"`
-	CVEs      []bulkCVE      `json:"cves,omitempty"`
+	Overrides []overrideJSON `json:"overrides"`
+	Acks      []ackJSON      `json:"acks"`
+	CVEs      []bulkCVE      `json:"cves"`
 }
 
 type bulkError struct {

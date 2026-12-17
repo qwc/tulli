@@ -219,7 +219,7 @@ func TestAPI_RobotTokensMustExpire(t *testing.T) {
 	// A person's token: never is still allowed.
 	hid, _ := mkUser(t, ts, "hanna", "viewer", "human")
 	if code, raw := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/tokens", hid), adminTok, map[string]any{"name": "x", "scopes": []string{"git"}, "expires_in_days": 0}); code != http.StatusCreated ||
-		strings.Contains(string(raw), "expires") {
+		!strings.Contains(string(raw), `"expires_at":null`) {
 		t.Errorf("person token without expiry: %d %s", code, raw)
 	}
 }

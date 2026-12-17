@@ -18,14 +18,14 @@ import (
 type ssoLinkJSON struct {
 	UserID       int64     `json:"user_id"`
 	ProviderID   int64     `json:"provider_id"`
-	ProviderSlug string    `json:"provider_slug,omitempty"`
-	CreatedBy    int64     `json:"created_by,omitempty"`
+	ProviderSlug string    `json:"provider_slug"`
+	CreatedBy    *int64    `json:"created_by"`
 	ExpiresAt    time.Time `json:"expires_at"`
 	Expired      bool      `json:"expired"`
 }
 
 func (s *Server) ssoLinkView(r *http.Request, m oidc.SSOMark) ssoLinkJSON {
-	v := ssoLinkJSON{UserID: m.UserID, ProviderID: m.ProviderID, CreatedBy: m.CreatedBy, ExpiresAt: m.ExpiresAt.UTC(),
+	v := ssoLinkJSON{UserID: m.UserID, ProviderID: m.ProviderID, CreatedBy: optNum(m.CreatedBy), ExpiresAt: m.ExpiresAt.UTC(),
 		Expired: !time.Now().Before(m.ExpiresAt)}
 	if p, ok, err := s.store.OIDCProviderByID(r.Context(), m.ProviderID); err == nil && ok {
 		v.ProviderSlug = p.Slug
@@ -111,7 +111,7 @@ func (s *Server) apiPutSSOLink(w http.ResponseWriter, r *http.Request, me auth.I
 	}
 	m, code, err := s.markSSO(r, me, uid, in.ProviderID)
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.ssoLinkView(r, m))

@@ -20,19 +20,19 @@ import (
 type overrideJSON struct {
 	ID          int64     `json:"id"`
 	Ref         string    `json:"ref"` // "" = repo-wide
-	LeakID      string    `json:"leak_id,omitempty"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
+	LeakID      string    `json:"leak_id"`
+	Fingerprint string    `json:"fingerprint"`
 	Reason      string    `json:"reason"`
 	Actor       string    `json:"actor"`
 	CreatedAt   time.Time `json:"created_at"`
 	// AI: written by an auto-waive rule (spec §6.8 stage 2b), linked to its
 	// record; not judged by the actor's name.
-	AI           bool  `json:"ai"`
-	AutoWaiverID int64 `json:"auto_waiver_id,omitempty"`
+	AI           bool   `json:"ai"`
+	AutoWaiverID *int64 `json:"auto_waiver_id"`
 }
 
 func toOverrideJSON(o core.Override) overrideJSON {
-	j := overrideJSON{ID: o.ID, Ref: o.Ref, Reason: o.Reason, Actor: o.Actor, CreatedAt: o.CreatedAt, AI: o.AutoWaiverID != 0, AutoWaiverID: o.AutoWaiverID}
+	j := overrideJSON{ID: o.ID, Ref: o.Ref, Reason: o.Reason, Actor: o.Actor, CreatedAt: o.CreatedAt, AI: o.AutoWaiverID != 0, AutoWaiverID: optNum(o.AutoWaiverID)}
 	if id, ok := strings.CutPrefix(o.Fingerprint, verdict.LeakOverridePrefix); ok {
 		j.LeakID = id
 	} else {
@@ -49,13 +49,13 @@ func overrideIDVal(r *http.Request) (int64, bool) {
 func (s *Server) applyOverrideDelete(ctx context.Context, repoID, overrideID int64, actor string) *intentError {
 	o, found, err := s.store.OverrideByID(ctx, repoID, overrideID)
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "lookup failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "lookup failed"}
 	}
 	if !found {
-		return &intentError{http.StatusNotFound, "no such override"}
+		return &intentError{code: http.StatusNotFound, msg: "no such override"}
 	}
 	if _, err := s.store.DeleteOverride(ctx, repoID, overrideID); err != nil {
-		return &intentError{http.StatusInternalServerError, "delete failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "delete failed"}
 	}
 	logging.Audit(ctx, s.log, "finding-waive-undo", logging.Success, "user.name", actor, "tulli.repo.id", repoID,
 		"tulli.override.id", overrideID, "tulli.ref", o.Ref, "tulli.override.key", o.Fingerprint, "event.reason", o.Reason)
@@ -120,7 +120,7 @@ func (s *Server) apiDeleteOverride(w http.ResponseWriter, r *http.Request, me au
 		return
 	}
 	if ie := s.applyOverrideDelete(r.Context(), repoID, oid, me.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

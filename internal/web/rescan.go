@@ -29,14 +29,14 @@ func (s *Server) rescanPending(repoID int64) bool {
 // already queued or running absorbs the request.
 func (s *Server) applyRescan(ctx context.Context, repoID int64, actor string) (queued bool, ie *intentError) {
 	if s.rescanner == nil {
-		return false, &intentError{http.StatusServiceUnavailable, "rescans are not available on this server"}
+		return false, &intentError{code: http.StatusServiceUnavailable, msg: "rescans are not available on this server"}
 	}
 	rp, found, err := s.store.RepoByID(ctx, repoID)
 	if err != nil {
-		return false, &intentError{http.StatusInternalServerError, "repo lookup failed"}
+		return false, &intentError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
 	}
 	if !found {
-		return false, &intentError{http.StatusNotFound, "no such repo"}
+		return false, &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	queued = s.rescanner.Rescan(repoID, rp.MirrorPath)
 	logging.Audit(ctx, s.log, "repo-rescan", logging.Success, "user.name", actor, "tulli.repo.id", repoID,
@@ -51,7 +51,7 @@ func (s *Server) apiRescan(w http.ResponseWriter, r *http.Request, me auth.Ident
 	}
 	queued, ie := s.applyRescan(r.Context(), repoID, me.Login)
 	if ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"rescan_pending": true, "queued": queued})

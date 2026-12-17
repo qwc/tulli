@@ -2,13 +2,13 @@ package web
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/fielderr"
 )
 
 // Scoped tokens (spec §5.1): people manage their own on /account/tokens; an
@@ -27,14 +27,14 @@ const maxTokenName = 100
 func (t tokenRequest) validate(owner auth.Account) (auth.NewToken, error) {
 	name := strings.TrimSpace(t.Name)
 	if name == "" {
-		return auth.NewToken{}, errors.New("give the token a name, e.g. the machine it is for")
+		return auth.NewToken{}, fielderr.New("name", "give the token a name, e.g. the machine it is for")
 	}
 	if len(name) > maxTokenName {
-		return auth.NewToken{}, errors.New("the name is too long")
+		return auth.NewToken{}, fielderr.New("name", "the name is too long")
 	}
 	scopes, err := auth.ParseScopes(t.Scopes)
 	if err != nil {
-		return auth.NewToken{}, err
+		return auth.NewToken{}, fielderr.Errorf("scopes", "%w", err)
 	}
 	days := t.ExpiresInDays
 	if owner.Kind == auth.KindRobot {
@@ -43,7 +43,7 @@ func (t tokenRequest) validate(owner auth.Account) (auth.NewToken, error) {
 			return auth.NewToken{}, err
 		}
 	} else if days < 0 || days > 3650 {
-		return auth.NewToken{}, errors.New("expiry must be between 0 (never) and 3650 days")
+		return auth.NewToken{}, fielderr.New("expires_in_days", "expiry must be between 0 (never) and 3650 days")
 	}
 	nt := auth.NewToken{UserID: owner.UserID, Name: name, Scopes: scopes, LifetimeDays: days}
 	if days > 0 {
@@ -206,13 +206,13 @@ type tokenJSON struct {
 	Name       string     `json:"name"`
 	Scopes     []string   `json:"scopes"`
 	CreatedAt  time.Time  `json:"created_at"`
-	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
-	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	LastUsedAt *time.Time `json:"last_used_at"`
+	ExpiresAt  *time.Time `json:"expires_at"`
+	RevokedAt  *time.Time `json:"revoked_at"`
 	// Robots (spec §5.6): the lifetime it was created with, and the token
 	// that replaced it (it lives on until expires_at, the grace period).
-	LifetimeDays int   `json:"lifetime_days,omitempty"`
-	RotatedTo    int64 `json:"rotated_to,omitempty"`
+	LifetimeDays *int   `json:"lifetime_days"`
+	RotatedTo    *int64 `json:"rotated_to"`
 }
 
 func tokenJSONOf(t auth.TokenInfo) tokenJSON {
@@ -222,7 +222,7 @@ func tokenJSONOf(t auth.TokenInfo) tokenJSON {
 	}
 	return tokenJSON{ID: t.ID, Name: t.Name, Scopes: sc, CreatedAt: t.CreatedAt.UTC(),
 		LastUsedAt: optTime(t.LastUsedAt), ExpiresAt: optTime(t.ExpiresAt), RevokedAt: optTime(t.RevokedAt),
-		LifetimeDays: t.LifetimeDays, RotatedTo: t.RotatedTo}
+		LifetimeDays: optNum(t.LifetimeDays), RotatedTo: optNum(t.RotatedTo)}
 }
 
 func optTime(t time.Time) *time.Time {
@@ -290,7 +290,7 @@ func (s *Server) apiTokensCreate(ofPath bool) handlerFunc {
 		}
 		raw, tid, _, err := s.mintToken(r, me, owner, req)
 		if err != nil {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		// The token object, and the secret this once.

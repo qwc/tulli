@@ -21,38 +21,38 @@ import (
 type findingGroup struct {
 	// Key identifies the group on the page; LeakID is set for a leak.
 	Key         string `json:"key"`
-	LeakID      string `json:"leak_id,omitempty"`
-	Fingerprint string `json:"fingerprint,omitempty"` // the one finding, when there is no leak ID
+	LeakID      string `json:"leak_id"`
+	Fingerprint string `json:"fingerprint"` // the one finding, when there is no leak ID
 	Scanner     string `json:"scanner"`
 	Severity    string `json:"severity"`
 	// Noise is why the group's worst finding is below HIGH (#57):
 	// "placeholder:<word>" (LOW) or "path:<class>" (MEDIUM); "" = HIGH.
-	Noise       string `json:"noise,omitempty"`
+	Noise       string `json:"noise"`
 	RuleID      string `json:"rule_id"`
-	Description string `json:"description,omitempty"`
+	Description string `json:"description"`
 	// FilePath, Line, Commit and SourceURL are the first occurrence (for the
 	// row); Occurrences lists them all.
 	FilePath    string       `json:"file_path"`
-	Line        int          `json:"line,omitempty"`
+	Line        int          `json:"line"`
 	Commit      string       `json:"commit"`
-	SourceURL   string       `json:"source_url,omitempty"`
-	Snippet     string       `json:"snippet,omitempty"`
+	SourceURL   string       `json:"source_url"`
+	Snippet     string       `json:"snippet"`
 	Occurrences []occurrence `json:"occurrences"`
 	Paths       []string     `json:"paths"`
 	Refs        []groupRef   `json:"refs"`
 	// Waived is true when every ref is covered by a waiver.
 	Waived bool `json:"waived"`
 	// RepoWaiver is set when a repo-wide waiver covers the group.
-	RepoWaiver *groupRef `json:"repo_waiver,omitempty"`
+	RepoWaiver *groupRef `json:"repo_waiver"`
 	// Ack is set when a reviewer confirmed the secret as real: it leaves the
 	// triage queue and blocks, also when it is below HIGH (spec §6.6, #57).
-	Ack *ackJSON `json:"ack,omitempty"`
+	Ack *ackJSON `json:"ack"`
 	// PathClass and RefClasses are the categories (spec §6.6): view-only.
 	PathClass  string   `json:"path_class"`
 	RefClasses []string `json:"ref_classes"`
 	// AI is the latest AI pre-review of the group (spec §6.8): a suggestion
 	// only, it changes nothing. nil = none.
-	AI *aiReviewJSON `json:"ai_review,omitempty"`
+	AI *aiReviewJSON `json:"ai_review"`
 }
 
 // AckKey is what a waiver or acknowledgement of the group is keyed by.
@@ -122,19 +122,19 @@ func (g findingGroup) AISuggestion() string {
 type occurrence struct {
 	Fingerprint string   `json:"fingerprint"`
 	FilePath    string   `json:"file_path"`
-	Line        int      `json:"line,omitempty"`
+	Line        int      `json:"line"`
 	Commit      string   `json:"commit"`
-	SourceURL   string   `json:"source_url,omitempty"`
+	SourceURL   string   `json:"source_url"`
 	Refs        []string `json:"refs"`
 }
 
 type groupRef struct {
 	Ref          string `json:"ref"`
-	Class        string `json:"class,omitempty"` // ref class (spec §6.6)
+	Class        string `json:"class"` // ref class (spec §6.6)
 	Waived       bool   `json:"waived"`
-	WaiverReason string `json:"waiver_reason,omitempty"`
-	WaivedBy     string `json:"waived_by,omitempty"`
-	WaivedByAI   bool   `json:"waived_by_ai,omitempty"` // an auto-waive rule wrote it (§6.8 stage 2b)
+	WaiverReason string `json:"waiver_reason"`
+	WaivedBy     string `json:"waived_by"`
+	WaivedByAI   bool   `json:"waived_by_ai"` // an auto-waive rule wrote it (§6.8 stage 2b)
 }
 
 // OpenRefs are the refs not yet waived (the per-ref waiver choices).
@@ -395,7 +395,7 @@ type vulnPackage struct {
 	Package    string         `json:"package"`
 	Versions   []string       `json:"versions"`
 	Worst      string         `json:"worst_severity"`
-	Fixed      []string       `json:"fixed_versions,omitempty"`
+	Fixed      []string       `json:"fixed_versions"`
 	Advisories []vulnAdvisory `json:"advisories"`
 	Pending    int            `json:"pending"`
 }
@@ -403,10 +403,10 @@ type vulnPackage struct {
 // vulnAdvisory is one advisory in a package, with every ref it was found on.
 type vulnAdvisory struct {
 	SourceID     string     `json:"source_id"`
-	AdvisoryURL  string     `json:"advisory_url,omitempty"`
+	AdvisoryURL  string     `json:"advisory_url"`
 	Severity     string     `json:"severity"`
-	Summary      string     `json:"summary,omitempty"`
-	FixedVersion string     `json:"fixed_version,omitempty"`
+	Summary      string     `json:"summary"`
+	FixedVersion string     `json:"fixed_version"`
 	Refs         []vulnView `json:"refs"`
 }
 

@@ -20,8 +20,8 @@ import (
 
 type ackJSON struct {
 	ID          int64     `json:"id"`
-	LeakID      string    `json:"leak_id,omitempty"`
-	Fingerprint string    `json:"fingerprint,omitempty"`
+	LeakID      string    `json:"leak_id"`
+	Fingerprint string    `json:"fingerprint"`
 	Reason      string    `json:"reason"`
 	Actor       string    `json:"actor"`
 	CreatedAt   time.Time `json:"created_at"`
@@ -47,16 +47,16 @@ type ackReq struct {
 // and fingerprint, and a leak only through leak_id.
 func ackKey(leakID, fingerprint string) (string, *intentError) {
 	if (leakID == "") == (fingerprint == "") {
-		return "", &intentError{http.StatusBadRequest, "an acknowledgement needs either a leak_id or a fingerprint"}
+		return "", &intentError{code: http.StatusBadRequest, msg: "an acknowledgement needs either a leak_id or a fingerprint", field: "leak_id"}
 	}
 	if leakID != "" {
 		if !validLeakID(leakID) {
-			return "", &intentError{http.StatusBadRequest, "leak_id must be 32 lowercase hex characters"}
+			return "", &intentError{code: http.StatusBadRequest, msg: "leak_id must be 32 lowercase hex characters", field: "leak_id"}
 		}
 		return verdict.LeakOverrideKey(leakID), nil
 	}
 	if strings.HasPrefix(fingerprint, verdict.LeakOverridePrefix) {
-		return "", &intentError{http.StatusBadRequest, "use leak_id to acknowledge a leak"}
+		return "", &intentError{code: http.StatusBadRequest, msg: "use leak_id to acknowledge a leak", field: "fingerprint"}
 	}
 	return fingerprint, nil
 }
@@ -68,16 +68,16 @@ func (s *Server) applyAck(ctx context.Context, repoID int64, req ackReq, actor s
 	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
-		return core.Ack{}, &intentError{http.StatusBadRequest, "an acknowledgement requires a reason (e.g. rotated)"}
+		return core.Ack{}, &intentError{code: http.StatusBadRequest, msg: "an acknowledgement requires a reason (e.g. rotated)", field: "reason"}
 	}
 	if _, found, err := s.store.RepoByID(ctx, repoID); err != nil {
-		return core.Ack{}, &intentError{http.StatusInternalServerError, "repo lookup failed"}
+		return core.Ack{}, &intentError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
 	} else if !found {
-		return core.Ack{}, &intentError{http.StatusNotFound, "no such repo"}
+		return core.Ack{}, &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	a, err := s.store.PutAck(ctx, repoID, key, reason, actor)
 	if err != nil {
-		return core.Ack{}, &intentError{http.StatusInternalServerError, "write acknowledgement failed"}
+		return core.Ack{}, &intentError{code: http.StatusInternalServerError, msg: "write acknowledgement failed"}
 	}
 	logging.Audit(ctx, s.log, "secret-confirm", logging.Success, "user.name", actor, "tulli.repo.id", repoID,
 		"tulli.ack.id", a.ID, "tulli.ack.key", key, "event.reason", reason)
@@ -87,13 +87,13 @@ func (s *Server) applyAck(ctx context.Context, repoID int64, req ackReq, actor s
 func (s *Server) applyAckDelete(ctx context.Context, repoID, ackID int64, actor string) *intentError {
 	a, found, err := s.store.AckByID(ctx, repoID, ackID)
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "lookup failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "lookup failed"}
 	}
 	if !found {
-		return &intentError{http.StatusNotFound, "no such acknowledgement"}
+		return &intentError{code: http.StatusNotFound, msg: "no such acknowledgement"}
 	}
 	if _, err := s.store.DeleteAck(ctx, repoID, ackID); err != nil {
-		return &intentError{http.StatusInternalServerError, "delete failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "delete failed"}
 	}
 	logging.Audit(ctx, s.log, "secret-confirm-undo", logging.Success, "user.name", actor, "tulli.repo.id", repoID,
 		"tulli.ack.id", ackID, "tulli.ack.key", a.Key)
@@ -159,7 +159,7 @@ func (s *Server) apiPutAck(w http.ResponseWriter, r *http.Request, me auth.Ident
 	}
 	a, ie := s.applyAck(r.Context(), repoID, req, me.Login)
 	if ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAckJSON(a))
@@ -176,7 +176,7 @@ func (s *Server) apiDeleteAck(w http.ResponseWriter, r *http.Request, me auth.Id
 		return
 	}
 	if ie := s.applyAckDelete(r.Context(), repoID, ackID, me.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

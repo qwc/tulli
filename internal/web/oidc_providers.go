@@ -27,7 +27,7 @@ func (s *Server) WithOIDCSecrets(dir string) *Server {
 
 // oidcProviderJSON is a provider as the API reads and writes it.
 type oidcProviderJSON struct {
-	ID                  int64               `json:"id,omitempty"`
+	ID                  int64               `json:"id"`
 	Slug                string              `json:"slug"`
 	Name                string              `json:"name"`
 	Type                string              `json:"type"`
@@ -41,15 +41,15 @@ type oidcProviderJSON struct {
 	RoleMap             map[string][]string `json:"role_map"`
 	TrustedEmailDomains []string            `json:"trusted_email_domains"`
 	RequireMFA          bool                `json:"require_mfa"`
-	MaxSignInAge        string              `json:"max_signin_age"`    // Go duration; omitted on write = 720h
-	Enabled             *bool               `json:"enabled,omitempty"` // omitted on write = true
+	MaxSignInAge        string              `json:"max_signin_age"` // Go duration; omitted on write = 720h
+	Enabled             *bool               `json:"enabled"`        // omitted on write = true
 
 	// Read only.
-	CallbackURL    string    `json:"callback_url,omitempty"`  // register this as the redirect URI
-	SecretStatus   string    `json:"secret_status,omitempty"` // "ok", or why the secret does not resolve
+	CallbackURL    string    `json:"callback_url"`  // register this as the redirect URI
+	SecretStatus   string    `json:"secret_status"` // "ok", or why the secret does not resolve
 	LinkedAccounts int       `json:"linked_accounts"`
-	CreatedAt      time.Time `json:"created_at,omitzero"`
-	UpdatedAt      time.Time `json:"updated_at,omitzero"`
+	CreatedAt      time.Time `json:"created_at"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 func (s *Server) toOIDCJSON(r *http.Request, p oidc.Provider) oidcProviderJSON {
@@ -191,12 +191,12 @@ func (s *Server) apiOIDCProviderCreate(w http.ResponseWriter, r *http.Request, m
 	}
 	p, err := req.provider(0)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	saved, code, err := s.saveOIDCProvider(r, me, p)
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/oidc-providers/"+strconv.FormatInt(saved.ID, 10))
@@ -215,17 +215,17 @@ func (s *Server) apiOIDCProviderPut(w http.ResponseWriter, r *http.Request, me a
 		return
 	}
 	if req.ID != 0 && req.ID != id {
-		writeErr(w, http.StatusBadRequest, "the id in the body does not match the path")
+		writeProblem(w, http.StatusBadRequest, "the id in the body does not match the path", fieldError{Field: "id", Message: "does not match the path"})
 		return
 	}
 	p, err := req.provider(id)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	saved, code, err := s.saveOIDCProvider(r, me, p)
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, s.toOIDCJSON(r, saved))
@@ -238,7 +238,7 @@ func (s *Server) apiOIDCProviderDelete(w http.ResponseWriter, r *http.Request, m
 	}
 	code, err := s.deleteOIDCProvider(r, me, id)
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

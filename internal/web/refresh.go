@@ -44,27 +44,27 @@ func (s *Server) WithCooldown(d time.Duration) *Server {
 type refUpdateView struct {
 	ID          int64     `json:"id"`
 	RepoID      int64     `json:"repo_id"`
-	Repo        string    `json:"repo,omitempty"`
+	Repo        string    `json:"repo"`
 	Ref         string    `json:"ref"`
 	Kind        string    `json:"kind"`
-	OldSHA      string    `json:"old_sha,omitempty"`
-	NewSHA      string    `json:"new_sha,omitempty"`
+	OldSHA      string    `json:"old_sha"`
+	NewSHA      string    `json:"new_sha"`
 	State       string    `json:"state"`
 	ScanState   string    `json:"scan_state"`
 	FirstSeenAt time.Time `json:"first_seen_at"`
 	// EligibleAt is when the cooldown ends (STAGED only). Promotion also needs
 	// a finished, clean (or waived) scan.
-	EligibleAt *time.Time `json:"eligible_at,omitempty"`
-	PromoteNow bool       `json:"promote_now,omitempty"`
-	DecidedBy  string     `json:"decided_by,omitempty"`
-	DecidedAt  *time.Time `json:"decided_at,omitempty"`
-	Reason     string     `json:"reason,omitempty"`
+	EligibleAt *time.Time `json:"eligible_at"`
+	PromoteNow bool       `json:"promote_now"`
+	DecidedBy  string     `json:"decided_by"`
+	DecidedAt  *time.Time `json:"decided_at"`
+	Reason     string     `json:"reason"`
 }
 
 // refreshView is a repo's refresh status.
 type refreshView struct {
-	LastRefreshed    *time.Time `json:"last_refreshed,omitempty"`
-	RefreshRequested *time.Time `json:"refresh_requested,omitempty"`
+	LastRefreshed    *time.Time `json:"last_refreshed"`
+	RefreshRequested *time.Time `json:"refresh_requested"`
 	Cooldown         string     `json:"cooldown"`
 	CooldownDefault  bool       `json:"cooldown_default"`
 	// Open are the updates waiting for promotion or a human; History the
@@ -150,10 +150,10 @@ func (s *Server) buildRefreshView(ctx context.Context, repoID int64) (refreshVie
 func (s *Server) applyRefresh(ctx context.Context, repoID int64, actor string) *intentError {
 	ok, err := s.store.RequestRefresh(ctx, repoID, time.Now())
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "request refresh failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "request refresh failed"}
 	}
 	if !ok {
-		return &intentError{http.StatusNotFound, "no such repo"}
+		return &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	logging.Audit(ctx, s.log, "repo-refresh", logging.Success, "user.name", actor, "tulli.repo.id", repoID)
 	return nil
@@ -170,26 +170,26 @@ const (
 
 func (s *Server) applyUpdateDecision(ctx context.Context, repoID, updateID int64, action, reason string, me auth.Identity) *intentError {
 	if reason == "" {
-		return &intentError{http.StatusBadRequest, "a decision on a staged update requires a reason"}
+		return &intentError{code: http.StatusBadRequest, msg: "a decision on a staged update requires a reason", field: "reason"}
 	}
 	// Approve and reject: the route checked the decision permission on the
 	// repo (global reviewer or team grant, §5.7). Promote-now stays
 	// admin-only; no grant reaches it.
 	if action == actionPromoteNow && roleRank(me.Role) < roleRank(auth.RoleAdmin) {
-		return &intentError{http.StatusForbidden, "role " + string(me.Role) + " may not " + action + " an update"}
+		return &intentError{code: http.StatusForbidden, msg: "role " + string(me.Role) + " may not " + action + " an update"}
 	}
 	u, found, err := s.store.RefUpdateByID(ctx, updateID)
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "update lookup failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "update lookup failed"}
 	}
 	if !found || u.RepoID != repoID {
-		return &intentError{http.StatusNotFound, "no such update for this repo"}
+		return &intentError{code: http.StatusNotFound, msg: "no such update for this repo"}
 	}
 	var ok bool
 	switch action {
 	case actionApprove:
 		if u.State != core.UpdateHeld {
-			return &intentError{http.StatusConflict, "only a held update can be approved"}
+			return &intentError{code: http.StatusConflict, msg: "only a held update can be approved"}
 		}
 		ok, err = s.store.ApproveRefUpdate(ctx, updateID, false, me.UserID, reason)
 	case actionPromoteNow:
@@ -197,13 +197,13 @@ func (s *Server) applyUpdateDecision(ctx context.Context, repoID, updateID int64
 	case actionReject:
 		ok, err = s.store.ResolveRefUpdate(ctx, updateID, core.UpdateRejected, me.UserID, reason)
 	default:
-		return &intentError{http.StatusBadRequest, "unknown action " + action}
+		return &intentError{code: http.StatusBadRequest, msg: "unknown action " + action}
 	}
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "record decision failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "record decision failed"}
 	}
 	if !ok {
-		return &intentError{http.StatusConflict, "the update is no longer open"}
+		return &intentError{code: http.StatusConflict, msg: "the update is no longer open"}
 	}
 	// decided_by is a user id; the bootstrap admin has none, so the audit line
 	// is the record of who acted.
@@ -218,16 +218,16 @@ func (s *Server) applyCooldown(ctx context.Context, repoID int64, value, actor s
 	if value = strings.TrimSpace(value); value != "" && value != "default" {
 		v, err := time.ParseDuration(value)
 		if err != nil || v < 0 {
-			return &intentError{http.StatusBadRequest, "cooldown must be a duration like 72h, 0 or \"default\""}
+			return &intentError{code: http.StatusBadRequest, msg: "cooldown must be a duration like 72h, 0 or \"default\"", field: "cooldown"}
 		}
 		d = &v
 	}
 	ok, err := s.store.SetRepoCooldown(ctx, repoID, d)
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "set cooldown failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "set cooldown failed"}
 	}
 	if !ok {
-		return &intentError{http.StatusNotFound, "no such repo"}
+		return &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	logging.Audit(ctx, s.log, "repo-cooldown", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.cooldown", value)
 	return nil
@@ -241,7 +241,7 @@ func (s *Server) apiRefresh(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	if ie := s.applyRefresh(r.Context(), repoID, me.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"applied": "refresh requested; changes are staged, not served, until promoted"})
@@ -266,7 +266,7 @@ func (s *Server) apiUpdateDecision(w http.ResponseWriter, r *http.Request, me au
 		return
 	}
 	if ie := s.applyUpdateDecision(r.Context(), repoID, updateID, r.PathValue("action"), strings.TrimSpace(req.Reason), me); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"applied": "pending promotion sweep"})
@@ -286,7 +286,7 @@ func (s *Server) apiCooldown(w http.ResponseWriter, r *http.Request, me auth.Ide
 		return
 	}
 	if ie := s.applyCooldown(r.Context(), repoID, req.Cooldown, me.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"cooldown": req.Cooldown})

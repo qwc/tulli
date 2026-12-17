@@ -8,6 +8,7 @@
 package webhook
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"errors"
 	"fmt"
@@ -200,61 +201,61 @@ func Normalize(h Webhook) (Webhook, error) {
 	h.SecretRef = strings.TrimSpace(h.SecretRef)
 
 	if h.Name == "" {
-		return h, errors.New("give the webhook a name")
+		return h, fielderr.New("name", "give the webhook a name")
 	}
 	if len(h.Name) > maxName {
-		return h, errors.New("the name is too long")
+		return h, fielderr.New("name", "the name is too long")
 	}
 	if !slices.Contains(Formats, h.Format) {
-		return h, fmt.Errorf("format must be one of json, matrix, ntfy, teams")
+		return h, fielderr.Errorf("format", "format must be one of json, matrix, ntfy, teams")
 	}
 	if len(h.URL) > maxURL || len(h.Target) > maxTarget {
-		return h, errors.New("the URL or target is too long")
+		return h, fielderr.New("url", "the URL or target is too long")
 	}
 	var u *url.URL
 	if h.Format == FormatTeams {
 		// The Workflows URL carries its own signature (sig=…): whoever has
 		// it can post into the channel. It is the secret, not configuration.
 		if h.URL != "" || h.Target != "" {
-			return h, errors.New("a teams webhook has no URL or target here: the Workflows URL is a secret, so put it behind secret_ref")
+			return h, fielderr.New("url", "a teams webhook has no URL or target here: the Workflows URL is a secret, so put it behind secret_ref")
 		}
 		if h.SecretRef == "" {
-			return h, errors.New("a teams webhook needs secret_ref: where the Workflows URL is kept (env:TULLI_WEBHOOK_SECRET_… or file:…)")
+			return h, fielderr.New("secret_ref", "a teams webhook needs secret_ref: where the Workflows URL is kept (env:TULLI_WEBHOOK_SECRET_… or file:…)")
 		}
 	} else {
 		var err error
 		u, err = url.Parse(h.URL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || u.Fragment != "" {
-			return h, errors.New("the URL must be http(s)://host/…, without user info or #fragment")
+			return h, fielderr.New("url", "the URL must be http(s)://host/…, without user info or #fragment")
 		}
 	}
 
 	switch h.Format {
 	case FormatJSON:
 		if h.Target != "" {
-			return h, errors.New("a json webhook has no target; put everything into the URL")
+			return h, fielderr.New("target", "a json webhook has no target; put everything into the URL")
 		}
 	case FormatMatrix, FormatNtfy:
 		if u.RawQuery != "" {
-			return h, errors.New("the URL is the server's base URL, without a query")
+			return h, fielderr.New("url", "the URL is the server's base URL, without a query")
 		}
 		h.URL = strings.TrimRight(h.URL, "/")
 		if h.Format == FormatMatrix && !matrixRoomRe.MatchString(h.Target) {
-			return h, errors.New("the target must be a Matrix room ID such as !abc123:example.org (find it in the room's settings; aliases like #room:server are not accepted)")
+			return h, fielderr.New("target", "the target must be a Matrix room ID such as !abc123:example.org (find it in the room's settings; aliases like #room:server are not accepted)")
 		}
 		if h.Format == FormatNtfy && !ntfyTopicRe.MatchString(h.Target) {
-			return h, errors.New("the target must be an ntfy topic: letters, digits, - and _, at most 64")
+			return h, fielderr.New("target", "the target must be an ntfy topic: letters, digits, - and _, at most 64")
 		}
 	}
 
 	if len(h.Events) == 0 {
-		return h, errors.New("choose at least one event")
+		return h, fielderr.New("events", "choose at least one event")
 	}
 	events := make([]string, 0, len(h.Events))
-	for _, e := range h.Events {
+	for i, e := range h.Events {
 		e = strings.TrimSpace(e)
 		if !slices.Contains(EventTypes, e) {
-			return h, fmt.Errorf("unknown event %q (known: %s)", e, strings.Join(EventTypes, ", "))
+			return h, fielderr.Errorf(fmt.Sprintf("events[%d]", i), "unknown event %q (known: %s)", e, strings.Join(EventTypes, ", "))
 		}
 		if !slices.Contains(events, e) {
 			events = append(events, e)
@@ -264,12 +265,12 @@ func Normalize(h Webhook) (Webhook, error) {
 	h.Events = events
 
 	if len(h.Teams) > maxTeams {
-		return h, errors.New("too many teams in the filter")
+		return h, fielderr.New("teams", "too many teams in the filter")
 	}
 	var teams []int64
-	for _, t := range h.Teams {
+	for i, t := range h.Teams {
 		if t <= 0 {
-			return h, errors.New("teams: not a team ID")
+			return h, fielderr.New(fmt.Sprintf("teams[%d]", i), "teams: not a team ID")
 		}
 		if !slices.Contains(teams, t) {
 			teams = append(teams, t)
@@ -280,10 +281,10 @@ func Normalize(h Webhook) (Webhook, error) {
 
 	if h.SecretRef != "" {
 		if _, _, err := ParseSecretRef(h.SecretRef); err != nil {
-			return h, err
+			return h, fielderr.Errorf("secret_ref", "%w", err)
 		}
 	} else if h.Format == FormatMatrix {
-		return h, errors.New("a matrix webhook needs secret_ref: the bot account's access token")
+		return h, fielderr.New("secret_ref", "a matrix webhook needs secret_ref: the bot account's access token")
 	}
 	return h, nil
 }

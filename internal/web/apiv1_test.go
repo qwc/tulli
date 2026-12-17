@@ -6,8 +6,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/settings"
+	"codeberg.org/qwc/tulli/internal/store"
+	"codeberg.org/qwc/tulli/internal/web"
 )
 
 // API v1 conventions (spec §5.8).
@@ -184,4 +190,54 @@ func TestAPIv1_UnpagedListsHaveTheEnvelope(t *testing.T) {
 			t.Errorf("GET %s = %s, want {\"items\": [], \"next_cursor\": null}", p, raw)
 		}
 	}
+}
+
+// The domain validators name the field they refuse (spec §5.8), so a client
+// such as Terraform can point at the attribute.
+func TestAPIv1_ValidatorFieldErrors(t *testing.T) {
+	ts, _ := newFullAPI(t)
+	cases := []struct {
+		method, path, body, field string
+	}{
+		{"POST", "/api/v1/webhooks", `{"name":"x","format":"json","url":"https://h.example/x","events":["audit","nope"]}`, "events[1]"},
+		{"POST", "/api/v1/webhooks", `{"name":"","format":"json","url":"https://h.example/x","events":["audit"]}`, "name"},
+		{"POST", "/api/v1/teams", `{"name":"t","members":[]}`, ""}, // valid: control
+		{"POST", "/api/v1/repo-rules", `{"team_id":1,"pattern":"*/x","role":"reviewer"}`, "pattern"},
+		{"POST", "/api/v1/robots", `{"name":"ci","role":"boss"}`, "role"},
+		{"POST", "/api/v1/oidc-providers", `{"slug":"Bad Slug","name":"x","type":"oidc","client_id":"c","secret_ref":"env:TULLI_OIDC_SECRET_X"}`, "slug"},
+		{"POST", "/api/v1/ai-waive-rules", `{"name":"r","rule_ids":[],"path_classes":["docs"],"min_confidence":0.9,"daily_limit":5}`, "rule_ids"},
+		{"PUT", "/api/v1/settings/refresh_cooldown", `{"value":"soon"}`, "value"},
+	}
+	for _, c := range cases {
+		code, ct, raw := rawReq(t, ts.URL, c.method, c.path, adminTok, c.body)
+		if c.field == "" {
+			if code >= 300 {
+				t.Errorf("%s %s control = %d %s", c.method, c.path, code, raw)
+			}
+			continue
+		}
+		p := mustProblem(t, ct, raw, http.StatusBadRequest)
+		if len(p.Errors) != 1 || p.Errors[0].Field != c.field || p.Errors[0].Message != p.Detail {
+			t.Errorf("%s %s: errors = %+v, want field %q with the detail as message", c.method, c.path, p.Errors, c.field)
+		}
+	}
+}
+
+// newFullAPI is a server with every optional part wired: runtime settings
+// and the AI stores (no worker).
+func newFullAPI(t *testing.T) (*httptest.Server, *store.Mem) {
+	t.Helper()
+	mem := store.NewMem()
+	l, err := settings.NewLayered(mem, settings.Start{}, false, discardLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Reload(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("test-secret"), false, discardLogger()).
+		WithSettings(l).WithAIReview(mem, nil).WithAIAutoWaive(mem)
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts, mem
 }

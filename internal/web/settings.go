@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"codeberg.org/qwc/tulli/internal/settings"
 )
 
@@ -53,7 +54,7 @@ func (s *Server) putSetting(r *http.Request, me auth.Identity, key string, value
 	case errors.Is(err, settings.ErrUnknownKey):
 		return v, http.StatusNotFound, err
 	case errors.As(err, &inv):
-		return v, http.StatusBadRequest, err
+		return v, http.StatusBadRequest, fielderr.Errorf("value", "%w", err)
 	case err != nil:
 		s.log.Error("store setting failed", "setting", key, "err", err)
 		return v, http.StatusInternalServerError, errors.New("storing the setting failed")
@@ -123,7 +124,7 @@ func (s *Server) apiSettingPut(w http.ResponseWriter, r *http.Request, me auth.I
 	}
 	v, code, err := s.putSetting(r, me, r.PathValue("key"), req.Value)
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, v)
@@ -131,7 +132,7 @@ func (s *Server) apiSettingPut(w http.ResponseWriter, r *http.Request, me auth.I
 
 func (s *Server) apiSettingDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	if _, code, err := s.resetSetting(r, me, r.PathValue("key")); err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

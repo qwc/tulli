@@ -29,16 +29,16 @@ type robotJSON struct {
 	Description    string     `json:"description"`
 	Role           auth.Role  `json:"role"`
 	Disabled       bool       `json:"disabled"`
-	DisabledReason string     `json:"disabled_reason,omitempty"`
+	DisabledReason *string    `json:"disabled_reason"`
 	CreatedAt      time.Time  `json:"created_at"`
-	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+	LastUsedAt     *time.Time `json:"last_used_at"`
 	LiveTokens     int        `json:"live_tokens"`
 	Keys           int        `json:"keys"`
 }
 
 func robotJSONOf(r auth.Robot) robotJSON {
 	return robotJSON{ID: r.ID, Name: r.Name, Description: r.Description, Role: r.Role,
-		Disabled: r.Disabled != "", DisabledReason: string(r.Disabled), CreatedAt: r.CreatedAt.UTC(),
+		Disabled: r.Disabled != "", DisabledReason: optStr(string(r.Disabled)), CreatedAt: r.CreatedAt.UTC(),
 		LastUsedAt: optTime(r.LastUsedAt), LiveTokens: r.LiveTokens, Keys: r.Keys}
 }
 
@@ -57,8 +57,9 @@ func (q robotReq) spec() auth.RobotSpec {
 
 // robotError is a refusal with its HTTP status.
 type robotError struct {
-	code int
-	msg  string
+	code  int
+	msg   string
+	field string
 }
 
 func (e *robotError) Error() string { return e.msg }
@@ -67,19 +68,19 @@ func (e *robotError) Error() string { return e.msg }
 func (s *Server) createRobot(r *http.Request, me auth.Identity, in auth.RobotSpec) (auth.Robot, error) {
 	sp, err := auth.NormalizeRobot(in)
 	if err != nil {
-		return auth.Robot{}, &robotError{http.StatusBadRequest, err.Error()}
+		return auth.Robot{}, &robotError{code: http.StatusBadRequest, msg: err.Error(), field: fieldOf(err)}
 	}
 	ctx := r.Context()
 	if s.robotNameTaken(ctx, sp.Name, 0) {
-		return auth.Robot{}, &robotError{http.StatusConflict, auth.ErrNameTaken.Error()}
+		return auth.Robot{}, &robotError{code: http.StatusConflict, msg: auth.ErrNameTaken.Error()}
 	}
 	id, err := s.store.CreateUser(ctx, auth.NewUser{Name: sp.Name, Description: sp.Description, Role: sp.Role, Kind: auth.KindRobot})
 	if err != nil {
-		return auth.Robot{}, &robotError{http.StatusConflict, "creating the robot failed (is the name in use?)"}
+		return auth.Robot{}, &robotError{code: http.StatusConflict, msg: "creating the robot failed (is the name in use?)"}
 	}
 	if sp.Disabled {
 		if err := s.store.DisableUser(ctx, id, auth.DisabledByAdmin, time.Now()); err != nil {
-			return auth.Robot{}, &robotError{http.StatusInternalServerError, "disabling the new robot failed"}
+			return auth.Robot{}, &robotError{code: http.StatusInternalServerError, msg: "disabling the new robot failed"}
 		}
 	}
 	s.audit(r, "robot-create", "success", me.Login, me.UserID, "target.user.id", id, "target.user.name", sp.Name,
@@ -110,15 +111,15 @@ func (s *Server) updateRobot(r *http.Request, me auth.Identity, id int64, in aut
 		return auth.Robot{}, err
 	}
 	if !ok {
-		return auth.Robot{}, &robotError{http.StatusNotFound, "no such robot"}
+		return auth.Robot{}, &robotError{code: http.StatusNotFound, msg: "no such robot"}
 	}
 	sp, err := auth.NormalizeRobot(in)
 	if err != nil {
-		return auth.Robot{}, &robotError{http.StatusBadRequest, err.Error()}
+		return auth.Robot{}, &robotError{code: http.StatusBadRequest, msg: err.Error(), field: fieldOf(err)}
 	}
 	if err := s.store.UpdateRobot(ctx, id, sp.Name, sp.Description, sp.Role); err != nil {
 		if errors.Is(err, auth.ErrNameTaken) {
-			return auth.Robot{}, &robotError{http.StatusConflict, err.Error()}
+			return auth.Robot{}, &robotError{code: http.StatusConflict, msg: err.Error()}
 		}
 		return auth.Robot{}, err
 	}
@@ -163,7 +164,7 @@ func (s *Server) robotAccount(ctx context.Context, id int64) (auth.Account, bool
 // the same lifetime from now; the old one works graceHours longer.
 func (s *Server) rotateToken(r *http.Request, me auth.Identity, owner auth.Account, tid int64, graceHours int) (string, int64, error) {
 	if graceHours < 0 || graceHours > auth.MaxRotateGraceHours {
-		return "", 0, &robotError{http.StatusBadRequest, "the grace period must be 0 to 168 hours"}
+		return "", 0, &robotError{code: http.StatusBadRequest, msg: "the grace period must be 0 to 168 hours", field: "grace_hours"}
 	}
 	ctx := r.Context()
 	list, err := s.store.ListTokens(ctx, owner.UserID)
@@ -177,7 +178,7 @@ func (s *Server) rotateToken(r *http.Request, me auth.Identity, owner auth.Accou
 		}
 	}
 	if old == nil {
-		return "", 0, &robotError{http.StatusNotFound, "no such token"}
+		return "", 0, &robotError{code: http.StatusNotFound, msg: "no such token"}
 	}
 	days, err := auth.RobotTokenDays(old.LifetimeDays)
 	if err != nil {
@@ -192,7 +193,7 @@ func (s *Server) rotateToken(r *http.Request, me auth.Identity, owner auth.Accou
 		ExpiresAt: now.Add(time.Duration(days) * 24 * time.Hour), LifetimeDays: days}
 	newID, err := s.store.RotateToken(ctx, owner.UserID, tid, nt, now.Add(time.Duration(graceHours)*time.Hour))
 	if errors.Is(err, auth.ErrNotRotatable) {
-		return "", 0, &robotError{http.StatusConflict, err.Error()}
+		return "", 0, &robotError{code: http.StatusConflict, msg: err.Error()}
 	}
 	if err != nil {
 		return "", 0, err
@@ -207,11 +208,11 @@ func (s *Server) addRobotKey(r *http.Request, me auth.Identity, owner auth.Accou
 	line = strings.TrimSpace(line)
 	pub, _, _, _, err := ssh.ParseAuthorizedKey([]byte(line))
 	if err != nil {
-		return "", &robotError{http.StatusBadRequest, "that is not a valid SSH public key"}
+		return "", &robotError{code: http.StatusBadRequest, msg: "that is not a valid SSH public key", field: "public_key"}
 	}
 	fp := ssh.FingerprintSHA256(pub)
 	if err := s.store.InsertSSHKey(r.Context(), owner.UserID, fp, line); err != nil {
-		return "", &robotError{http.StatusConflict, "storing the key failed (is it registered already?)"}
+		return "", &robotError{code: http.StatusConflict, msg: "storing the key failed (is it registered already?)"}
 	}
 	s.audit(r, "ssh-key-add", "success", me.Login, me.UserID, "target.user.id", owner.UserID, "tulli.ssh.fingerprint", fp)
 	return fp, nil
@@ -229,7 +230,7 @@ func (s *Server) deleteRobotKey(r *http.Request, me auth.Identity, owner auth.Ac
 func writeRobotErr(w http.ResponseWriter, err error) {
 	var re *robotError
 	if errors.As(err, &re) {
-		writeErr(w, re.code, re.msg)
+		writeIntentErr(w, &intentError{code: re.code, msg: re.msg, field: re.field})
 		return
 	}
 	writeErr(w, http.StatusInternalServerError, "internal error")
@@ -355,7 +356,7 @@ func (s *Server) apiRobotTokenCreate(w http.ResponseWriter, r *http.Request, me 
 	}
 	raw, id, nt, err := s.mintToken(r, me, owner, req)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		writeError(w, http.StatusBadRequest, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": id, "token": raw, "expires_at": nt.ExpiresAt.UTC()})

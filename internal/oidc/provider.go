@@ -5,6 +5,7 @@
 package oidc
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"errors"
 	"fmt"
@@ -126,25 +127,25 @@ func Normalize(p Provider) (Provider, error) {
 	p.GroupsClaim = strings.TrimSpace(p.GroupsClaim)
 
 	if !slugRe.MatchString(p.Slug) {
-		return p, errors.New("the slug is the URL part: lower case letters, digits and -, at most 32, starting with a letter or digit")
+		return p, fielderr.New("slug", "the slug is the URL part: lower case letters, digits and -, at most 32, starting with a letter or digit")
 	}
 	if p.Name == "" || len(p.Name) > maxName {
-		return p, errors.New("give the provider a name (the sign-in button label), at most 100 characters")
+		return p, fielderr.New("name", "give the provider a name (the sign-in button label), at most 100 characters")
 	}
 	if !slices.Contains(Types, p.Type) {
-		return p, errors.New("type must be one of oidc, entra, google, github")
+		return p, fielderr.New("type", "type must be one of oidc, entra, google, github")
 	}
 	if p.ClientID == "" || len(p.ClientID) > maxField {
-		return p, errors.New("give the client ID of the app registration")
+		return p, fielderr.New("client_id", "give the client ID of the app registration")
 	}
 	if p.SecretRef == "" {
-		return p, fmt.Errorf("give secret_ref: env:%s<NAME> or file:<name>", SecretEnvPrefix)
+		return p, fielderr.Errorf("secret_ref", "give secret_ref: env:%s<NAME> or file:<name>", SecretEnvPrefix)
 	}
 	if _, _, err := secretref.Parse(p.SecretRef, SecretEnvPrefix); err != nil {
-		return p, err
+		return p, fielderr.Errorf("secret_ref", "%w", err)
 	}
 	if p.MaxSignInAge < 0 {
-		return p, errors.New("max_signin_age must not be negative (0 turns the window off)")
+		return p, fielderr.New("max_signin_age", "max_signin_age must not be negative (0 turns the window off)")
 	}
 
 	var err error
@@ -154,10 +155,10 @@ func Normalize(p Provider) (Provider, error) {
 		}
 		return s, nil
 	}); err != nil {
-		return p, err
+		return p, fielderr.Errorf("scopes", "%w", err)
 	}
 	if p.TrustedEmailDomains, err = normList(p.TrustedEmailDomains, normDomain); err != nil {
-		return p, err
+		return p, fielderr.Errorf("trusted_email_domains", "%w", err)
 	}
 
 	// Per type: issuer, claim and what allowed/role_map values look like.
@@ -165,21 +166,21 @@ func Normalize(p Provider) (Provider, error) {
 	switch p.Type {
 	case TypeOIDC:
 		if err := checkIssuer(p.Issuer); err != nil {
-			return p, err
+			return p, fielderr.Errorf("issuer", "%w", err)
 		}
 		if p.TenantID != "" {
-			return p, errors.New("tenant_id is for entra providers only")
+			return p, fielderr.New("tenant_id", "tenant_id is for entra providers only")
 		}
 		if p.GroupsClaim == "" {
 			p.GroupsClaim = "groups"
 		}
 	case TypeEntra:
 		if !guidRe.MatchString(p.TenantID) {
-			return p, errors.New("tenant_id must be the directory (tenant) ID, a GUID; common, organizations and consumers are not allowed")
+			return p, fielderr.New("tenant_id", "tenant_id must be the directory (tenant) ID, a GUID; common, organizations and consumers are not allowed")
 		}
 		want := "https://login.microsoftonline.com/" + p.TenantID + "/v2.0"
 		if p.Issuer != "" && p.Issuer != want {
-			return p, fmt.Errorf("the issuer of this tenant is %s; leave it empty", want)
+			return p, fielderr.Errorf("issuer", "the issuer of this tenant is %s; leave it empty", want)
 		}
 		p.Issuer = want
 		if p.GroupsClaim == "" {
@@ -187,11 +188,11 @@ func Normalize(p Provider) (Provider, error) {
 		}
 	case TypeGoogle:
 		if p.Issuer != "" && p.Issuer != googleIssuer {
-			return p, fmt.Errorf("the Google issuer is %s; leave it empty", googleIssuer)
+			return p, fielderr.Errorf("issuer", "the Google issuer is %s; leave it empty", googleIssuer)
 		}
 		p.Issuer = googleIssuer
 		if p.TenantID != "" || p.GroupsClaim != "" {
-			return p, errors.New("google providers have no tenant_id or groups_claim; allowed lists hosted domains")
+			return p, fielderr.New("tenant_id", "google providers have no tenant_id or groups_claim; allowed lists hosted domains")
 		}
 		value = normDomain
 	case TypeGitHub:
@@ -199,13 +200,13 @@ func Normalize(p Provider) (Provider, error) {
 			p.Issuer = githubAPI
 		}
 		if err := checkIssuer(p.Issuer); err != nil {
-			return p, fmt.Errorf("github: the API base (https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise Server): %w", err)
+			return p, fielderr.Errorf("issuer", "github: the API base (https://api.github.com, or https://<host>/api/v3 for GitHub Enterprise Server): %w", err)
 		}
 		if p.TenantID != "" || p.GroupsClaim != "" {
-			return p, errors.New("github providers have no tenant_id or groups_claim; allowed lists orgs or org/team")
+			return p, fielderr.New("tenant_id", "github providers have no tenant_id or groups_claim; allowed lists orgs or org/team")
 		}
 		if p.RequireMFA {
-			return p, errors.New("github sends no amr claim, so require_mfa would refuse everyone; require two-factor authentication in the org's settings instead")
+			return p, fielderr.New("require_mfa", "github sends no amr claim, so require_mfa would refuse everyone; require two-factor authentication in the org's settings instead")
 		}
 		value = func(s string) (string, error) {
 			s = strings.ToLower(s)
@@ -216,33 +217,33 @@ func Normalize(p Provider) (Provider, error) {
 		}
 	}
 	if p.GroupsClaim != "" && !claimRe.MatchString(p.GroupsClaim) {
-		return p, errors.New("groups_claim must be a claim name (letters, digits, _ : . / -)")
+		return p, fielderr.New("groups_claim", "groups_claim must be a claim name (letters, digits, _ : . / -)")
 	}
 
 	if p.Allowed, err = normList(p.Allowed, value); err != nil {
-		return p, fmt.Errorf("allowed: %w", err)
+		return p, fielderr.Errorf("allowed", "allowed: %w", err)
 	}
 	// Anyone has a Google or GitHub account: those must be restricted.
 	if len(p.Allowed) == 0 {
 		switch p.Type {
 		case TypeGoogle:
-			return p, errors.New("google: allowed must list at least one hosted domain (example.com); otherwise every Google account could sign in")
+			return p, fielderr.New("allowed", "google: allowed must list at least one hosted domain (example.com); otherwise every Google account could sign in")
 		case TypeGitHub:
-			return p, errors.New("github: allowed must list at least one org or team; otherwise every GitHub account could sign in")
+			return p, fielderr.New("allowed", "github: allowed must list at least one org or team; otherwise every GitHub account could sign in")
 		}
 	}
 
 	roles := map[string][]string{}
 	for role, vals := range p.RoleMap {
 		if role != RoleAdmin && role != RoleReviewer {
-			return p, fmt.Errorf("role_map: unknown role %q (admin or reviewer; everyone else is a viewer)", role)
+			return p, fielderr.Errorf("role_map", "role_map: unknown role %q (admin or reviewer; everyone else is a viewer)", role)
 		}
 		if p.Type == TypeGoogle && len(vals) > 0 {
-			return p, errors.New("google has no groups to map: leave role_map empty and manage roles on the Users page")
+			return p, fielderr.New("role_map", "google has no groups to map: leave role_map empty and manage roles on the Users page")
 		}
 		n, err := normList(vals, value)
 		if err != nil {
-			return p, fmt.Errorf("role_map.%s: %w", role, err)
+			return p, fielderr.Errorf("role_map."+role, "role_map.%s: %w", role, err)
 		}
 		if len(n) > 0 {
 			roles[role] = n

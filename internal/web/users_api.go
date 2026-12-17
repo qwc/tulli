@@ -28,13 +28,8 @@ type userJSON struct {
 }
 
 func toUserJSON(a auth.Account) userJSON {
-	out := userJSON{ID: a.UserID, Name: a.Name, Email: a.Email, Role: string(a.Role), Source: string(a.Source),
-		Disabled: a.Disabled != ""}
-	if a.Disabled != "" {
-		r := string(a.Disabled)
-		out.DisabledReason = &r
-	}
-	return out
+	return userJSON{ID: a.UserID, Name: a.Name, Email: a.Email, Role: string(a.Role), Source: string(a.Source),
+		Disabled: a.Disabled != "", DisabledReason: optStr(string(a.Disabled))}
 }
 
 func (s *Server) apiUsersList(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -269,7 +264,7 @@ func (s *Server) apiUserDelete(w http.ResponseWriter, r *http.Request, me auth.I
 	case errors.Is(err, errNoAccount):
 		writeErr(w, http.StatusNotFound, "no such user")
 	case errors.As(err, &ae):
-		writeErr(w, http.StatusConflict, err.Error())
+		writeError(w, http.StatusConflict, err)
 	default:
 		writeErr(w, http.StatusInternalServerError, "delete failed")
 	}

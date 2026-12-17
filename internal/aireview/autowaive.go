@@ -1,6 +1,7 @@
 package aireview
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"errors"
 	"fmt"
@@ -93,7 +94,7 @@ var PathClasses = []string{pathclass.Code, pathclass.Test, pathclass.Docs, pathc
 func NormalizeRule(r WaiveRule) (WaiveRule, error) {
 	r.Name = strings.TrimSpace(r.Name)
 	if r.Name == "" || len(r.Name) > 100 {
-		return r, errors.New("name: 1 to 100 characters")
+		return r, fielderr.New("name", "name: 1 to 100 characters")
 	}
 	ids := []string{}
 	for _, id := range r.RuleIDs {
@@ -102,14 +103,14 @@ func NormalizeRule(r WaiveRule) (WaiveRule, error) {
 			continue
 		}
 		if !ruleIDPattern.MatchString(id) {
-			return r, fmt.Errorf("rule id %q: a gitleaks rule ID such as generic-api-key; no wildcards", id)
+			return r, fielderr.Errorf("rule_ids", "rule id %q: a gitleaks rule ID such as generic-api-key; no wildcards", id)
 		}
 		if !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
 	if len(ids) == 0 {
-		return r, errors.New("rule_ids: name at least one gitleaks rule ID")
+		return r, fielderr.New("rule_ids", "rule_ids: name at least one gitleaks rule ID")
 	}
 	classes := []string{}
 	for _, c := range r.PathClasses {
@@ -118,27 +119,27 @@ func NormalizeRule(r WaiveRule) (WaiveRule, error) {
 			continue
 		}
 		if !slices.Contains(PathClasses, c) {
-			return r, fmt.Errorf("path class %q: one of %s", c, strings.Join(PathClasses, ", "))
+			return r, fielderr.Errorf("path_classes", "path class %q: one of %s", c, strings.Join(PathClasses, ", "))
 		}
 		if !slices.Contains(classes, c) {
 			classes = append(classes, c)
 		}
 	}
 	if len(classes) == 0 {
-		return r, errors.New("path_classes: name at least one path class (code only if you mean it)")
+		return r, fielderr.New("path_classes", "path_classes: name at least one path class (code only if you mean it)")
 	}
 	r.RuleIDs, r.PathClasses = ids, classes
 	if r.MinConfidence == 0 {
 		r.MinConfidence = DefaultMinConfidence
 	}
 	if math.IsNaN(r.MinConfidence) || r.MinConfidence < MinMinConfidence || r.MinConfidence > 1 {
-		return r, fmt.Errorf("min_confidence: between %.2f and 1.00", MinMinConfidence)
+		return r, fielderr.Errorf("min_confidence", "min_confidence: between %.2f and 1.00", MinMinConfidence)
 	}
 	if r.DailyLimit == 0 {
 		r.DailyLimit = DefaultDailyLimit
 	}
 	if r.DailyLimit < 1 || r.DailyLimit > MaxDailyLimit {
-		return r, fmt.Errorf("daily_limit: 1 to %d", MaxDailyLimit)
+		return r, fielderr.Errorf("daily_limit", "daily_limit: 1 to %d", MaxDailyLimit)
 	}
 	return r, nil
 }

@@ -242,7 +242,7 @@ func TestTokensAPI_ReadByID(t *testing.T) {
 	}
 	// Revoked tokens stay readable, with revoked_at.
 	req(t, ts, "DELETE", own, piaTok, nil)
-	if code, raw := req(t, ts, "GET", own, piaTok, nil); code != http.StatusOK || !strings.Contains(string(raw), "revoked_at") {
+	if code, raw := req(t, ts, "GET", own, piaTok, nil); code != http.StatusOK || strings.Contains(string(raw), `"revoked_at":null`) {
 		t.Errorf("get revoked = %d %s", code, raw)
 	}
 }

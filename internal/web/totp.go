@@ -584,7 +584,7 @@ func (s *Server) usersResetTOTP(w http.ResponseWriter, r *http.Request, me auth.
 type totpJSON struct {
 	UserID            int64      `json:"user_id"`
 	Enabled           bool       `json:"enabled"`
-	EnabledAt         *time.Time `json:"enabled_at,omitempty"`
+	EnabledAt         *time.Time `json:"enabled_at"`
 	RecoveryCodesLeft int        `json:"recovery_codes_left"`
 }
 

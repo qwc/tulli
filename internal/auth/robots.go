@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"errors"
 	"strings"
@@ -61,15 +62,15 @@ func NormalizeRobot(sp RobotSpec) (RobotSpec, error) {
 	sp.Description = strings.TrimSpace(sp.Description)
 	switch {
 	case sp.Name == "":
-		return sp, errors.New("a robot needs a name")
+		return sp, fielderr.New("name", "a robot needs a name")
 	case len(sp.Name) > maxRobotName:
-		return sp, errors.New("the name is too long")
+		return sp, fielderr.New("name", "the name is too long")
 	case strings.ContainsFunc(sp.Name, unicode.IsControl):
-		return sp, errors.New("the name has control characters")
+		return sp, fielderr.New("name", "the name has control characters")
 	case len(sp.Description) > MaxRobotDescription:
-		return sp, errors.New("the description is too long")
+		return sp, fielderr.New("description", "the description is too long")
 	case strings.ContainsFunc(sp.Description, func(r rune) bool { return unicode.IsControl(r) && r != '\n' && r != '\r' && r != '\t' }):
-		return sp, errors.New("the description has control characters")
+		return sp, fielderr.New("description", "the description has control characters")
 	}
 	if sp.Role == "" {
 		sp.Role = RoleViewer
@@ -81,7 +82,7 @@ func NormalizeRobot(sp RobotSpec) (RobotSpec, error) {
 			return sp, ErrAdminNotConfirmed
 		}
 	default:
-		return sp, errors.New("role must be viewer, reviewer or admin")
+		return sp, fielderr.New("role", "role must be viewer, reviewer or admin")
 	}
 	return sp, nil
 }
@@ -93,7 +94,7 @@ func RobotTokenDays(days int) (int, error) {
 		return RobotTokenDefaultDays, nil
 	}
 	if days < 1 || days > RobotTokenMaxDays {
-		return 0, errors.New("a robot token must expire within 1 to 365 days")
+		return 0, fielderr.New("expires_in_days", "a robot token must expire within 1 to 365 days")
 	}
 	return days, nil
 }

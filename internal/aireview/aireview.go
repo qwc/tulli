@@ -12,11 +12,11 @@
 package aireview
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/url"
 	"slices"
 	"strings"
@@ -163,41 +163,41 @@ func Normalize(r Reviewer) (Reviewer, error) {
 	r.BaseURL = strings.TrimRight(strings.TrimSpace(r.BaseURL), "/")
 	r.SecretRef = strings.TrimSpace(r.SecretRef)
 	if r.Name == "" || len(r.Name) > maxName {
-		return r, errors.New("give the reviewer a name (at most 100 characters)")
+		return r, fielderr.New("name", "give the reviewer a name (at most 100 characters)")
 	}
 	if !slices.Contains(Providers, r.Provider) {
-		return r, errors.New("provider must be anthropic or openai")
+		return r, fielderr.New("provider", "provider must be anthropic or openai")
 	}
 	if r.Model == "" && r.Provider == ProviderAnthropic {
 		r.Model = DefaultAnthropicModel
 	}
 	if r.Model == "" || len(r.Model) > maxModel || strings.ContainsAny(r.Model, " \t\r\n") {
-		return r, errors.New("give the model ID, such as claude-opus-5-5 or llama3.1:8b")
+		return r, fielderr.New("model", "give the model ID, such as claude-opus-5-5 or llama3.1:8b")
 	}
 	if r.BaseURL != "" {
 		u, err := url.Parse(r.BaseURL)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil ||
 			u.RawQuery != "" || u.Fragment != "" || len(r.BaseURL) > maxURL {
-			return r, errors.New("base_url must be http(s)://host[/path], without user info, query or fragment")
+			return r, fielderr.New("base_url", "base_url must be http(s)://host[/path], without user info, query or fragment")
 		}
 	} else if r.Provider == ProviderOpenAI {
-		return r, errors.New("an openai reviewer needs base_url, such as http://ollama:11434/v1")
+		return r, fielderr.New("base_url", "an openai reviewer needs base_url, such as http://ollama:11434/v1")
 	}
 	if r.SecretRef != "" {
 		if _, _, err := secretref.Parse(r.SecretRef, SecretEnvPrefix); err != nil {
 			return r, err
 		}
 	} else if r.Provider == ProviderAnthropic {
-		return r, fmt.Errorf("an anthropic reviewer needs secret_ref: env:%s<NAME> or file:<name> (the API key)", SecretEnvPrefix)
+		return r, fielderr.Errorf("secret_ref", "an anthropic reviewer needs secret_ref: env:%s<NAME> or file:<name> (the API key)", SecretEnvPrefix)
 	}
 	if len(r.Prompt) > maxPrompt {
-		return r, errors.New("the prompt is too long (at most 20000 characters)")
+		return r, fielderr.New("prompt", "the prompt is too long (at most 20000 characters)")
 	}
 	if r.DailyBudget == 0 {
 		r.DailyBudget = DefaultDailyBudget
 	}
 	if r.DailyBudget < 1 || r.DailyBudget > maxBudget {
-		return r, errors.New("daily_budget must be between 1 and 100000")
+		return r, fielderr.New("daily_budget", "daily_budget must be between 1 and 100000")
 	}
 	return r, nil
 }

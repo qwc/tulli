@@ -198,7 +198,7 @@ func (s *Server) apiTeamCreate(w http.ResponseWriter, r *http.Request, me auth.I
 	}
 	t, code, err := s.saveTeam(r, me, req.team(0))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, teamJSONOf(t))
@@ -232,7 +232,7 @@ func (s *Server) apiTeamPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 	}
 	t, code, err := s.saveTeam(r, me, req.team(id))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, teamJSONOf(t))
@@ -278,7 +278,7 @@ func (s *Server) apiRuleCreate(w http.ResponseWriter, r *http.Request, me auth.I
 	}
 	rl, code, err := s.saveRule(r, me, access.Rule{TeamID: req.TeamID, Pattern: req.Pattern, Role: req.Role})
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusCreated, ruleJSONOf(rl))
@@ -312,7 +312,7 @@ func (s *Server) apiRulePut(w http.ResponseWriter, r *http.Request, me auth.Iden
 	}
 	rl, code, err := s.saveRule(r, me, access.Rule{ID: id, TeamID: req.TeamID, Pattern: req.Pattern, Role: req.Role})
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, ruleJSONOf(rl))

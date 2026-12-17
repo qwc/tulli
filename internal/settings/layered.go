@@ -375,11 +375,11 @@ type View struct {
 	EnvValue  any        `json:"env_value"`
 	Default   any        `json:"default"`
 	Env       string     `json:"env"`
-	UpdatedBy string     `json:"updated_by,omitempty"`
-	UpdatedAt *time.Time `json:"updated_at,omitempty"`
+	UpdatedBy string     `json:"updated_by"`
+	UpdatedAt *time.Time `json:"updated_at"`
 	// Invalid is why a stored value is ignored: it no longer validates (a
 	// newer tulli may be stricter than the one that stored it).
-	Invalid string `json:"invalid,omitempty"`
+	Invalid string `json:"invalid"`
 	Help    string `json:"-"`
 }
 

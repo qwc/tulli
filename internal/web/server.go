@@ -521,8 +521,8 @@ type repoView struct {
 	UpstreamURL string   `json:"upstream_url"`
 	MirrorPath  string   `json:"mirror_path"`
 	Blocked     bool     `json:"blocked"`
-	Reason      string   `json:"reason,omitempty"`
-	HiddenRefs  []string `json:"hidden_refs,omitempty"`
+	Reason      string   `json:"reason"`
+	HiddenRefs  []string `json:"hidden_refs"`
 }
 
 func (s *Server) listRepos(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -558,22 +558,22 @@ type findingView struct {
 	Severity    string `json:"severity"`
 	RuleID      string `json:"rule_id"`
 	FilePath    string `json:"file_path"`
-	Line        int    `json:"line,omitempty"`
+	Line        int    `json:"line"`
 	Commit      string `json:"commit"`
 	Fingerprint string `json:"fingerprint"`
-	Description string `json:"description,omitempty"`
+	Description string `json:"description"`
 	// Snippet: masked lines around a secret (spec §6.6); never the secret.
-	Snippet string `json:"snippet,omitempty"`
+	Snippet string `json:"snippet"`
 	// LeakID: the secret's keyed hash; one leak, many findings (spec §6.6).
-	LeakID string `json:"leak_id,omitempty"`
+	LeakID string `json:"leak_id"`
 	// Noise: why a secret is below HIGH ("placeholder:<word>", "path:<class>"; #57).
-	Noise string `json:"noise,omitempty"`
+	Noise string `json:"noise"`
 	// Waived + WaiverReason/WaivedBy are set when an override covers this finding (#21).
 	Waived         bool   `json:"waived"`
-	WaiverReason   string `json:"waiver_reason,omitempty"`
-	WaivedBy       string `json:"waived_by,omitempty"`
-	WaiverRepoWide bool   `json:"waiver_repo_wide,omitempty"`
-	WaivedByAI     bool   `json:"waived_by_ai,omitempty"` // an auto-waive rule wrote the waiver
+	WaiverReason   string `json:"waiver_reason"`
+	WaivedBy       string `json:"waived_by"`
+	WaiverRepoWide bool   `json:"waiver_repo_wide"`
+	WaivedByAI     bool   `json:"waived_by_ai"` // an auto-waive rule wrote the waiver
 }
 
 // vulnView is one CVE match on the repo page — informational, never gating.
@@ -583,11 +583,11 @@ type vulnView struct {
 	PURL         string `json:"purl"`
 	Source       string `json:"source"`
 	SourceID     string `json:"source_id"`
-	AdvisoryURL  string `json:"advisory_url,omitempty"`
+	AdvisoryURL  string `json:"advisory_url"`
 	Severity     string `json:"severity"`
-	Summary      string `json:"summary,omitempty"`
-	ToolSeverity string `json:"tool_severity,omitempty"`
-	FixedVersion string `json:"fixed_version,omitempty"`
+	Summary      string `json:"summary"`
+	ToolSeverity string `json:"tool_severity"`
+	FixedVersion string `json:"fixed_version"`
 	TriageStatus string `json:"triage_status"`
 }
 
@@ -777,7 +777,7 @@ func (s *Server) setBlock(w http.ResponseWriter, r *http.Request, id auth.Identi
 		return
 	}
 	if ie := s.applyBlock(r.Context(), repoID, req.Ref, active, req.Reason, id.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	// The write is desired state; the reconciler sweep applies it to disk (§4).
@@ -789,7 +789,7 @@ type overrideReq struct {
 	Fingerprint string `json:"fingerprint"`
 	// LeakID waives the secret itself, every finding of it (spec §6.6).
 	// Exactly one of Fingerprint and LeakID.
-	LeakID string `json:"leak_id,omitempty"`
+	LeakID string `json:"leak_id"`
 	Reason string `json:"reason"`
 }
 
@@ -804,7 +804,7 @@ func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Ide
 	}
 	o, ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.LeakID, req.Reason, id.Login)
 	if ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	// 202: the verdict follows at the next reconcile sweep.
@@ -817,7 +817,7 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request, id auth.Iden
 		return
 	}
 	if ie := s.applyDelete(r.Context(), repoID, id.Login); ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{"applied": "pending reconcile"})
@@ -826,18 +826,28 @@ func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request, id auth.Iden
 // intentError carries an HTTP status + message so the shared intent-write
 // helpers can serve both the JSON API (writeErr) and the HTML forms (re-render).
 type intentError struct {
-	code int
-	msg  string
+	code  int
+	msg   string
+	field string // the request field it is about, if one (spec §5.8)
+}
+
+// writeIntentErr answers an intent error, naming its field when it has one.
+func writeIntentErr(w http.ResponseWriter, ie *intentError) {
+	if ie.field != "" {
+		writeProblem(w, ie.code, ie.msg, fieldError{Field: ie.field, Message: ie.msg})
+		return
+	}
+	writeErr(w, ie.code, ie.msg)
 }
 
 // applyBlock validates and records a manual block/lift. Single source of the
 // rule for both the JSON API and the HTML form so they cannot drift.
 func (s *Server) applyBlock(ctx context.Context, repoID int64, ref string, active bool, reason, actor string) *intentError {
 	if active && reason == "" {
-		return &intentError{http.StatusBadRequest, "a block requires a reason"}
+		return &intentError{code: http.StatusBadRequest, msg: "a block requires a reason", field: "reason"}
 	}
 	if err := s.store.InsertManualBlock(ctx, repoID, ref, active, reason, actor); err != nil {
-		return &intentError{http.StatusInternalServerError, "write manual block failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "write manual block failed"}
 	}
 	action := "repo-block"
 	if !active {
@@ -852,26 +862,26 @@ func (s *Server) applyBlock(ctx context.Context, repoID int64, ref string, activ
 func (s *Server) applyOverride(ctx context.Context, repoID int64, ref, fingerprint, leakID, reason, actor string) (core.Override, *intentError) {
 	ref, fingerprint, leakID, reason = strings.TrimSpace(ref), strings.TrimSpace(fingerprint), strings.TrimSpace(leakID), strings.TrimSpace(reason)
 	if (fingerprint == "") == (leakID == "") || reason == "" {
-		return core.Override{}, &intentError{http.StatusBadRequest, "an override requires a reason and either a fingerprint or a leak_id"}
+		return core.Override{}, &intentError{code: http.StatusBadRequest, msg: "an override requires a reason and either a fingerprint or a leak_id"}
 	}
 	key, attr, val := fingerprint, "tulli.finding.fingerprint", fingerprint
 	if leakID != "" {
 		if !validLeakID(leakID) {
-			return core.Override{}, &intentError{http.StatusBadRequest, "leak_id must be 32 lowercase hex characters"}
+			return core.Override{}, &intentError{code: http.StatusBadRequest, msg: "leak_id must be 32 lowercase hex characters", field: "leak_id"}
 		}
 		key, attr, val = verdict.LeakOverrideKey(leakID), "tulli.leak.id", leakID
 	} else if strings.HasPrefix(fingerprint, verdict.LeakOverridePrefix) {
 		// Leak waivers go through leak_id only, so they are validated and audited as such.
-		return core.Override{}, &intentError{http.StatusBadRequest, "use leak_id to waive a leak"}
+		return core.Override{}, &intentError{code: http.StatusBadRequest, msg: "use leak_id to waive a leak", field: "fingerprint"}
 	}
 	if _, found, err := s.store.RepoByID(ctx, repoID); err != nil {
-		return core.Override{}, &intentError{http.StatusInternalServerError, "repo lookup failed"}
+		return core.Override{}, &intentError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
 	} else if !found {
-		return core.Override{}, &intentError{http.StatusNotFound, "no such repo"}
+		return core.Override{}, &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	o, err := s.store.PutOverride(ctx, repoID, ref, key, reason, actor)
 	if err != nil {
-		return core.Override{}, &intentError{http.StatusInternalServerError, "write override failed"}
+		return core.Override{}, &intentError{code: http.StatusInternalServerError, msg: "write override failed"}
 	}
 	logging.Audit(ctx, s.log, "finding-waive", logging.Success, "user.name", actor, "tulli.repo.id", repoID, "tulli.ref", ref,
 		"tulli.override.id", o.ID, attr, val, "event.reason", reason)
@@ -896,13 +906,13 @@ func validLeakID(s string) bool {
 func (s *Server) applyDelete(ctx context.Context, repoID int64, actor string) *intentError {
 	rp, found, err := s.store.RepoByID(ctx, repoID)
 	if err != nil {
-		return &intentError{http.StatusInternalServerError, "repo lookup failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "repo lookup failed"}
 	}
 	if !found {
-		return &intentError{http.StatusNotFound, "no such repo"}
+		return &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	}
 	if err := s.store.MarkRepoDeleted(ctx, repoID); err != nil {
-		return &intentError{http.StatusInternalServerError, "mark repo deleted failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "mark repo deleted failed"}
 	}
 	// access_events.repo_id is ON DELETE SET NULL, so the row cannot anchor this
 	// after the reconciler finalizes the delete; record the removal explicitly.

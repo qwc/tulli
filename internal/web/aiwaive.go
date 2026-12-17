@@ -26,15 +26,15 @@ func (s *Server) WithAIAutoWaive(st aireview.WaiveStore) *Server {
 }
 
 type aiWaiveRuleJSON struct {
-	ID            int64     `json:"id,omitempty"`
+	ID            int64     `json:"id"`
 	Name          string    `json:"name"`
 	RuleIDs       []string  `json:"rule_ids"`
 	PathClasses   []string  `json:"path_classes"`
 	MinConfidence float64   `json:"min_confidence"`
 	DailyLimit    int       `json:"daily_limit"`
 	Enabled       bool      `json:"enabled"`
-	CreatedAt     time.Time `json:"created_at,omitzero"`
-	UpdatedAt     time.Time `json:"updated_at,omitzero"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func toAIWaiveRuleJSON(r aireview.WaiveRule) aiWaiveRuleJSON {
@@ -49,11 +49,11 @@ func (j aiWaiveRuleJSON) rule(id int64) aireview.WaiveRule {
 
 type aiAutoWaiverJSON struct {
 	ID            int64     `json:"id"`
-	RuleID        int64     `json:"rule_id,omitempty"` // absent once the rule is deleted
+	RuleID        *int64    `json:"rule_id"` // absent once the rule is deleted
 	RuleName      string    `json:"rule_name"`
 	RepoID        int64     `json:"repo_id"`
-	LeakID        string    `json:"leak_id,omitempty"`
-	Fingerprint   string    `json:"fingerprint,omitempty"`
+	LeakID        string    `json:"leak_id"`
+	Fingerprint   string    `json:"fingerprint"`
 	Refs          []string  `json:"refs"`
 	Reviewer      string    `json:"reviewer"`
 	PromptVersion string    `json:"prompt_version"`
@@ -63,7 +63,7 @@ type aiAutoWaiverJSON struct {
 }
 
 func toAIAutoWaiverJSON(w aireview.AutoWaiver) aiAutoWaiverJSON {
-	j := aiAutoWaiverJSON{ID: w.ID, RuleID: w.RuleID, RuleName: w.RuleName, RepoID: w.RepoID, Refs: w.Refs,
+	j := aiAutoWaiverJSON{ID: w.ID, RuleID: optNum(w.RuleID), RuleName: w.RuleName, RepoID: w.RepoID, Refs: w.Refs,
 		Reviewer: w.Reviewer, PromptVersion: w.PromptVersion, Confidence: roundConfidence(w.Confidence),
 		Rationale: w.Rationale, At: w.At}
 	if leak, ok := strings.CutPrefix(w.Key, "leak:"); ok {
@@ -168,7 +168,7 @@ func (s *Server) apiAIWaiveRuleCreate(w http.ResponseWriter, r *http.Request, me
 	}
 	saved, code, err := s.saveAIWaiveRule(r, me, req.rule(0))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/ai-waive-rules/"+strconv.FormatInt(saved.ID, 10))
@@ -189,12 +189,12 @@ func (s *Server) apiAIWaiveRulePut(w http.ResponseWriter, r *http.Request, me au
 		return
 	}
 	if req.ID != 0 && req.ID != id {
-		writeErr(w, http.StatusBadRequest, "the id in the body does not match the path")
+		writeProblem(w, http.StatusBadRequest, "the id in the body does not match the path", fieldError{Field: "id", Message: "does not match the path"})
 		return
 	}
 	saved, code, err := s.saveAIWaiveRule(r, me, req.rule(id))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toAIWaiveRuleJSON(saved))

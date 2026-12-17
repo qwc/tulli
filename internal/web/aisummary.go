@@ -40,7 +40,7 @@ type aiSummaryItemJSON struct {
 	Suggestion string  `json:"suggestion"`
 	Confidence float64 `json:"confidence"`
 	LookSingly bool    `json:"look_singly"`
-	Why        string  `json:"why,omitempty"`
+	Why        string  `json:"why"`
 }
 
 type aiSummaryJSON struct {

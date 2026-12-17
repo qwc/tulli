@@ -6,6 +6,7 @@
 package access
 
 import (
+	"codeberg.org/qwc/tulli/internal/fielderr"
 	"context"
 	"errors"
 	"slices"
@@ -112,17 +113,17 @@ func NormalizeTeam(t Team) (Team, error) {
 	t.Description = strings.TrimSpace(t.Description)
 	switch {
 	case t.Name == "":
-		return t, errors.New("a team needs a name")
+		return t, fielderr.New("name", "a team needs a name")
 	case len(t.Name) > maxName:
-		return t, errors.New("the name is too long")
+		return t, fielderr.New("name", "the name is too long")
 	case strings.ContainsFunc(t.Name, unicode.IsControl), strings.Contains(t.Name, ","):
-		return t, errors.New("the name may not contain control characters or commas")
+		return t, fielderr.New("name", "the name may not contain control characters or commas")
 	case len(t.Description) > maxDescription:
-		return t, errors.New("the description is too long")
+		return t, fielderr.New("description", "the description is too long")
 	case strings.ContainsFunc(t.Description, unicode.IsControl):
-		return t, errors.New("the description has control characters")
+		return t, fielderr.New("description", "the description has control characters")
 	case len(t.Members) > MaxMembers:
-		return t, errors.New("too many members")
+		return t, fielderr.New("members", "too many members")
 	}
 	var err error
 	if t.LDAPGroups, err = normalizeLDAPGroups(t.LDAPGroups); err != nil {
@@ -155,9 +156,9 @@ func NormalizeRule(r Rule) (Rule, error) {
 	switch r.Role {
 	case RoleReviewer, RoleWatcher:
 	case "":
-		return r, errors.New("a rule needs a role: reviewer or watcher")
+		return r, fielderr.New("role", "a rule needs a role: reviewer or watcher")
 	default:
-		return r, errors.New("role must be reviewer or watcher")
+		return r, fielderr.New("role", "role must be reviewer or watcher")
 	}
 	p, err := NormalizePattern(r.Pattern)
 	if err != nil {
@@ -175,29 +176,29 @@ func NormalizePattern(p string) (string, error) {
 	p = strings.TrimPrefix(strings.TrimPrefix(p, "https://"), "http://")
 	p = strings.TrimSuffix(strings.TrimSuffix(p, "/"), ".git")
 	if p == "" {
-		return "", errors.New("a rule needs a pattern, e.g. github.com/kubernetes/*")
+		return "", fielderr.New("pattern", "a rule needs a pattern, e.g. github.com/kubernetes/*")
 	}
 	if len(p) > maxPattern {
-		return "", errors.New("the pattern is too long")
+		return "", fielderr.New("pattern", "the pattern is too long")
 	}
 	segs := strings.Split(p, "/")
 	if len(segs) < 2 {
-		return "", errors.New("the pattern needs a host and a path, e.g. github.com/acme/** or github.com/acme/tool")
+		return "", fielderr.New("pattern", "the pattern needs a host and a path, e.g. github.com/acme/** or github.com/acme/tool")
 	}
 	if host := segs[0]; host == "" || strings.ContainsAny(host, "*?[]") {
-		return "", errors.New("the host must be written out (no wildcards); a rule for everything would be a global reviewer")
+		return "", fielderr.New("pattern", "the host must be written out (no wildcards); a rule for everything would be a global reviewer")
 	}
 	for _, s := range segs {
 		switch {
 		case s == "":
-			return "", errors.New("the pattern has an empty segment")
+			return "", fielderr.New("pattern", "the pattern has an empty segment")
 		case s == "*" || s == "**":
 		case strings.ContainsAny(s, "*?[]"):
-			return "", errors.New("a wildcard must be a whole segment: * or **")
+			return "", fielderr.New("pattern", "a wildcard must be a whole segment: * or **")
 		case strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }):
-			return "", errors.New("the pattern has spaces or control characters")
+			return "", fielderr.New("pattern", "the pattern has spaces or control characters")
 		case s == "." || s == "..":
-			return "", errors.New("the pattern has a . or .. segment")
+			return "", fielderr.New("pattern", "the pattern has a . or .. segment")
 		}
 	}
 	return p, nil

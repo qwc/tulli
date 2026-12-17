@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+
+	"codeberg.org/qwc/tulli/internal/fielderr"
 )
 
 // API v1 conventions (spec §5.8): problem+json errors, list envelopes and
@@ -34,6 +36,22 @@ func writeProblem(w http.ResponseWriter, code int, detail string, fields ...fiel
 	w.WriteHeader(code)
 	_ = json.NewEncoder(w).Encode(problem{Type: "about:blank", Title: http.StatusText(code), Status: code,
 		Detail: detail, Errors: fields})
+}
+
+// writeError answers err; a validation error that names its field
+// (internal/fielderr) becomes a field error.
+func writeError(w http.ResponseWriter, code int, err error) {
+	if f := fieldOf(err); f != "" && code < 500 {
+		writeProblem(w, code, err.Error(), fieldError{Field: f, Message: err.Error()})
+		return
+	}
+	writeErr(w, code, err.Error())
+}
+
+// fieldOf is the request field err is about, or "".
+func fieldOf(err error) string {
+	f, _ := fielderr.Field(err)
+	return f
 }
 
 // writeErr answers an API error as problem+json.
@@ -192,4 +210,20 @@ func writePage[T any](w http.ResponseWriter, p pageReq, items []T, id func(T) in
 		page = []T{}
 	}
 	writeJSON(w, http.StatusOK, listJSON[T]{Items: page, NextCursor: next})
+}
+
+// optNum is v, or null when it is zero (an id or count that is not set).
+func optNum[T int | int64](v T) *T {
+	if v == 0 {
+		return nil
+	}
+	return &v
+}
+
+// optStr is s, or null when it is empty.
+func optStr(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }

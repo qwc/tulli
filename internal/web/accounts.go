@@ -515,7 +515,7 @@ func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth
 	res, err := s.issueLink(r, uid, me)
 	if err != nil {
 		if _, isAcct := err.(accountErr); isAcct {
-			writeErr(w, http.StatusBadRequest, err.Error())
+			writeError(w, http.StatusBadRequest, err)
 			return
 		}
 		writeErr(w, http.StatusInternalServerError, "issuing the link failed")
@@ -584,7 +584,7 @@ func (s *Server) apiSetDisabled(disable bool) handlerFunc {
 		}
 		if err := s.setDisabled(r, me, uid, disable); err != nil {
 			if _, isAcct := err.(accountErr); isAcct {
-				writeErr(w, http.StatusBadRequest, err.Error())
+				writeError(w, http.StatusBadRequest, err)
 				return
 			}
 			writeErr(w, http.StatusInternalServerError, "update failed")

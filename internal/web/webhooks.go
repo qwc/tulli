@@ -40,19 +40,19 @@ const maxDeliveriesPaged = 10000
 
 // webhookJSON is a webhook as the API reads and writes it.
 type webhookJSON struct {
-	ID        int64    `json:"id,omitempty"`
+	ID        int64    `json:"id"`
 	Name      string   `json:"name"`
 	Format    string   `json:"format"`
 	URL       string   `json:"url"`
 	Target    string   `json:"target"`
 	Events    []string `json:"events"`
 	SecretRef string   `json:"secret_ref"`
-	Enabled   *bool    `json:"enabled,omitempty"` // omitted on write = true
+	Enabled   *bool    `json:"enabled"` // omitted on write = true
 	// Teams: quarantine and triage.pending only for repos these teams own
 	// (spec §5.7); empty = every repo.
 	Teams     []int64   `json:"teams"`
-	CreatedAt time.Time `json:"created_at,omitzero"`
-	UpdatedAt time.Time `json:"updated_at,omitzero"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 func toWebhookJSON(h webhook.Webhook) webhookJSON {
@@ -81,11 +81,11 @@ type deliveryJSON struct {
 	EventType     string     `json:"event_type"`
 	State         string     `json:"state"`
 	Attempts      int        `json:"attempts"`
-	NextAttemptAt *time.Time `json:"next_attempt_at,omitempty"`
-	LastStatus    int        `json:"last_status,omitempty"`
-	LastError     string     `json:"last_error,omitempty"`
+	NextAttemptAt *time.Time `json:"next_attempt_at"`
+	LastStatus    *int       `json:"last_status"`
+	LastError     string     `json:"last_error"`
 	CreatedAt     time.Time  `json:"created_at"`
-	DeliveredAt   *time.Time `json:"delivered_at,omitempty"`
+	DeliveredAt   *time.Time `json:"delivered_at"`
 	Payload       rawJSON    `json:"payload"`
 }
 
@@ -101,7 +101,7 @@ func (r rawJSON) MarshalJSON() ([]byte, error) {
 
 func toDeliveryJSON(d webhook.Delivery) deliveryJSON {
 	out := deliveryJSON{ID: d.ID, EventID: d.EventID, EventType: d.EventType, State: d.State, Attempts: d.Attempts,
-		LastStatus: d.LastStatus, LastError: d.LastError, CreatedAt: d.CreatedAt.UTC(),
+		LastStatus: optNum(d.LastStatus), LastError: d.LastError, CreatedAt: d.CreatedAt.UTC(),
 		DeliveredAt: optTime(d.DeliveredAt), Payload: rawJSON(d.Payload)}
 	if d.State == webhook.StatePending {
 		out.NextAttemptAt = optTime(d.NextAttemptAt)
@@ -215,7 +215,7 @@ func (s *Server) apiWebhookCreate(w http.ResponseWriter, r *http.Request, me aut
 	}
 	saved, code, err := s.saveWebhook(r, me, req.webhook(0))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	w.Header().Set("Location", "/api/v1/webhooks/"+strconv.FormatInt(saved.ID, 10))
@@ -234,12 +234,12 @@ func (s *Server) apiWebhookPut(w http.ResponseWriter, r *http.Request, me auth.I
 		return
 	}
 	if req.ID != 0 && req.ID != id {
-		writeErr(w, http.StatusBadRequest, "the id in the body does not match the path")
+		writeProblem(w, http.StatusBadRequest, "the id in the body does not match the path", fieldError{Field: "id", Message: "does not match the path"})
 		return
 	}
 	saved, code, err := s.saveWebhook(r, me, req.webhook(id))
 	if err != nil {
-		writeErr(w, code, err.Error())
+		writeError(w, code, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, toWebhookJSON(saved))
@@ -274,7 +274,7 @@ func (s *Server) apiWebhookTest(w http.ResponseWriter, r *http.Request, me auth.
 	}
 	eventID, err := s.testWebhook(r, me, h)
 	if err != nil {
-		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		writeError(w, http.StatusServiceUnavailable, err)
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"event_id": eventID})

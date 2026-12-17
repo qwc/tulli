@@ -21,18 +21,18 @@ import (
 // GET /api/v1/triage.
 
 type triageFilter struct {
-	Q         string `json:"q,omitempty"`
-	Kind      string `json:"kind,omitempty"`     // secret, cve, held; "" = all
-	Severity  string `json:"severity,omitempty"` // minimum; "" = all
-	Repo      int64  `json:"repo,omitempty"`
-	RefClass  string `json:"ref,omitempty"`  // default, release, tag, branch (spec §6.6 categories)
-	PathClass string `json:"path,omitempty"` // code, test, docs, example, vendor; secrets only
+	Q         string `json:"q"`
+	Kind      string `json:"kind"`     // secret, cve, held; "" = all
+	Severity  string `json:"severity"` // minimum; "" = all
+	Repo      int64  `json:"repo"`
+	RefClass  string `json:"ref"`  // default, release, tag, branch (spec §6.6 categories)
+	PathClass string `json:"path"` // code, test, docs, example, vendor; secrets only
 	// AI is the AI suggestion (spec §6.8): likely_false_positive,
 	// likely_real, needs_human, or "none" (no suggestion yet); secrets only.
-	AI string `json:"ai,omitempty"`
+	AI string `json:"ai"`
 	// Mine: only repos where the caller holds a team grant, watcher
 	// included (spec §5.7).
-	Mine bool `json:"mine,omitempty"`
+	Mine bool `json:"mine"`
 }
 
 // aiFilterValues are the accepted values of the ai= filter.
@@ -109,7 +109,7 @@ func (f triageFilter) match(texts ...string) bool {
 type triageRepo struct {
 	RepoID  int64           `json:"repo_id"`
 	Repo    string          `json:"repo"`
-	Worst   string          `json:"worst_severity,omitempty"`
+	Worst   string          `json:"worst_severity"`
 	Secrets []findingGroup  `json:"secrets"`
 	CVEs    []vulnPackage   `json:"cves"`
 	Held    []refUpdateView `json:"held"`
@@ -304,26 +304,26 @@ func (s *Server) applyTriageDecision(ctx context.Context, r *http.Request, id in
 	case "QUARANTINE":
 		status = "QUARANTINED"
 	default:
-		return "", &intentError{http.StatusBadRequest, "decision must be accept, dismiss or quarantine"}
+		return "", &intentError{code: http.StatusBadRequest, msg: "decision must be accept, dismiss or quarantine", field: "decision"}
 	}
 	repoID, ref, sourceID, found, err := s.store.TriageByID(ctx, id)
 	if err != nil {
-		return "", &intentError{http.StatusInternalServerError, "triage lookup failed"}
+		return "", &intentError{code: http.StatusInternalServerError, msg: "triage lookup failed"}
 	}
 	if !found {
-		return "", &intentError{http.StatusNotFound, "no such triage item"}
+		return "", &intentError{code: http.StatusNotFound, msg: "no such triage item"}
 	}
 	if ie := s.mayDecide(ctx, me, repoID); ie != nil {
 		return "", ie
 	}
 	if err := s.store.SetTriageStatus(ctx, id, status, me.Login, note); err != nil {
-		return "", &intentError{http.StatusInternalServerError, "record decision failed"}
+		return "", &intentError{code: http.StatusInternalServerError, msg: "record decision failed"}
 	}
 	s.audit(r, "triage-"+decision, "success", me.Login, me.UserID,
 		"tulli.triage.id", id, "event.reason", note)
 	if status == "QUARANTINED" {
 		if err := s.store.InsertManualBlock(ctx, repoID, ref, true, "quarantined via CVE triage: "+sourceID, me.Login); err != nil {
-			return "", &intentError{http.StatusInternalServerError, "block failed"}
+			return "", &intentError{code: http.StatusInternalServerError, msg: "block failed"}
 		}
 	}
 	return status, nil
@@ -340,7 +340,7 @@ func (s *Server) apiTriageDecide(w http.ResponseWriter, r *http.Request, me auth
 	}
 	status, ie := s.applyTriageDecision(r.Context(), r, id, req.Decision, strings.TrimSpace(req.Note), me)
 	if ie != nil {
-		writeErr(w, ie.code, ie.msg)
+		writeIntentErr(w, ie)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "status": status})

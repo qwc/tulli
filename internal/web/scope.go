@@ -44,11 +44,11 @@ func (s *Server) mayDecide(ctx context.Context, me auth.Identity, repoID int64) 
 	ok, via, found, err := s.decideOn(ctx, me, repoID)
 	switch {
 	case err != nil:
-		return &intentError{http.StatusInternalServerError, "permission check failed"}
+		return &intentError{code: http.StatusInternalServerError, msg: "permission check failed"}
 	case !found:
-		return &intentError{http.StatusNotFound, "no such repo"}
+		return &intentError{code: http.StatusNotFound, msg: "no such repo"}
 	case !ok:
-		return &intentError{http.StatusForbidden, "you may not decide about repo " + strconv.FormatInt(repoID, 10) + ": no global reviewer role and no team grant on it"}
+		return &intentError{code: http.StatusForbidden, msg: "you may not decide about repo " + strconv.FormatInt(repoID, 10) + ": no global reviewer role and no team grant on it"}
 	}
 	addAuthz(ctx, via)
 	return nil
@@ -81,7 +81,7 @@ func (s *Server) guardRepo(h handlerFunc) http.HandlerFunc {
 			return
 		}
 		if ie := s.mayDecide(r.Context(), me, id); ie != nil {
-			writeErr(w, ie.code, ie.msg)
+			writeIntentErr(w, ie)
 			return
 		}
 		h(w, r, me)
