@@ -318,6 +318,48 @@ is compared on every request (the user row is already re-read per request).
 Bumping it logs the user out everywhere: on password change, on a used reset
 link, and from a "sign out everywhere" button.
 
+**Server-side sessions (decided 2026-12-17; #7).** The signed cookie above has
+one gap: "Sign out" only deletes the cookie in the browser, so a copied cookie
+keeps working until it expires. Sessions therefore move into the database.
+- The cookie holds only a random 32-byte session secret. The `web_sessions`
+  table stores its SHA-256 hash, never the secret, with the user, created,
+  last seen, expiry, client IP and user agent (cut to 200 characters). The row
+  id names a session in the UI and the API; it is not a credential.
+- Every request looks the session up by hash. A missing or expired row means
+  "not signed in". The user row is still re-read, so disable, demotion and the
+  epoch check work as before.
+- **Sign out deletes the row**, so the cookie is dead at once, wherever a copy
+  of it is.
+- Bumping `users.session_epoch` (password change, used reset link, "sign out
+  everywhere", TOTP on, admin TOTP reset, SSO conversion) also deletes all of
+  that user's rows, in the same store call.
+- Lifetime stays an absolute 12 hours from sign-in; there is no idle timeout
+  and no sliding renewal. Last seen is written at most once a minute, so a
+  page view does not always cost a write. Expired rows are deleted when
+  someone signs in.
+- Bootstrap-admin sessions are rows too (no user; the user column is NULL), so
+  signing out ends them as well. Unsetting the bootstrap token still voids
+  them all.
+- **Account page:** lists your sessions (created, last seen, IP, browser),
+  marks the current one, and lets you end any of them.
+  **Users page:** an admin can end all of a person's sessions.
+- **API** (#50: sessions are not configuration, but no feature is UI-only):
+  `GET /api/sessions`, `DELETE /api/sessions/{id}` for your own;
+  `GET /api/users/{id}/sessions`, `DELETE /api/users/{id}/sessions/{sid}`
+  and `DELETE /api/users/{id}/sessions` (all) for admins. A DELETE of a
+  session that is gone returns 404. The response never contains the secret.
+  Bearer-token requests have no session of their own.
+- The CSRF token stays an HMAC of the cookie value under the session secret;
+  it is only accepted while the session row exists.
+- Ending sessions is audited (`session.revoke`, with who and whose); sign-in
+  and sign-out are already audited.
+- Rollout: the first start with this change does not accept the old signed
+  cookies, so everyone signs in once more.
+- Security tests: a signed-out cookie is refused; a cookie of a deleted
+  session is refused; an epoch bump refuses every older cookie; one user
+  cannot list or end another user's session (404, not 403, so ids are not
+  probed); the stored row does not contain the cookie value.
+
 **Bootstrap admin.** `TULLI_BOOTSTRAP_ADMIN_TOKEN` keeps working for the API and
 for web login (a separate field on the login page, shown only when the token is
 configured). It exists to create the first real admin and that admin's
