@@ -53,7 +53,7 @@ func TestSetup_HTTPSPage(t *testing.T) {
 		"git credential approve",
 		"host=git.tulli.example\n",
 		"password=YOUR-TOKEN",
-		`href="/setup">Setup</a>`,
+		`href="/setup" class="active">Setup</a>`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("/setup lacks %q", want)

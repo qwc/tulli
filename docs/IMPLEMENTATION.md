@@ -257,6 +257,17 @@ carve-out into its own executable stays a `main()`+Dockerfile change.
   Bearer-token requests (tullictl, robots) are exempt, because browsers never
   add that header on their own. A test asserts that every rendered POST form
   carries the token.
+- **Navigation (`internal/web/admin.go`).** The top bar holds the daily
+  pages only: Repos, Triage (if allowed), Setup, and Admin for admins. The
+  username next to "Sign out" links to `/account`. Admin pages share a
+  grouped sidebar (`adminNav`: People & access, Review, Notifications,
+  System). The active entry comes from the request path, so the section
+  URLs are unchanged. `GET /admin` is an overview with status lines per
+  section, such as people and disabled accounts, robot tokens expiring
+  within 14 days, webhooks whose last delivery failed, unset upstream
+  hosts and invalid stored settings. A read error shows up as a red line
+  and does not fail the page. To add an admin page, add it to `adminNav`
+  and, if it has a status, to the map in `adminPage`.
 - **Deferred but unblocked:** LDAP/OIDC login buttons (6e), passwords (never),
   triage views (6d), per-repo RBAC (6g), an audit-events page (needs a
   `RecentAccessEvents` query, not yet written).

@@ -334,6 +334,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /triage/ai-summary", s.guardTriageHTML(s.htmlTriageAISummary))
 	mux.HandleFunc("POST /triage/{id}", s.guardTriageHTML(s.triageDecide))
 	mux.HandleFunc("POST /triage/bulk", s.guardTriageHTML(s.htmlTriageBulk))
+	mux.HandleFunc("GET /admin", s.guardHTML(auth.RoleAdmin, s.adminPage))
 	mux.HandleFunc("GET /users", s.guardHTML(auth.RoleAdmin, s.usersPage))
 	mux.HandleFunc("POST /users", s.guardHTML(auth.RoleAdmin, s.usersCreate))
 	mux.HandleFunc("GET /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.tokensPage(true)))

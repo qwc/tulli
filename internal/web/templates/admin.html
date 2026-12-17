@@ -1,0 +1,17 @@
+{{define "content"}}
+{{with .Data}}
+<h1>Admin</h1>
+<p class="muted">Each section is also under <code>/api</code>. Red lines want attention.</p>
+{{range .Groups}}
+<h2 class="admingroup">{{.Name}}</h2>
+<div class="cards">
+  {{range .Cards}}
+  <a class="card" href="{{.Path}}">
+    <strong>{{.Label}}</strong>
+    {{range .Lines}}<span class="status{{if .Bad}} bad{{end}}">{{.Text}}</span>{{end}}
+  </a>
+  {{end}}
+</div>
+{{end}}
+{{end}}
+{{end}}

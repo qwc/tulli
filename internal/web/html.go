@@ -73,6 +73,7 @@ func parseTemplates() map[string]*template.Template {
 			}
 			return m
 		},
+		"adminNav": func() []adminGroup { return adminNav },
 		"short": func(s string) string { // short commit sha for display
 			if len(s) > 10 {
 				return s[:10]
@@ -80,7 +81,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot", "teams", "team"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot", "teams", "team", "admin"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}
@@ -124,6 +125,25 @@ type page struct {
 	// Triage: the viewer may open the triage queue (a global reviewer, or a
 	// team reviewer grant, §5.7).
 	Triage bool
+	// Nav marks the active top-bar entry (repos, triage, setup, account);
+	// Admin is the active admin sidebar entry, "" outside the admin area
+	// (no sidebar). Both come from the request path.
+	Nav, Admin string
+}
+
+// navSection is the top-bar entry a URL path belongs to.
+func navSection(path string) string {
+	switch {
+	case path == "/" || strings.HasPrefix(path, "/repos/"):
+		return "repos"
+	case path == "/triage":
+		return "triage"
+	case path == "/setup":
+		return "setup"
+	case path == "/account" || strings.HasPrefix(path, "/account/"):
+		return "account"
+	}
+	return ""
 }
 
 // windowView is the sign-in window as the pages state it.
@@ -160,7 +180,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	// Render into a buffer first so a template error yields a clean 500 rather
 	// than a half-written 200.
 	var buf bytes.Buffer
-	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me), Triage: me.UserID != 0 && s.mayTriage(r.Context(), me) || isGlobalReviewer(me)}); err != nil {
+	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me), Triage: me.UserID != 0 && s.mayTriage(r.Context(), me) || isGlobalReviewer(me),
+		Nav: navSection(r.URL.Path), Admin: adminSectionFor(me, r.URL.Path)}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return
