@@ -200,3 +200,29 @@ func (s *Store) HasLiveCredentials(ctx context.Context, userID int64) (bool, err
 	n, err := s.q.CountLiveCredentials(ctx, userID)
 	return n > 0, err
 }
+
+func (s *Store) DeleteUser(ctx context.Context, userID int64, at time.Time) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := s.q.WithTx(tx)
+	n, err := q.TombstoneUser(ctx, sqlc.TombstoneUserParams{ID: userID, DeletedAt: pgTime(at)})
+	if err != nil || n == 0 {
+		return false, err
+	}
+	for _, del := range []func(context.Context, int64) error{
+		q.DeleteUserTokens, q.DeleteUserSSHKeys, q.DeleteUserRecoveryCodes,
+		q.DeleteUserTOTPRow, q.DeleteUserIdentities, q.DeleteUserTeamMemberships, q.DeleteUserSSOMark,
+		q.DeleteUserAccountLinks,
+	} {
+		if err := del(ctx, userID); err != nil {
+			return false, err
+		}
+	}
+	if err := q.DeleteUserWebSessions(ctx, &userID); err != nil {
+		return false, err
+	}
+	return true, tx.Commit(ctx)
+}

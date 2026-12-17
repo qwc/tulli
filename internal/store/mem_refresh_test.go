@@ -54,4 +54,5 @@ func TestMem_TOTPContract(t *testing.T)          { storetest.TOTP(t, NewMem()) }
 
 var _ storetest.WebSessionStore = (*Mem)(nil)
 
-func TestMem_WebSessionsContract(t *testing.T) { storetest.WebSessions(t, NewMem()) }
+func TestMem_WebSessionsContract(t *testing.T)   { storetest.WebSessions(t, NewMem()) }
+func TestMem_UserTombstoneContract(t *testing.T) { storetest.UserTombstone(t, NewMem()) }

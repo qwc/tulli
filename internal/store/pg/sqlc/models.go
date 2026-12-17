@@ -343,6 +343,7 @@ type User struct {
 	DisabledAt     pgtype.Timestamptz
 	DisabledReason *string
 	Description    string
+	DeletedAt      pgtype.Timestamptz
 }
 
 type UserIdentity struct {

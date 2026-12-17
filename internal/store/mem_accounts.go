@@ -274,3 +274,49 @@ func (m *Mem) HasLiveCredentials(_ context.Context, userID int64) (bool, error) 
 	}
 	return false, nil
 }
+
+// DeleteUser removes a person. Mem keeps no history rows that name users,
+// so the tombstone is simply gone from every lookup, as in Postgres.
+func (m *Mem) DeleteUser(_ context.Context, userID int64, _ time.Time) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.users[userID]
+	if !ok || a.Kind != auth.KindHuman {
+		return false, nil
+	}
+	delete(m.users, userID)
+	delete(m.userMeta, userID)
+	delete(m.totp, userID)
+	delete(m.recovery, userID)
+	delete(m.ssoMarks, userID)
+	m.dropUserFromTeamsLocked(userID)
+	for h, t := range m.tokens {
+		if t.userID == userID {
+			delete(m.tokens, h)
+		}
+	}
+	for fp, uid := range m.sshKeys {
+		if uid == userID {
+			delete(m.sshKeys, fp)
+			delete(m.keyMeta, fp)
+		}
+	}
+	for id, ws := range m.webSessions {
+		if ws.UserID == userID {
+			delete(m.webSessions, id)
+		}
+	}
+	for h, l := range m.links {
+		if l.userID == userID {
+			delete(m.links, h)
+		}
+	}
+	for k, uid := range m.extIDs {
+		if uid == userID {
+			delete(m.extIDs, k)
+			delete(m.extLogin, k)
+			delete(m.extNotice, k)
+		}
+	}
+	return true, nil
+}

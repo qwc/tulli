@@ -50,4 +50,5 @@ func TestPG_RefreshContract(t *testing.T) {
 	t.Run("TokenNotice", func(t *testing.T) { storetest.TokenNotice(t, s) })
 	t.Run("Teams", func(t *testing.T) { storetest.Teams(t, s) })
 	t.Run("WebSessions", func(t *testing.T) { storetest.WebSessions(t, s) })
+	t.Run("UserTombstone", func(t *testing.T) { storetest.UserTombstone(t, s) })
 }

@@ -715,8 +715,8 @@ bootstrap token) and `api` implies `api:read`.
   setup page with it in the credential snippet (no redirect, so the secret
   is shown once). Password sign-in redirects to `/setup` when
   `HasLiveCredentials` is false.
-- API: `GET/POST /api/v1/tokens`, `DELETE /api/v1/tokens/{tid}`; admin
-  `GET/POST /api/v1/users/{id}/tokens`, `DELETE …/{tid}`. A bodiless admin POST
+- API: `GET/POST /api/v1/tokens`, `GET/DELETE /api/v1/tokens/{tid}`; admin
+  `GET/POST /api/v1/users/{id}/tokens`, `GET/DELETE …/{tid}`. A bodiless admin POST
   keeps the old behaviour (a `git`+`api` token named "token").
 - Tests: store contract (Mem + PG) for scopes, expiry, owner-only revoke,
   touch, credentials check; web tests for scope matrix, list without secrets,
@@ -1401,6 +1401,40 @@ validates them; PR 2 (below) signs in through them.
   TOTP on the setup step is unreachable (no enrolling with the password
   alone); OIDC, robot and password-less accounts are never covered; no key
   → `503`, no session. 12 mutants killed.
+
+**API v1 (spec §5.8, #50).**
+- `internal/web/apiv1.go`: every JSON route is under `/api/v1` (`/api` is
+  gone). Errors are `application/problem+json` (`writeProblem`; `writeErr`
+  is its one-message form); `decode` names the field of a bad body
+  (unknown field, wrong type). Lists are `{"items", "next_cursor"}`:
+  `writeList` for whole lists, `parsePage` + `pageOf`/`writePage` for
+  paged ones (`?limit=` 1–500, default 100; the cursor is an opaque id
+  position, so it survives inserts and deletes between pages). Paging is in
+  memory over the store's id-ordered list for now. `tullictl` follows
+  `next_cursor`.
+- `internal/web/users_api.go`: people as a resource. `GET /users` (paged,
+  people only), `GET`/`PUT`/`DELETE /users/{id}`; a robot id is 404. `PUT`
+  takes name, email, role and `disabled` (required); fields the account's
+  source sets are refused with `409` naming them (LDAP: name, email, role;
+  OIDC: name and email, and the role when the provider has a `role_map`).
+  Demoting, disabling or deleting the last active admin person is `409`, as
+  is deleting yourself.
+- **Delete is a tombstone**: migration 00031 `users.deleted_at`;
+  `DeleteUser` (one transaction) clears email and password, bumps the epoch,
+  marks the row disabled, and deletes tokens, SSH keys, sessions, TOTP and
+  recovery codes, external identity links, team memberships, the SSO mark
+  and pending links. Every account lookup skips tombstones, so the email
+  is free and an LDAP/OIDC sign-in makes a new account. The Users page has
+  a Delete button with the same rules.
+- Also: `GET`/`DELETE /users/{id}/keys[/{kid}]` (owner-scoped),
+  `GET /tokens/{tid}` and `GET /users/{id}/tokens/{tid}` (owner-scoped;
+  revoked ones too), and creating a user, key or token answers with the
+  object (token: plus the secret, once) and a `Location`.
+- Tests: `apiv1_test.go` (old paths 404, problem+json per status, field
+  errors, paging end to end, bad limit/cursor), `TestPageOf`,
+  `users_api_test.go` (CRUD, tombstone, self and last admin, source-owned
+  fields, keys, token read, the UI button), store contract `UserTombstone`
+  (Mem + Postgres).
 
 ---
 

@@ -15,8 +15,10 @@
 //	tullictl override <repoID> <ref|-> <fingerprint|leak_id> <reason...>
 //	tullictl user-create  <role> <kind> <email|robot-name> [display name]
 //	tullictl password-link <userID>
+//	tullictl users | user <id> | user-set <id> <file.json|-> | user-rm <id>   (admin; people)
+//	tullictl keys <userID> | key-add <userID> <pubkey-file|-> | key-rm <userID> <keyID>
 //	tullictl token-create <userID> <name> <scopes> [days]
-//	tullictl tokens | token-new <name> <scopes> [days] | token-revoke <id>
+//	tullictl tokens | token <id> | token-new <name> <scopes> [days] | token-revoke <id>
 //	tullictl refresh  <repoID>                        (reviewer; "update now", #22)
 //	tullictl rescan   <repoID>                        (reviewer; rescan full history, #59)
 //	tullictl triage   [query string, e.g. kind=secret&q=docs or mine=1]   (reviewer or team grant; the queue as JSON)
@@ -156,6 +158,36 @@ func main() {
 		})
 	case "token-revoke":
 		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/v1/tokens/" + args[0]) })
+	case "token":
+		err = needN(args, 1, "token <tokenID>", func() error { return c.get("/api/v1/tokens/" + url.PathEscape(args[0])) })
+	case "users":
+		err = c.get("/api/v1/users")
+	case "user":
+		err = needN(args, 1, "user <userID>", func() error { return c.get(userPath(args[0])) })
+	case "user-set":
+		err = needN(args, 2, "user-set <userID> <file.json|->", func() error {
+			body, err := readJSONArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.do(http.MethodPut, userPath(args[0]), body)
+		})
+	case "user-rm":
+		err = needN(args, 1, "user-rm <userID>", func() error { return c.del(userPath(args[0])) })
+	case "keys":
+		err = needN(args, 1, "keys <userID>", func() error { return c.get(userPath(args[0]) + "/keys") })
+	case "key-add":
+		err = needN(args, 2, "key-add <userID> <pubkey-file|->", func() error {
+			b, err := readArg(args[1])
+			if err != nil {
+				return err
+			}
+			return c.post(userPath(args[0])+"/keys", map[string]any{"public_key": strings.TrimSpace(string(b))})
+		})
+	case "key-rm":
+		err = needN(args, 2, "key-rm <userID> <keyID>", func() error {
+			return c.del(userPath(args[0]) + "/keys/" + url.PathEscape(args[1]))
+		})
 	case "refresh":
 		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/v1/repos/"+args[0]+"/refresh", nil) })
 	case "triage":
@@ -365,13 +397,7 @@ func main() {
 		err = needN(args, 1, "robot-keys <id>", func() error { return c.get(robotPath(args[0]) + "/keys") })
 	case "robot-key-add":
 		err = needN(args, 2, "robot-key-add <id> <pubkey-file|->", func() error {
-			var b []byte
-			var err error
-			if args[1] == "-" {
-				b, err = io.ReadAll(os.Stdin)
-			} else {
-				b, err = os.ReadFile(args[1])
-			}
+			b, err := readArg(args[1])
 			if err != nil {
 				return err
 			}
@@ -462,6 +488,16 @@ func aiWaive(c *client, reason string) error {
 }
 
 func robotPath(id string) string { return "/api/v1/robots/" + url.PathEscape(id) }
+
+func userPath(id string) string { return "/api/v1/users/" + url.PathEscape(id) }
+
+// readArg reads a file, or stdin for "-".
+func readArg(path string) ([]byte, error) {
+	if path == "-" {
+		return io.ReadAll(os.Stdin)
+	}
+	return os.ReadFile(path)
+}
 
 func teamPath(id string) string { return "/api/v1/teams/" + url.PathEscape(id) }
 
@@ -660,8 +696,16 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   override      <repoID> <ref|-> <fingerprint|leak_id> <reason...>
   user-create   <role> <kind> <email|robot-name> [display name]
   password-link <userID>                         (admin; one-time set-password link, 24h)
+  users                                          (admin; people, robots are under robots)
+  user          <userID>
+  user-set      <userID> <file.json|->           (admin; PUT {name,email,role,disabled}, in full)
+  user-rm       <userID>                         (admin; deletes the person, history keeps the name)
+  keys          <userID>                         (admin; their SSH keys)
+  key-add       <userID> <pubkey-file|->
+  key-rm        <userID> <keyID>
   tokens                                         (your tokens)
   token-new     <name> <scopes> [days]           scopes: git,api:read,api; days: expiry (default never)
+  token         <tokenID>                        (one of your tokens)
   token-revoke  <tokenID>
   token-create  <userID> <name> <scopes> [days]  (admin; e.g. a robot's git token)
   refresh       <repoID>                         (update now; changes are staged, not served)

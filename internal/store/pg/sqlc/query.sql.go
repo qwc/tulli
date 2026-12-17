@@ -74,7 +74,7 @@ func (q *Queries) AIWaiveRuleByID(ctx context.Context, id int64) (AiWaiveRule, e
 
 const accountByEmail = `-- name: AccountByEmail :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
-FROM users WHERE lower(email) = lower($1)
+FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL
 `
 
 type AccountByEmailRow struct {
@@ -108,7 +108,7 @@ func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEm
 
 const accountByID = `-- name: AccountByID :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
-FROM users WHERE id = $1
+FROM users WHERE id = $1 AND deleted_at IS NULL
 `
 
 type AccountByIDRow struct {
@@ -925,6 +925,87 @@ func (q *Queries) DeleteUnusedOIDCProvider(ctx context.Context, id int64) (int64
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const deleteUserAccountLinks = `-- name: DeleteUserAccountLinks :exec
+DELETE FROM account_links WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserAccountLinks(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserAccountLinks, userID)
+	return err
+}
+
+const deleteUserIdentities = `-- name: DeleteUserIdentities :exec
+DELETE FROM user_identities WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserIdentities(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserIdentities, userID)
+	return err
+}
+
+const deleteUserRecoveryCodes = `-- name: DeleteUserRecoveryCodes :exec
+DELETE FROM totp_recovery_codes WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserRecoveryCodes(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserRecoveryCodes, userID)
+	return err
+}
+
+const deleteUserSSHKeys = `-- name: DeleteUserSSHKeys :exec
+DELETE FROM ssh_keys WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserSSHKeys(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserSSHKeys, userID)
+	return err
+}
+
+const deleteUserSSOMark = `-- name: DeleteUserSSOMark :exec
+DELETE FROM sso_link_marks WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserSSOMark(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserSSOMark, userID)
+	return err
+}
+
+const deleteUserTOTPRow = `-- name: DeleteUserTOTPRow :exec
+DELETE FROM user_totp WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserTOTPRow(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserTOTPRow, userID)
+	return err
+}
+
+const deleteUserTeamMemberships = `-- name: DeleteUserTeamMemberships :exec
+DELETE FROM team_members WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserTeamMemberships(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserTeamMemberships, userID)
+	return err
+}
+
+const deleteUserTokens = `-- name: DeleteUserTokens :exec
+DELETE FROM tokens WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserTokens(ctx context.Context, userID int64) error {
+	_, err := q.db.Exec(ctx, deleteUserTokens, userID)
+	return err
+}
+
+const deleteUserWebSessions = `-- name: DeleteUserWebSessions :exec
+DELETE FROM web_sessions WHERE user_id = $1
+`
+
+func (q *Queries) DeleteUserWebSessions(ctx context.Context, userID *int64) error {
+	_, err := q.db.Exec(ctx, deleteUserWebSessions, userID)
+	return err
 }
 
 const deleteWebSession = `-- name: DeleteWebSession :execrows
@@ -2820,7 +2901,7 @@ func (q *Queries) ListTokens(ctx context.Context, userID int64) ([]ListTokensRow
 }
 
 const listUsers = `-- name: ListUsers :many
-SELECT id, name, email, role, kind FROM users ORDER BY id
+SELECT id, name, email, role, kind FROM users WHERE deleted_at IS NULL ORDER BY id
 `
 
 type ListUsersRow struct {
@@ -3433,7 +3514,7 @@ func (q *Queries) PutSetting(ctx context.Context, arg PutSettingParams) (Setting
 const recipientsForRepo = `-- name: RecipientsForRepo :many
 SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
-WHERE a.repo_id = $1 AND a.user_id IS NOT NULL
+WHERE a.repo_id = $1 AND a.user_id IS NOT NULL AND u.deleted_at IS NULL
 `
 
 type RecipientsForRepoRow struct {
@@ -4090,6 +4171,29 @@ func (q *Queries) TeamsOfUser(ctx context.Context, userID int64) ([]int64, error
 		return nil, err
 	}
 	return items, nil
+}
+
+const tombstoneUser = `-- name: TombstoneUser :execrows
+UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL,
+    session_epoch = session_epoch + 1,
+    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin')
+WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL
+`
+
+type TombstoneUserParams struct {
+	ID        int64
+	DeletedAt pgtype.Timestamptz
+}
+
+// Deleting a person (spec §5.8): the row stays for history, everything that
+// signs in goes. Also disabled, so a credential missed below would still be
+// refused.
+func (q *Queries) TombstoneUser(ctx context.Context, arg TombstoneUserParams) (int64, error) {
+	result, err := q.db.Exec(ctx, tombstoneUser, arg.ID, arg.DeletedAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const touchExternalLogin = `-- name: TouchExternalLogin :exec
@@ -4780,7 +4884,7 @@ func (q *Queries) UserByFingerprint(ctx context.Context, fingerprint string) (Us
 }
 
 const userByID = `-- name: UserByID :one
-SELECT id, name, email, role, kind FROM users WHERE id = $1
+SELECT id, name, email, role, kind FROM users WHERE id = $1 AND deleted_at IS NULL
 `
 
 type UserByIDRow struct {

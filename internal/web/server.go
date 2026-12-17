@@ -225,11 +225,19 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/repos/{id}/updates/{uid}/{action}", s.guardRepo(s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/v1/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/v1/users", s.guard(auth.RoleAdmin, s.createUser))
+	mux.HandleFunc("GET /api/v1/users", s.guard(auth.RoleAdmin, s.apiUsersList))
+	mux.HandleFunc("GET /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserGet))
+	mux.HandleFunc("PUT /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserPut))
+	mux.HandleFunc("DELETE /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserDelete))
+	mux.HandleFunc("GET /api/v1/users/{id}/keys", s.guard(auth.RoleAdmin, s.apiUserKeys))
+	mux.HandleFunc("DELETE /api/v1/users/{id}/keys/{kid}", s.guard(auth.RoleAdmin, s.apiUserKeyDelete))
 	mux.HandleFunc("GET /api/v1/tokens", s.guard(auth.RoleViewer, s.apiTokensList(false)))
 	mux.HandleFunc("POST /api/v1/tokens", s.guard(auth.RoleViewer, s.apiTokensCreate(false)))
+	mux.HandleFunc("GET /api/v1/tokens/{tid}", s.guard(auth.RoleViewer, s.apiTokenGet(false)))
 	mux.HandleFunc("DELETE /api/v1/tokens/{tid}", s.guard(auth.RoleViewer, s.apiTokensRevoke(false)))
 	mux.HandleFunc("GET /api/v1/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensList(true)))
 	mux.HandleFunc("POST /api/v1/users/{id}/tokens", s.guard(auth.RoleAdmin, s.apiTokensCreate(true)))
+	mux.HandleFunc("GET /api/v1/users/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiTokenGet(true)))
 	mux.HandleFunc("DELETE /api/v1/users/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiTokensRevoke(true)))
 	mux.HandleFunc("POST /api/v1/users/{id}/keys", s.guard(auth.RoleAdmin, s.addKey))
 	mux.HandleFunc("GET /api/v1/teams", s.guard(auth.RoleAdmin, s.apiTeamsList))
@@ -355,6 +363,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.usersUpdateProfile))
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
+	mux.HandleFunc("POST /users/{id}/delete", s.guardHTML(auth.RoleAdmin, s.usersDelete))
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
@@ -929,6 +938,16 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	s.audit(r, "user-create", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
+	if u.Kind == auth.KindRobot {
+		w.Header().Set("Location", "/api/v1/robots/"+strconv.FormatInt(uid, 10))
+		writeJSON(w, http.StatusCreated, map[string]any{"id": uid})
+		return
+	}
+	w.Header().Set("Location", "/api/v1/users/"+strconv.FormatInt(uid, 10))
+	if a, ok, err := s.store.AccountByID(r.Context(), uid); err == nil && ok {
+		writeJSON(w, http.StatusCreated, toUserJSON(a))
+		return
+	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": uid})
 }
 
@@ -950,10 +969,21 @@ func (s *Server) addKey(w http.ResponseWriter, r *http.Request, _ auth.Identity)
 		writeErr(w, http.StatusBadRequest, "invalid public key")
 		return
 	}
+	if _, found, err := s.store.AccountByID(r.Context(), uid); err != nil || !found {
+		writeErr(w, http.StatusNotFound, "no such user")
+		return
+	}
 	fp := ssh.FingerprintSHA256(pub)
 	if err := s.store.InsertSSHKey(r.Context(), uid, fp, req.PublicKey); err != nil {
-		writeErr(w, http.StatusInternalServerError, "store key failed")
+		writeErr(w, http.StatusConflict, "store key failed (is the key already in use?)")
 		return
+	}
+	for _, k := range mustKeys(s.store.ListSSHKeys(r.Context(), uid)) {
+		if k.Fingerprint == fp {
+			w.Header().Set("Location", r.URL.Path+"/"+strconv.FormatInt(k.ID, 10))
+			writeJSON(w, http.StatusCreated, toSSHKeyJSON(k))
+			return
+		}
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"fingerprint": fp})
 }

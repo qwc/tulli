@@ -288,12 +288,23 @@ func (s *Server) apiTokensCreate(ofPath bool) handlerFunc {
 				return
 			}
 		}
-		raw, _, _, err := s.mintToken(r, me, owner, req)
+		raw, tid, _, err := s.mintToken(r, me, owner, req)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusCreated, map[string]any{"token": raw})
+		// The token object, and the secret this once.
+		out := struct {
+			tokenJSON
+			Token string `json:"token"`
+		}{Token: raw}
+		if t, ok := s.tokenOf(r, uid, tid); ok {
+			out.tokenJSON = t
+		} else {
+			out.ID = tid
+		}
+		w.Header().Set("Location", strings.TrimSuffix(r.URL.Path, "/")+"/"+strconv.FormatInt(tid, 10))
+		writeJSON(w, http.StatusCreated, out)
 	}
 }
 
@@ -319,5 +330,40 @@ func (s *Server) apiTokensRevoke(ofPath bool) handlerFunc {
 		}
 		s.audit(r, "token-revoke", "success", me.Login, me.UserID, "target.user.id", uid, "token.id", tid)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": tid})
+	}
+}
+
+// tokenOf finds one of uid's tokens by id (live, expired or revoked).
+func (s *Server) tokenOf(r *http.Request, uid, tid int64) (tokenJSON, bool) {
+	list, err := s.store.ListTokens(r.Context(), uid)
+	if err != nil {
+		return tokenJSON{}, false
+	}
+	for _, t := range list {
+		if t.ID == tid {
+			return tokenJSONOf(t), true
+		}
+	}
+	return tokenJSON{}, false
+}
+
+func (s *Server) apiTokenGet(ofPath bool) handlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+		uid, ok := s.apiTokenOwner(w, r, me, ofPath)
+		if !ok {
+			return
+		}
+		tid, err := strconv.ParseInt(r.PathValue("tid"), 10, 64)
+		if err != nil {
+			writeErr(w, http.StatusNotFound, "no such token")
+			return
+		}
+		// Scoped to the owner: someone else's token id is 404.
+		t, found := s.tokenOf(r, uid, tid)
+		if !found {
+			writeErr(w, http.StatusNotFound, "no such token")
+			return
+		}
+		writeJSON(w, http.StatusOK, t)
 	}
 }

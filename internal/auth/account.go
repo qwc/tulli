@@ -80,6 +80,12 @@ type AccountStore interface {
 	// more) and ends its sessions. EnableUser undoes it.
 	DisableUser(ctx context.Context, userID int64, reason DisabledReason, at time.Time) error
 	EnableUser(ctx context.Context, userID int64) error
+	// DeleteUser deletes a person, leaving a tombstone (spec §5.8): the row
+	// stays for history, but no lookup finds it any more. Their tokens, SSH
+	// keys, sessions, TOTP, external identity links, team memberships and
+	// pending links go, and the email is freed. false: no such live person
+	// (robots are deleted through DeleteRobot).
+	DeleteUser(ctx context.Context, userID int64, at time.Time) (bool, error)
 	// InsertAccountLink stores a one-time set-password link (hashed) and
 	// deletes the user's other unused links. createdBy 0 = the bootstrap admin.
 	InsertAccountLink(ctx context.Context, userID int64, tokenHash string, expires time.Time, createdBy int64) error

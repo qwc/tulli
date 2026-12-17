@@ -56,10 +56,10 @@ WHERE t.token_hash = $1 AND u.disabled_at IS NULL
   AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > NOW());
 
 -- name: UserByID :one
-SELECT id, name, email, role, kind FROM users WHERE id = $1;
+SELECT id, name, email, role, kind FROM users WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: ListUsers :many
-SELECT id, name, email, role, kind FROM users ORDER BY id;
+SELECT id, name, email, role, kind FROM users WHERE deleted_at IS NULL ORDER BY id;
 
 -- Accounts (§5.1).
 
@@ -69,11 +69,47 @@ VALUES ($1, sqlc.narg('email'), $2, $3, $4, $5) RETURNING id;
 
 -- name: AccountByEmail :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
-FROM users WHERE lower(email) = lower($1);
+FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL;
 
 -- name: AccountByID :one
 SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
-FROM users WHERE id = $1;
+FROM users WHERE id = $1 AND deleted_at IS NULL;
+
+-- name: TombstoneUser :execrows
+-- Deleting a person (spec §5.8): the row stays for history, everything that
+-- signs in goes. Also disabled, so a credential missed below would still be
+-- refused.
+UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL,
+    session_epoch = session_epoch + 1,
+    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin')
+WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL;
+
+-- name: DeleteUserTokens :exec
+DELETE FROM tokens WHERE user_id = $1;
+
+-- name: DeleteUserSSHKeys :exec
+DELETE FROM ssh_keys WHERE user_id = $1;
+
+-- name: DeleteUserWebSessions :exec
+DELETE FROM web_sessions WHERE user_id = $1;
+
+-- name: DeleteUserRecoveryCodes :exec
+DELETE FROM totp_recovery_codes WHERE user_id = $1;
+
+-- name: DeleteUserTOTPRow :exec
+DELETE FROM user_totp WHERE user_id = $1;
+
+-- name: DeleteUserIdentities :exec
+DELETE FROM user_identities WHERE user_id = $1;
+
+-- name: DeleteUserTeamMemberships :exec
+DELETE FROM team_members WHERE user_id = $1;
+
+-- name: DeleteUserSSOMark :exec
+DELETE FROM sso_link_marks WHERE user_id = $1;
+
+-- name: DeleteUserAccountLinks :exec
+DELETE FROM account_links WHERE user_id = $1;
 
 -- name: SetPasswordHash :exec
 -- A new password signs the user out everywhere else.
@@ -204,7 +240,7 @@ WHERE id = $1;
 -- repo-precise — ref-level pull attribution needs upload-pack want-parsing).
 SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
-WHERE a.repo_id = $1 AND a.user_id IS NOT NULL;
+WHERE a.repo_id = $1 AND a.user_id IS NOT NULL AND u.deleted_at IS NULL;
 
 -- name: RecordNotificationForLatestVerdict :one
 -- Idempotently record a notification against the latest verdict for (repo, ref):

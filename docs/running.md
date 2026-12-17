@@ -506,6 +506,13 @@ Each disable, enable and role change is an audit log line.
 manual disable sticks: neither the sync nor a sign-in undoes it. Admins cannot
 disable themselves.
 
+**Deleting a person.** The **Users** page and `DELETE /api/v1/users/{id}`
+delete a person for good: their tokens, SSH keys, sessions, TOTP and team
+memberships go, and the email can be used again (a directory or SSO sign-in
+with it then creates a new account). Past decisions and events keep their
+name. You cannot delete yourself or the last active admin. Robots are
+deleted on their own page (`DELETE /api/v1/robots/{id}`).
+
 Operational contract:
 
 | | |
