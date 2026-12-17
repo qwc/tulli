@@ -1430,6 +1430,26 @@ validates them; PR 2 (below) signs in through them.
   `GET /tokens/{tid}` and `GET /users/{id}/tokens/{tid}` (owner-scoped;
   revoked ones too), and creating a user, key or token answers with the
   object (token: plus the secret, once) and a `Location`.
+- **OpenAPI** (`internal/web/openapi.yaml`, hand-written 3.1): embedded,
+  converted to JSON once and served at `GET /api/v1/openapi.json` without
+  auth. `Handler` registers through a `routeMux` that records the patterns;
+  `TestOpenAPI_RoutesAreDocumented` compares the `/api/v1` routes with the
+  document's operations both ways. Every response the web tests receive
+  (`req`, `rawReq`) is validated against the document with
+  `santhosh-tekuri/jsonschema/v6` (test-only, JSON Schema 2020-12), by path
+  template, method and status (`default` = the problem). Objects are
+  `additionalProperties: false` with every field required, so an
+  undocumented or missing field fails. `TULLI_OPENAPI_COVERAGE=1 go test
+  ./internal/web` lists the operations no test answers with a success (none
+  today).
+- Always-present fields: no `omitempty` on response types; ints that meant
+  "none" with 0 are pointers (`optNum`), lists are `[]` (`nonNil`).
+- Field errors: `internal/fielderr.Error` names the request field;
+  `Error()` is the plain message, so the UI is unchanged. The domain
+  validators (webhook, oidc, aireview, access, robots, tokens) return it;
+  `writeError` turns it into `errors[]`, `intentError.field` does the same
+  for the web layer's own checks, settings errors name `value`, and bulk
+  item errors are `items[i]` (with what was already done as `done`).
 - Tests: `apiv1_test.go` (old paths 404, problem+json per status, field
   errors, paging end to end, bad limit/cursor), `TestPageOf`,
   `users_api_test.go` (CRUD, tombstone, self and last admin, source-owned

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -60,6 +61,22 @@ type bulkError struct {
 	code    int
 	msg     string
 	invalid []bulkInvalid
+}
+
+// writeBulkErr answers a refused or stopped bulk request as problem+json:
+// each invalid item is a field error ("items[3]"), and what was already
+// decided before a stop is the "done" member.
+func writeBulkErr(w http.ResponseWriter, be *bulkError, done *bulkResult) {
+	out := struct {
+		problem
+		Done *bulkResult `json:"done,omitempty"`
+	}{problem: problem{Type: "about:blank", Title: http.StatusText(be.code), Status: be.code, Detail: be.msg}, Done: done}
+	for _, iv := range be.invalid {
+		out.Errors = append(out.Errors, fieldError{Field: fmt.Sprintf("items[%d]", iv.Index), Message: iv.Error})
+	}
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(be.code)
+	_ = json.NewEncoder(w).Encode(out)
 }
 
 func (e *bulkError) text() string {
@@ -217,7 +234,7 @@ func (s *Server) applyBulk(r *http.Request, req bulkReq, me auth.Identity) (bulk
 		return bulkResult{}, &bulkError{code: code, msg: "nothing was decided", invalid: invalid}
 	}
 
-	res := bulkResult{Decision: decision}
+	res := bulkResult{Decision: decision, Overrides: []overrideJSON{}, Acks: []ackJSON{}, CVEs: []bulkCVE{}}
 	for _, it := range secrets {
 		switch decision {
 		case "waive":
@@ -268,14 +285,11 @@ func (s *Server) apiTriageBulk(w http.ResponseWriter, r *http.Request, me auth.I
 	}
 	res, be := s.applyBulk(r, req, me)
 	if be != nil {
-		body := map[string]any{"error": be.msg}
-		if be.invalid != nil {
-			body["invalid"] = be.invalid
-		}
+		var done *bulkResult
 		if res.Count > 0 {
-			body["done"] = res
+			done = &res
 		}
-		writeJSON(w, be.code, body)
+		writeBulkErr(w, be, done)
 		return
 	}
 	writeJSON(w, http.StatusOK, res)

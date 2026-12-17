@@ -227,3 +227,11 @@ func optStr(s string) *string {
 	}
 	return &s
 }
+
+// nonNil is s, or an empty slice: a list field is [] in JSON, never null.
+func nonNil[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}

@@ -1,0 +1,2052 @@
+openapi: 3.1.0
+info:
+  title: tulli API
+  version: "1"
+  summary: Git customs — proxy, mirror, scan and quarantine with a human in the loop.
+  description: |
+    The JSON API of tulli (spec §5.8). Conventions:
+
+    - Errors are `application/problem+json` (RFC 9457). A validation error
+      adds `errors`, one entry per bad field, where `field` is the JSON path
+      in the request body (`events[1]`, `role_map.admin`).
+    - Every list is `{"items": [...], "next_cursor": ...}`. Lists that can
+      grow take `limit` (1–500, default 100) and `cursor` (the previous
+      page's `next_cursor`); `next_cursor` is null on the last page.
+      Configuration lists come whole.
+    - Request bodies are strict: an unknown field is a 400. `PUT` replaces
+      an object in full; there is no `PATCH`. `DELETE` answers 204, then 404.
+    - Every field of a response is present. An unset id, number, time or
+      object is `null`; an empty string is `""`; an empty list is `[]`.
+      Times are RFC 3339 in UTC.
+    - Secrets are never returned. A token is shown once, in the response
+      that creates it. `secret_ref` is a reference (`env:…`, `file:…`), not
+      a secret.
+
+    Authentication: a bearer token with the `api` scope (`api:read` for
+    reads). The web UI's session cookie works too, with the CSRF header on
+    writes. Roles: viewer < reviewer < admin; a reviewer decides only where
+    a team rule grants it (spec §5.7).
+  license:
+    name: AGPL-3.0-only
+    identifier: AGPL-3.0-only
+servers:
+  - url: /
+security:
+  - bearer: []
+
+tags:
+  - name: repos
+  - name: triage
+  - name: people
+  - name: tokens
+  - name: robots
+  - name: teams
+  - name: settings
+  - name: sign-in
+  - name: ai
+  - name: webhooks
+  - name: meta
+
+paths:
+  /api/v1/openapi.json:
+    get:
+      tags: [meta]
+      summary: This document
+      security: []
+      responses:
+        "200":
+          description: The OpenAPI document.
+          content:
+            application/json:
+              schema: {type: object}
+
+  # --- repos ---
+
+  /api/v1/repos:
+    get:
+      tags: [repos]
+      summary: List mirrored repos
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {description: One page of repos., content: {application/json: {schema: {$ref: '#/components/schemas/RepoList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [repos]
+      summary: A repo with its findings, vulnerabilities, refresh state and waivers
+      responses:
+        "200": {description: The repo., content: {application/json: {schema: {$ref: '#/components/schemas/RepoDetail'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [repos]
+      summary: Remove a repo (admin)
+      description: The mirror and all its data go; the next fetch through tulli mirrors it anew.
+      responses:
+        "202": {$ref: '#/components/responses/Applied'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/block:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [repos]
+      summary: Block a ref, or the whole repo
+      requestBody: {$ref: '#/components/requestBodies/Block'}
+      responses:
+        "202": {$ref: '#/components/responses/Applied'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/unblock:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [repos]
+      summary: Lift a manual block
+      requestBody: {$ref: '#/components/requestBodies/Block'}
+      responses:
+        "202": {$ref: '#/components/responses/Applied'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/overrides:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [repos]
+      summary: List the repo's waivers
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: by, in: query, description: '`ai`: only waivers an auto-waive rule wrote.', schema: {type: string, enum: [ai]}}
+      responses:
+        "200": {description: One page of waivers., content: {application/json: {schema: {$ref: '#/components/schemas/OverrideList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [repos]
+      summary: Waive a finding or a leaked secret (on one ref, or repo-wide)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                ref: {type: string, description: '"" = repo-wide.'}
+                fingerprint: {type: string}
+                leak_id: {type: string, description: 'The secret itself: every finding of it. Exactly one of fingerprint and leak_id.'}
+                reason: {type: string}
+      responses:
+        "202": {description: The waiver., content: {application/json: {schema: {$ref: '#/components/schemas/Override'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/overrides/{override}:
+    parameters: [{$ref: '#/components/parameters/id'}, {name: override, in: path, required: true, schema: {type: integer}}]
+    get:
+      tags: [repos]
+      summary: A waiver
+      responses:
+        "200": {description: The waiver., content: {application/json: {schema: {$ref: '#/components/schemas/Override'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [repos]
+      summary: Remove a waiver (the findings block again)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/acks:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [repos]
+      summary: List confirmed secrets (they stay blocked and leave the triage queue)
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {description: One page of acknowledgements., content: {application/json: {schema: {$ref: '#/components/schemas/AckList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [repos]
+      summary: Confirm a secret as real
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FindingTargetWithReason'}
+      responses:
+        "200": {description: The acknowledgement., content: {application/json: {schema: {$ref: '#/components/schemas/Ack'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/acks/{ack}:
+    parameters: [{$ref: '#/components/parameters/id'}, {name: ack, in: path, required: true, schema: {type: integer}}]
+    get:
+      tags: [repos]
+      summary: An acknowledgement
+      responses:
+        "200": {description: The acknowledgement., content: {application/json: {schema: {$ref: '#/components/schemas/Ack'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [repos]
+      summary: Undo a confirmation
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/cooldown:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    put:
+      tags: [repos]
+      summary: Set the repo's refresh cooldown (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [cooldown]
+              properties:
+                cooldown: {type: string, description: 'A Go duration such as 72h, 0, or "" / "default" for the instance default.'}
+      responses:
+        "200":
+          description: The stored cooldown.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [cooldown], properties: {cooldown: {type: string}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/refresh:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [repos]
+      summary: Update now (changes are staged, not served, until promoted)
+      responses:
+        "202": {$ref: '#/components/responses/Applied'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/rescan:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [repos]
+      summary: Scan the full history again (replaces the findings)
+      responses:
+        "202":
+          description: The rescan is queued (or one already was).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [rescan_pending, queued]
+                properties:
+                  rescan_pending: {type: boolean}
+                  queued: {type: boolean, description: false when a rescan was already queued or running.}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/updates/{uid}/{action}:
+    parameters:
+      - {$ref: '#/components/parameters/id'}
+      - {name: uid, in: path, required: true, schema: {type: integer}}
+      - {name: action, in: path, required: true, schema: {type: string, enum: [approve, reject, promote-now]}}
+    post:
+      tags: [repos]
+      summary: Decide about a staged update (approve or reject a held tag move; promote now skips the cooldown, admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [reason], properties: {reason: {type: string}}}
+      responses:
+        "202": {$ref: '#/components/responses/Applied'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repos/{id}/ai-reviews:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [ai]
+      summary: List the repo's AI pre-reviews
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {description: One page of reviews., content: {application/json: {schema: {$ref: '#/components/schemas/AIReviewList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [ai]
+      summary: Ask the AI reviewer about a secret (a suggestion only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/FindingTargetWithReason'}
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [key, state], properties: {key: {type: string}, state: {type: string}}}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- triage ---
+
+  /api/v1/triage:
+    get:
+      tags: [triage]
+      summary: The triage queue, grouped by repo
+      description: Filtered, not paged. `items` are the repo groups.
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - {name: kind, in: query, schema: {type: string, enum: [secret, cve, held]}}
+        - {name: severity, in: query, description: The minimum., schema: {type: string}}
+        - {name: repo, in: query, schema: {type: integer}}
+        - {name: ref, in: query, schema: {type: string, enum: [default, release, tag, branch]}}
+        - {name: path, in: query, description: Secrets only., schema: {type: string, enum: [code, test, docs, example, vendor]}}
+        - {name: ai, in: query, schema: {type: string, enum: [likely_false_positive, likely_real, needs_human, none]}}
+        - {name: mine, in: query, schema: {type: string, enum: ["1"]}}
+      responses:
+        "200": {description: The queue., content: {application/json: {schema: {$ref: '#/components/schemas/Triage'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/triage/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [triage]
+      summary: Decide about a CVE match
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision]
+              properties:
+                decision: {type: string, enum: [accept, dismiss, quarantine]}
+                note: {type: string}
+      responses:
+        "200":
+          description: The new status.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [id, status], properties: {id: {type: integer}, status: {type: string}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/triage/bulk:
+    post:
+      tags: [triage]
+      summary: One decision for many items, all or nothing
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [decision, items]
+              properties:
+                decision: {type: string, enum: [waive, confirm, accept, dismiss, quarantine]}
+                reason: {type: string}
+                items: {type: array, items: {$ref: '#/components/schemas/BulkItem'}}
+                ai_summary: {$ref: '#/components/schemas/AISummaryRef'}
+      responses:
+        "200": {description: What was decided., content: {application/json: {schema: {$ref: '#/components/schemas/BulkResult'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/triage/ai-summary:
+    post:
+      tags: [triage, ai]
+      summary: An AI summary of selected secrets, to send back with a bulk waive
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [items]
+              properties:
+                items: {type: array, items: {$ref: '#/components/schemas/BulkItem'}}
+      responses:
+        "200": {description: The summary., content: {application/json: {schema: {$ref: '#/components/schemas/AISummary'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- people ---
+
+  /api/v1/users:
+    get:
+      tags: [people]
+      summary: List people (admin); robots are under /robots
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {description: One page of people., content: {application/json: {schema: {$ref: '#/components/schemas/UserList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [people]
+      summary: Create a person (or a robot, kind robot) (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role, kind]
+              properties:
+                name: {type: string, description: Display name; required for robots.}
+                email: {type: string, description: Required for people.}
+                role: {$ref: '#/components/schemas/Role'}
+                kind: {type: string, enum: [human, robot]}
+                description: {type: string, description: Robots only.}
+                confirm_admin: {type: boolean, description: An admin robot needs it.}
+      responses:
+        "201":
+          description: The person; for a robot, its id (read it under /robots).
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: '#/components/schemas/User'}
+                  - {type: object, additionalProperties: false, required: [id], properties: {id: {type: integer}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [people]
+      summary: A person (admin); a robot or deleted id is 404
+      responses:
+        "200": {description: The person., content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [people]
+      summary: Replace a person's name, email, role and admin disable (admin)
+      description: A field the account's source sets (LDAP; a sign-in provider) cannot change here (409, naming it). The last active admin cannot lose admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, role, disabled]
+              properties:
+                name: {type: string}
+                email: {type: string}
+                role: {$ref: '#/components/schemas/Role'}
+                disabled: {type: boolean}
+      responses:
+        "200": {description: The person., content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [people]
+      summary: Delete a person (admin)
+      description: Leaves a tombstone. Their tokens, keys, sessions, TOTP, identity links and memberships go; the email is free again; history keeps the name. Not yourself, not the last active admin.
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/keys:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [people]
+      summary: A person's SSH keys (admin)
+      responses:
+        "200": {description: The keys., content: {application/json: {schema: {$ref: '#/components/schemas/SSHKeyList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [people]
+      summary: Add an SSH key (admin)
+      requestBody: {$ref: '#/components/requestBodies/SSHKey'}
+      responses:
+        "201":
+          description: The key.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/SSHKey'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/keys/{kid}:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/kid'}]
+    delete:
+      tags: [people]
+      summary: Delete an SSH key (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/password-link:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [people]
+      summary: A one-time set-password link, valid 24h (admin)
+      responses:
+        "201":
+          description: The link (mailed when mail is set up).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [link, expires, mailed, mail_error]
+                properties:
+                  link: {type: string}
+                  expires: {$ref: '#/components/schemas/Time'}
+                  mailed: {type: boolean}
+                  mail_error: {type: [string, "null"]}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/disable:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [people]
+      summary: Disable an account (admin)
+      responses:
+        "200": {$ref: '#/components/responses/Disabled'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/enable:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [people]
+      summary: Enable an account (admin)
+      responses:
+        "200": {$ref: '#/components/responses/Disabled'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/sso-link:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [people, sign-in]
+      summary: The pending conversion of a local account to single sign-on (admin)
+      responses:
+        "200": {description: The mark., content: {application/json: {schema: {$ref: '#/components/schemas/SSOLink'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [people, sign-in]
+      summary: Mark a local account for conversion at its next sign-in through this provider, 7 days (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [provider_id], properties: {provider_id: {type: integer}}}
+      responses:
+        "200": {description: The mark., content: {application/json: {schema: {$ref: '#/components/schemas/SSOLink'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [people, sign-in]
+      summary: Cancel the mark (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/sessions:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [people]
+      summary: A person's browser sessions (admin)
+      responses:
+        "200": {description: The sessions., content: {application/json: {schema: {$ref: '#/components/schemas/SessionList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [people]
+      summary: End all of a person's sessions (admin)
+      responses:
+        "200": {$ref: '#/components/responses/Ended'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/sessions/{sid}:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/sid'}]
+    delete:
+      tags: [people]
+      summary: End one of a person's sessions (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/totp:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [people]
+      summary: Whether two-factor sign-in is on (admin)
+      responses:
+        "200": {description: The status., content: {application/json: {schema: {$ref: '#/components/schemas/TOTP'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [people]
+      summary: Reset two-factor sign-in and sign the person out (admin; not your own)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/sessions:
+    get:
+      tags: [people]
+      summary: Your browser sessions
+      responses:
+        "200": {description: The sessions., content: {application/json: {schema: {$ref: '#/components/schemas/SessionList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/sessions/{sid}:
+    parameters: [{$ref: '#/components/parameters/sid'}]
+    delete:
+      tags: [people]
+      summary: End one of your sessions
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- tokens ---
+
+  /api/v1/tokens:
+    get:
+      tags: [tokens]
+      summary: Your tokens (never their secrets)
+      responses:
+        "200": {description: The tokens., content: {application/json: {schema: {$ref: '#/components/schemas/TokenList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [tokens]
+      summary: Create a token for yourself
+      requestBody: {$ref: '#/components/requestBodies/Token'}
+      responses:
+        "201": {$ref: '#/components/responses/NewToken'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/tokens/{tid}:
+    parameters: [{$ref: '#/components/parameters/tid'}]
+    get:
+      tags: [tokens]
+      summary: One of your tokens (revoked ones too)
+      responses:
+        "200": {description: The token., content: {application/json: {schema: {$ref: '#/components/schemas/Token'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [tokens]
+      summary: Revoke one of your tokens
+      responses:
+        "200": {$ref: '#/components/responses/Revoked'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/tokens:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [tokens]
+      summary: A user's tokens (admin)
+      responses:
+        "200": {description: The tokens., content: {application/json: {schema: {$ref: '#/components/schemas/TokenList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [tokens]
+      summary: Create a token for a user (admin; an empty body makes a git+api token named "token")
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TokenInput'}
+      responses:
+        "201": {$ref: '#/components/responses/NewToken'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/users/{id}/tokens/{tid}:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/tid'}]
+    get:
+      tags: [tokens]
+      summary: A user's token (admin)
+      responses:
+        "200": {description: The token., content: {application/json: {schema: {$ref: '#/components/schemas/Token'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [tokens]
+      summary: Revoke a user's token (admin)
+      responses:
+        "200": {$ref: '#/components/responses/Revoked'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- robots ---
+
+  /api/v1/robots:
+    get:
+      tags: [robots]
+      summary: List robots (admin)
+      responses:
+        "200": {description: The robots., content: {application/json: {schema: {$ref: '#/components/schemas/RobotList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [robots]
+      summary: Create a robot (admin)
+      requestBody: {$ref: '#/components/requestBodies/Robot'}
+      responses:
+        "201":
+          description: The robot.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Robot'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [robots]
+      summary: A robot (admin)
+      responses:
+        "200": {description: The robot., content: {application/json: {schema: {$ref: '#/components/schemas/Robot'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [robots]
+      summary: Replace a robot (admin)
+      requestBody: {$ref: '#/components/requestBodies/Robot'}
+      responses:
+        "200": {description: The robot., content: {application/json: {schema: {$ref: '#/components/schemas/Robot'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [robots]
+      summary: Delete a robot with its tokens and keys (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}/tokens:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [robots]
+      summary: A robot's tokens (admin)
+      responses:
+        "200": {description: The tokens., content: {application/json: {schema: {$ref: '#/components/schemas/TokenList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [robots]
+      summary: Create a robot token; it must expire, 1 to 365 days, default 90 (admin)
+      requestBody: {$ref: '#/components/requestBodies/Token'}
+      responses:
+        "201":
+          description: The token's id and secret (shown once).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, token, expires_at]
+                properties:
+                  id: {type: integer}
+                  token: {type: string}
+                  expires_at: {$ref: '#/components/schemas/Time'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}/tokens/{tid}:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/tid'}]
+    delete:
+      tags: [robots]
+      summary: Revoke a robot token (admin)
+      responses:
+        "200": {$ref: '#/components/responses/Revoked'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}/tokens/{tid}/rotate:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/tid'}]
+    post:
+      tags: [robots]
+      summary: Rotate a robot token; the old one lives on for the grace period (admin)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                grace_hours: {type: integer, minimum: 0, maximum: 168, description: Default 24; 0 cuts the old token off at once.}
+      responses:
+        "201":
+          description: The new token (shown once).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, token, rotated, grace_hours]
+                properties:
+                  id: {type: integer}
+                  token: {type: string}
+                  rotated: {type: integer}
+                  grace_hours: {type: integer}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}/keys:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [robots]
+      summary: A robot's SSH keys (admin)
+      responses:
+        "200": {description: The keys., content: {application/json: {schema: {$ref: '#/components/schemas/SSHKeyList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [robots]
+      summary: Add an SSH key to a robot (admin)
+      requestBody: {$ref: '#/components/requestBodies/SSHKey'}
+      responses:
+        "201": {description: The key., content: {application/json: {schema: {$ref: '#/components/schemas/SSHKey'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/robots/{id}/keys/{kid}:
+    parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/kid'}]
+    delete:
+      tags: [robots]
+      summary: Delete a robot's SSH key (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- teams ---
+
+  /api/v1/teams:
+    get:
+      tags: [teams]
+      summary: List teams (admin)
+      responses:
+        "200": {description: The teams., content: {application/json: {schema: {$ref: '#/components/schemas/TeamList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [teams]
+      summary: Create a team (admin)
+      requestBody: {$ref: '#/components/requestBodies/Team'}
+      responses:
+        "201": {description: The team., content: {application/json: {schema: {$ref: '#/components/schemas/Team'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/teams/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [teams]
+      summary: A team (admin)
+      responses:
+        "200": {description: The team., content: {application/json: {schema: {$ref: '#/components/schemas/Team'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [teams]
+      summary: Replace a team; members are the hand-added ones, synced members stay (admin)
+      requestBody: {$ref: '#/components/requestBodies/Team'}
+      responses:
+        "200": {description: The team., content: {application/json: {schema: {$ref: '#/components/schemas/Team'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [teams]
+      summary: Delete a team with its rules (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repo-rules:
+    get:
+      tags: [teams]
+      summary: List repo rules (admin)
+      responses:
+        "200": {description: The rules., content: {application/json: {schema: {$ref: '#/components/schemas/RepoRuleList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [teams]
+      summary: Create a repo rule (admin)
+      requestBody: {$ref: '#/components/requestBodies/RepoRule'}
+      responses:
+        "201": {description: The rule., content: {application/json: {schema: {$ref: '#/components/schemas/RepoRule'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/repo-rules/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [teams]
+      summary: A repo rule (admin)
+      responses:
+        "200": {description: The rule., content: {application/json: {schema: {$ref: '#/components/schemas/RepoRule'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [teams]
+      summary: Replace a repo rule (admin)
+      requestBody: {$ref: '#/components/requestBodies/RepoRule'}
+      responses:
+        "200": {description: The rule., content: {application/json: {schema: {$ref: '#/components/schemas/RepoRule'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [teams]
+      summary: Delete a repo rule (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- settings ---
+
+  /api/v1/settings:
+    get:
+      tags: [settings]
+      summary: Every runtime setting with its value and where it comes from (admin)
+      responses:
+        "200": {description: The settings., content: {application/json: {schema: {$ref: '#/components/schemas/SettingList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/settings/{key}:
+    parameters: [{name: key, in: path, required: true, schema: {type: string}}]
+    get:
+      tags: [settings]
+      summary: A setting (admin)
+      responses:
+        "200": {description: The setting., content: {application/json: {schema: {$ref: '#/components/schemas/Setting'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [settings]
+      summary: Store a value; it wins over the env value (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: object, additionalProperties: false, required: [value], properties: {value: {description: The value; its type depends on the setting.}}}
+      responses:
+        "200": {description: The setting., content: {application/json: {schema: {$ref: '#/components/schemas/Setting'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [settings]
+      summary: Drop the stored value; the env value or default applies again (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- sign-in providers ---
+
+  /api/v1/oidc-providers:
+    get:
+      tags: [sign-in]
+      summary: List sign-in providers (admin)
+      responses:
+        "200": {description: The providers., content: {application/json: {schema: {$ref: '#/components/schemas/OIDCProviderList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [sign-in]
+      summary: Create a sign-in provider (admin)
+      requestBody: {$ref: '#/components/requestBodies/OIDCProvider'}
+      responses:
+        "201":
+          description: The provider.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/OIDCProvider'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/oidc-providers/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [sign-in]
+      summary: A sign-in provider (admin)
+      responses:
+        "200": {description: The provider., content: {application/json: {schema: {$ref: '#/components/schemas/OIDCProvider'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [sign-in]
+      summary: Replace a sign-in provider; slug and type cannot change (admin)
+      requestBody: {$ref: '#/components/requestBodies/OIDCProvider'}
+      responses:
+        "200": {description: The provider., content: {application/json: {schema: {$ref: '#/components/schemas/OIDCProvider'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [sign-in]
+      summary: Delete a provider no account is linked to (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- AI ---
+
+  /api/v1/ai-reviewers:
+    get:
+      tags: [ai]
+      summary: List AI reviewers (admin)
+      responses:
+        "200": {description: The reviewers., content: {application/json: {schema: {$ref: '#/components/schemas/AIReviewerList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [ai]
+      summary: Create an AI reviewer (admin; at most one is enabled)
+      requestBody: {$ref: '#/components/requestBodies/AIReviewer'}
+      responses:
+        "201":
+          description: The reviewer.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AIReviewer'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/ai-reviewers/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [ai]
+      summary: An AI reviewer (admin)
+      responses:
+        "200": {description: The reviewer., content: {application/json: {schema: {$ref: '#/components/schemas/AIReviewer'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [ai]
+      summary: Replace an AI reviewer (admin)
+      requestBody: {$ref: '#/components/requestBodies/AIReviewer'}
+      responses:
+        "200": {description: The reviewer., content: {application/json: {schema: {$ref: '#/components/schemas/AIReviewer'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [ai]
+      summary: Delete an AI reviewer (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/ai-reviewers/{id}/test:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [ai]
+      summary: Review a built-in sample to check the setup (admin)
+      responses:
+        "200":
+          description: The sample and the answer.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [sample, suggestion, confidence, rationale, reviewer, prompt_version]
+                properties:
+                  sample: {type: object}
+                  suggestion: {type: string}
+                  confidence: {type: number}
+                  rationale: {type: string}
+                  reviewer: {type: string}
+                  prompt_version: {type: string}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/ai-waive-rules:
+    get:
+      tags: [ai]
+      summary: List auto-waive rules (admin)
+      responses:
+        "200": {description: The rules., content: {application/json: {schema: {$ref: '#/components/schemas/AIWaiveRuleList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [ai]
+      summary: Create an auto-waive rule (admin)
+      requestBody: {$ref: '#/components/requestBodies/AIWaiveRule'}
+      responses:
+        "201":
+          description: The rule.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/AIWaiveRule'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/ai-waive-rules/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [ai]
+      summary: An auto-waive rule (admin)
+      responses:
+        "200": {description: The rule., content: {application/json: {schema: {$ref: '#/components/schemas/AIWaiveRule'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [ai]
+      summary: Replace an auto-waive rule (admin)
+      requestBody: {$ref: '#/components/requestBodies/AIWaiveRule'}
+      responses:
+        "200": {description: The rule., content: {application/json: {schema: {$ref: '#/components/schemas/AIWaiveRule'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [ai]
+      summary: Delete an auto-waive rule; its waivers stay (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/ai-auto-waivers:
+    get:
+      tags: [ai]
+      summary: The waivers auto-waive rules wrote, newest first
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: repo, in: query, schema: {type: integer}}
+      responses:
+        "200": {description: One page of automatic waivers., content: {application/json: {schema: {$ref: '#/components/schemas/AIAutoWaiverList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- webhooks ---
+
+  /api/v1/webhooks:
+    get:
+      tags: [webhooks]
+      summary: List webhooks (admin)
+      responses:
+        "200": {description: The webhooks., content: {application/json: {schema: {$ref: '#/components/schemas/WebhookList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    post:
+      tags: [webhooks]
+      summary: Create a webhook (admin)
+      requestBody: {$ref: '#/components/requestBodies/Webhook'}
+      responses:
+        "201":
+          description: The webhook.
+          headers: {Location: {$ref: '#/components/headers/Location'}}
+          content: {application/json: {schema: {$ref: '#/components/schemas/Webhook'}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/webhooks/{id}:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [webhooks]
+      summary: A webhook (admin)
+      responses:
+        "200": {description: The webhook., content: {application/json: {schema: {$ref: '#/components/schemas/Webhook'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    put:
+      tags: [webhooks]
+      summary: Replace a webhook (admin)
+      requestBody: {$ref: '#/components/requestBodies/Webhook'}
+      responses:
+        "200": {description: The webhook., content: {application/json: {schema: {$ref: '#/components/schemas/Webhook'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+    delete:
+      tags: [webhooks]
+      summary: Delete a webhook with its deliveries (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/webhooks/{id}/test:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    post:
+      tags: [webhooks]
+      summary: Send a test event (admin)
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [event_id], properties: {event_id: {type: string}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/webhooks/{id}/deliveries:
+    parameters: [{$ref: '#/components/parameters/id'}]
+    get:
+      tags: [webhooks]
+      summary: A webhook's deliveries, newest first (admin)
+      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      responses:
+        "200": {description: One page of deliveries., content: {application/json: {schema: {$ref: '#/components/schemas/DeliveryList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
+  /api/v1/webhooks/{id}/deliveries/{did}/redeliver:
+    parameters: [{$ref: '#/components/parameters/id'}, {name: did, in: path, required: true, schema: {type: integer}}]
+    post:
+      tags: [webhooks]
+      summary: Deliver again (admin)
+      responses:
+        "202":
+          description: Queued.
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: false, required: [redelivering], properties: {redelivering: {type: integer}}}
+        default: {$ref: '#/components/responses/Problem'}
+
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: A tulli token with the api scope (api:read for reads).
+
+  parameters:
+    id: {name: id, in: path, required: true, schema: {type: integer}}
+    kid: {name: kid, in: path, required: true, description: The SSH key id., schema: {type: integer}}
+    tid: {name: tid, in: path, required: true, description: The token id., schema: {type: integer}}
+    sid: {name: sid, in: path, required: true, description: The session id., schema: {type: integer}}
+    limit: {name: limit, in: query, description: Items per page (default 100)., schema: {type: integer, minimum: 1, maximum: 500}}
+    cursor: {name: cursor, in: query, description: The previous page's next_cursor., schema: {type: string}}
+
+  headers:
+    Location: {description: The new object's URL., schema: {type: string}}
+
+  requestBodies:
+    Block:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [reason]
+            properties:
+              ref: {type: string, description: '"" = repo-wide.'}
+              reason: {type: string}
+    SSHKey:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [public_key]
+            properties:
+              public_key: {type: string, description: An authorized_keys line.}
+    Token:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/TokenInput'}
+    Robot:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {type: string}
+              description: {type: string, description: Who owns it and what it is for.}
+              role: {$ref: '#/components/schemas/Role'}
+              disabled: {type: boolean}
+              confirm_admin: {type: boolean, description: An admin robot needs it.}
+    Team:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name]
+            properties:
+              name: {type: string}
+              description: {type: string}
+              members: {type: array, items: {type: integer}, description: Hand-added user ids.}
+              ldap_groups: {type: array, items: {type: string}}
+              oidc_groups: {type: array, items: {type: string}}
+    RepoRule:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [team_id, pattern, role]
+            properties:
+              team_id: {type: integer}
+              pattern: {type: string, description: 'host/path with * and ** as whole segments, e.g. github.com/acme/**.'}
+              role: {type: string, enum: [reviewer, watcher]}
+    OIDCProvider:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [slug, name, type, client_id, secret_ref]
+            properties:
+              id: {type: integer, description: Ignored on create; must match the path on replace.}
+              slug: {type: string}
+              name: {type: string}
+              type: {type: string, enum: [oidc, entra, google, github]}
+              issuer: {type: string}
+              tenant_id: {type: string}
+              client_id: {type: string}
+              secret_ref: {type: string}
+              scopes: {type: array, items: {type: string}}
+              groups_claim: {type: string}
+              allowed: {type: array, items: {type: string}}
+              role_map: {$ref: '#/components/schemas/RoleMap'}
+              trusted_email_domains: {type: array, items: {type: string}}
+              require_mfa: {type: boolean}
+              max_signin_age: {type: string, description: 'A Go duration; default 720h; 0 turns the window off.'}
+              enabled: {type: boolean, description: Default true.}
+    AIReviewer:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name, provider, model]
+            properties:
+              id: {type: integer, description: Ignored on create; must match the path on replace.}
+              name: {type: string}
+              provider: {type: string, enum: [anthropic, openai]}
+              model: {type: string}
+              base_url: {type: string}
+              secret_ref: {type: string}
+              prompt: {type: string}
+              daily_budget: {type: integer}
+              enabled: {type: boolean}
+    AIWaiveRule:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name, rule_ids, path_classes, min_confidence, daily_limit]
+            properties:
+              id: {type: integer, description: Ignored on create; must match the path on replace.}
+              name: {type: string}
+              rule_ids: {type: array, items: {type: string}}
+              path_classes: {type: array, items: {type: string}}
+              min_confidence: {type: number}
+              daily_limit: {type: integer}
+              enabled: {type: boolean}
+    Webhook:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [name, format, events]
+            properties:
+              id: {type: integer, description: Ignored on create; must match the path on replace.}
+              name: {type: string}
+              format: {type: string, enum: [json, matrix, ntfy, teams]}
+              url: {type: string}
+              target: {type: string}
+              events: {type: array, items: {type: string}}
+              secret_ref: {type: string}
+              enabled: {type: boolean, description: Default true.}
+              teams: {type: array, items: {type: integer}}
+
+  responses:
+    Problem:
+      description: An error (RFC 9457).
+      content:
+        application/problem+json:
+          schema: {$ref: '#/components/schemas/Problem'}
+    NoContent:
+      description: Done.
+    Applied:
+      description: Accepted; the reconciler applies it.
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false, required: [applied], properties: {applied: {type: string}}}
+    Disabled:
+      description: The account's state.
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false, required: [id, disabled], properties: {id: {type: integer}, disabled: {type: boolean}}}
+    Revoked:
+      description: Revoked; the token stays readable with revoked_at.
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false, required: [revoked], properties: {revoked: {type: integer}}}
+    Ended:
+      description: How many sessions ended.
+      content:
+        application/json:
+          schema: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: integer}}}
+    NewToken:
+      description: The token, with its secret this once.
+      headers: {Location: {$ref: '#/components/headers/Location'}}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/NewToken'}
+
+  schemas:
+    Time: {type: string, format: date-time}
+    TimeOrNull: {type: [string, "null"], format: date-time}
+    Role: {type: string, enum: [viewer, reviewer, admin]}
+    RoleMap:
+      type: object
+      additionalProperties: false
+      properties:
+        admin: {type: array, items: {type: string}}
+        reviewer: {type: array, items: {type: string}}
+
+    Problem:
+      type: object
+      additionalProperties: false
+      required: [type, title, status, detail]
+      properties:
+        type: {type: string}
+        title: {type: string}
+        status: {type: integer}
+        detail: {type: string}
+        errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [field, message]
+            properties:
+              field: {type: string, description: The JSON path in the request body.}
+              message: {type: string}
+        done:
+          $ref: '#/components/schemas/BulkResult'
+          description: 'Bulk decisions only: what was decided before the request stopped.'
+
+    FindingTargetWithReason:
+      type: object
+      additionalProperties: false
+      properties:
+        leak_id: {type: string}
+        fingerprint: {type: string}
+        reason: {type: string}
+
+    # repos
+
+    Repo:
+      type: object
+      additionalProperties: false
+      required: [id, upstream_url, mirror_path, blocked, reason, hidden_refs]
+      properties:
+        id: {type: integer}
+        upstream_url: {type: string}
+        mirror_path: {type: string}
+        blocked: {type: boolean}
+        reason: {type: string}
+        hidden_refs: {type: array, items: {type: string}}
+    RepoList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Repo'}}
+        next_cursor: {type: [string, "null"]}
+    RepoDetail:
+      type: object
+      additionalProperties: false
+      required: [id, upstream_url, mirror_path, blocked, reason, hidden_refs, findings, finding_groups, vulnerabilities,
+        vulnerable_packages, vulnerability_summary, refresh, rescan_pending, overrides, owners, can_decide]
+      properties:
+        id: {type: integer}
+        upstream_url: {type: string}
+        mirror_path: {type: string}
+        blocked: {type: boolean}
+        reason: {type: string}
+        hidden_refs: {type: array, items: {type: string}}
+        findings: {type: array, items: {$ref: '#/components/schemas/Finding'}}
+        finding_groups: {type: array, items: {$ref: '#/components/schemas/FindingGroup'}}
+        vulnerabilities: {type: array, items: {$ref: '#/components/schemas/Vuln'}}
+        vulnerable_packages: {type: array, items: {$ref: '#/components/schemas/VulnPackage'}}
+        vulnerability_summary:
+          type: array
+          items: {type: object, additionalProperties: false, required: [severity, count], properties: {severity: {type: string}, count: {type: integer}}}
+        refresh: {$ref: '#/components/schemas/Refresh'}
+        rescan_pending: {type: boolean}
+        overrides: {type: array, items: {$ref: '#/components/schemas/Override'}}
+        owners:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [team_id, team, role]
+            properties: {team_id: {type: integer}, team: {type: string}, role: {type: string}}
+        can_decide: {type: boolean}
+    Finding:
+      type: object
+      additionalProperties: false
+      required: [ref, scanner, severity, rule_id, file_path, line, commit, fingerprint, description, snippet, leak_id, noise,
+        waived, waiver_reason, waived_by, waiver_repo_wide, waived_by_ai]
+      properties:
+        ref: {type: string}
+        scanner: {type: string}
+        severity: {type: string}
+        rule_id: {type: string}
+        file_path: {type: string}
+        line: {type: integer, description: 0 when unknown.}
+        commit: {type: string}
+        fingerprint: {type: string}
+        description: {type: string}
+        snippet: {type: string, description: Masked lines around a secret; never the secret.}
+        leak_id: {type: string}
+        noise: {type: string}
+        waived: {type: boolean}
+        waiver_reason: {type: string}
+        waived_by: {type: string}
+        waiver_repo_wide: {type: boolean}
+        waived_by_ai: {type: boolean}
+    FindingGroup:
+      type: object
+      additionalProperties: false
+      required: [key, leak_id, fingerprint, scanner, severity, noise, rule_id, description, file_path, line, commit, source_url,
+        snippet, occurrences, paths, refs, waived, repo_waiver, ack, path_class, ref_classes, ai_review]
+      properties:
+        key: {type: string}
+        leak_id: {type: string}
+        fingerprint: {type: string}
+        scanner: {type: string}
+        severity: {type: string}
+        noise: {type: string}
+        rule_id: {type: string}
+        description: {type: string}
+        file_path: {type: string}
+        line: {type: integer}
+        commit: {type: string}
+        source_url: {type: string}
+        snippet: {type: string}
+        occurrences:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [fingerprint, file_path, line, commit, source_url, refs]
+            properties:
+              fingerprint: {type: string}
+              file_path: {type: string}
+              line: {type: integer}
+              commit: {type: string}
+              source_url: {type: string}
+              refs: {type: array, items: {type: string}}
+        paths: {type: array, items: {type: string}}
+        refs: {type: array, items: {$ref: '#/components/schemas/GroupRef'}}
+        waived: {type: boolean}
+        repo_waiver: {oneOf: [{$ref: '#/components/schemas/GroupRef'}, {type: "null"}]}
+        ack: {oneOf: [{$ref: '#/components/schemas/Ack'}, {type: "null"}]}
+        path_class: {type: string}
+        ref_classes: {type: array, items: {type: string}}
+        ai_review: {oneOf: [{$ref: '#/components/schemas/AIReview'}, {type: "null"}]}
+    GroupRef:
+      type: object
+      additionalProperties: false
+      required: [ref, class, waived, waiver_reason, waived_by, waived_by_ai]
+      properties:
+        ref: {type: string}
+        class: {type: string}
+        waived: {type: boolean}
+        waiver_reason: {type: string}
+        waived_by: {type: string}
+        waived_by_ai: {type: boolean}
+    Vuln:
+      type: object
+      additionalProperties: false
+      required: [triage_id, ref, purl, source, source_id, advisory_url, severity, summary, tool_severity, fixed_version, triage_status]
+      properties:
+        triage_id: {type: integer}
+        ref: {type: string}
+        purl: {type: string}
+        source: {type: string}
+        source_id: {type: string}
+        advisory_url: {type: string}
+        severity: {type: string}
+        summary: {type: string}
+        tool_severity: {type: string}
+        fixed_version: {type: string}
+        triage_status: {type: string}
+    VulnPackage:
+      type: object
+      additionalProperties: false
+      required: [package, versions, worst_severity, fixed_versions, advisories, pending]
+      properties:
+        package: {type: string}
+        versions: {type: array, items: {type: string}}
+        worst_severity: {type: string}
+        fixed_versions: {type: array, items: {type: string}}
+        advisories:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [source_id, advisory_url, severity, summary, fixed_version, refs]
+            properties:
+              source_id: {type: string}
+              advisory_url: {type: string}
+              severity: {type: string}
+              summary: {type: string}
+              fixed_version: {type: string}
+              refs: {type: array, items: {$ref: '#/components/schemas/Vuln'}}
+        pending: {type: integer}
+    Refresh:
+      type: object
+      additionalProperties: false
+      required: [last_refreshed, refresh_requested, cooldown, cooldown_default, open_updates, history]
+      properties:
+        last_refreshed: {$ref: '#/components/schemas/TimeOrNull'}
+        refresh_requested: {$ref: '#/components/schemas/TimeOrNull'}
+        cooldown: {type: string}
+        cooldown_default: {type: boolean}
+        open_updates: {type: array, items: {$ref: '#/components/schemas/RefUpdate'}}
+        history: {type: array, items: {$ref: '#/components/schemas/RefUpdate'}}
+    RefUpdate:
+      type: object
+      additionalProperties: false
+      required: [id, repo_id, repo, ref, kind, old_sha, new_sha, state, scan_state, first_seen_at, eligible_at, promote_now,
+        decided_by, decided_at, reason]
+      properties:
+        id: {type: integer}
+        repo_id: {type: integer}
+        repo: {type: string}
+        ref: {type: string}
+        kind: {type: string}
+        old_sha: {type: string}
+        new_sha: {type: string}
+        state: {type: string}
+        scan_state: {type: string}
+        first_seen_at: {$ref: '#/components/schemas/Time'}
+        eligible_at: {$ref: '#/components/schemas/TimeOrNull'}
+        promote_now: {type: boolean}
+        decided_by: {type: string}
+        decided_at: {$ref: '#/components/schemas/TimeOrNull'}
+        reason: {type: string}
+    Override:
+      type: object
+      additionalProperties: false
+      required: [id, ref, leak_id, fingerprint, reason, actor, created_at, ai, auto_waiver_id]
+      properties:
+        id: {type: integer}
+        ref: {type: string, description: '"" = repo-wide.'}
+        leak_id: {type: string}
+        fingerprint: {type: string}
+        reason: {type: string}
+        actor: {type: string}
+        created_at: {$ref: '#/components/schemas/Time'}
+        ai: {type: boolean, description: An auto-waive rule wrote it.}
+        auto_waiver_id: {type: [integer, "null"]}
+    OverrideList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Override'}}
+        next_cursor: {type: [string, "null"]}
+    Ack:
+      type: object
+      additionalProperties: false
+      required: [id, leak_id, fingerprint, reason, actor, created_at]
+      properties:
+        id: {type: integer}
+        leak_id: {type: string}
+        fingerprint: {type: string}
+        reason: {type: string}
+        actor: {type: string}
+        created_at: {$ref: '#/components/schemas/Time'}
+    AckList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Ack'}}
+        next_cursor: {type: [string, "null"]}
+
+    # triage
+
+    Triage:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor, filter, counts]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [repo_id, repo, worst_severity, secrets, cves, held, pending_cves]
+            properties:
+              repo_id: {type: integer}
+              repo: {type: string}
+              worst_severity: {type: string}
+              secrets: {type: array, items: {$ref: '#/components/schemas/FindingGroup'}}
+              cves: {type: array, items: {$ref: '#/components/schemas/VulnPackage'}}
+              held: {type: array, items: {$ref: '#/components/schemas/RefUpdate'}}
+              pending_cves: {type: integer}
+        next_cursor: {type: "null"}
+        filter:
+          type: object
+          additionalProperties: false
+          required: [q, kind, severity, repo, ref, path, ai, mine]
+          properties:
+            q: {type: string}
+            kind: {type: string}
+            severity: {type: string}
+            repo: {type: integer, description: 0 = every repo.}
+            ref: {type: string}
+            path: {type: string}
+            ai: {type: string}
+            mine: {type: boolean}
+        counts:
+          type: object
+          additionalProperties: false
+          required: [secrets, cves, held]
+          properties: {secrets: {type: integer}, cves: {type: integer}, held: {type: integer}}
+    BulkItem:
+      type: object
+      additionalProperties: false
+      required: [kind, repo_id, leak_id, fingerprint, id]
+      properties:
+        kind: {type: string, enum: [secret, cve]}
+        repo_id: {type: integer, description: Secrets.}
+        leak_id: {type: string, description: Secrets.}
+        fingerprint: {type: string, description: Secrets.}
+        id: {type: integer, description: The CVE triage item.}
+    BulkResult:
+      type: object
+      additionalProperties: false
+      required: [decision, count, overrides, acks, cves]
+      properties:
+        decision: {type: string}
+        count: {type: integer}
+        overrides: {type: array, items: {$ref: '#/components/schemas/Override'}}
+        acks: {type: array, items: {$ref: '#/components/schemas/Ack'}}
+        cves:
+          type: array
+          items: {type: object, additionalProperties: false, required: [id, status], properties: {id: {type: integer}, status: {type: string}}}
+    AISummaryRef:
+      type: object
+      additionalProperties: false
+      required: [summary, reviewer, prompt_version, covered, expires, token]
+      properties:
+        summary: {type: string}
+        reviewer: {type: string}
+        prompt_version: {type: string}
+        covered: {type: array, items: {type: string}}
+        expires: {type: integer, description: Unix seconds.}
+        token: {type: string, description: Binds the summary to the items it covers; not a credential.}
+    AISummary:
+      type: object
+      additionalProperties: false
+      required: [summary, suggested_reason, reviewer, prompt_version, items, ai_summary]
+      properties:
+        summary: {type: string}
+        suggested_reason: {type: string}
+        reviewer: {type: string}
+        prompt_version: {type: string}
+        items:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, repo_id, leak_id, fingerprint, id, suggestion, confidence, look_singly, why]
+            properties:
+              kind: {type: string}
+              repo_id: {type: integer}
+              leak_id: {type: string}
+              fingerprint: {type: string}
+              id: {type: integer}
+              suggestion: {type: string}
+              confidence: {type: number}
+              look_singly: {type: boolean}
+              why: {type: string}
+        ai_summary: {$ref: '#/components/schemas/AISummaryRef'}
+
+    # people, tokens, robots
+
+    User:
+      type: object
+      additionalProperties: false
+      required: [id, name, email, role, source, disabled, disabled_reason]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        email: {type: string}
+        role: {$ref: '#/components/schemas/Role'}
+        source: {type: string, enum: [local, ldap, oidc]}
+        disabled: {type: boolean}
+        disabled_reason: {type: [string, "null"], enum: [admin, directory, stale, null]}
+    UserList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/User'}}
+        next_cursor: {type: [string, "null"]}
+    SSHKey:
+      type: object
+      additionalProperties: false
+      required: [id, fingerprint, public_key, added_at]
+      properties:
+        id: {type: integer}
+        fingerprint: {type: string}
+        public_key: {type: string}
+        added_at: {$ref: '#/components/schemas/Time'}
+    SSHKeyList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/SSHKey'}}
+        next_cursor: {type: "null"}
+    SSOLink:
+      type: object
+      additionalProperties: false
+      required: [user_id, provider_id, provider_slug, created_by, expires_at, expired]
+      properties:
+        user_id: {type: integer}
+        provider_id: {type: integer}
+        provider_slug: {type: string}
+        created_by: {type: [integer, "null"], description: null = the bootstrap admin or a deleted account.}
+        expires_at: {$ref: '#/components/schemas/Time'}
+        expired: {type: boolean}
+    Session:
+      type: object
+      additionalProperties: false
+      required: [id, created_at, last_seen_at, expires_at, ip, user_agent, current]
+      properties:
+        id: {type: integer}
+        created_at: {$ref: '#/components/schemas/Time'}
+        last_seen_at: {$ref: '#/components/schemas/Time'}
+        expires_at: {$ref: '#/components/schemas/Time'}
+        ip: {type: string}
+        user_agent: {type: string}
+        current: {type: boolean}
+    SessionList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Session'}}
+        next_cursor: {type: "null"}
+    TOTP:
+      type: object
+      additionalProperties: false
+      required: [user_id, enabled, enabled_at, recovery_codes_left]
+      properties:
+        user_id: {type: integer}
+        enabled: {type: boolean}
+        enabled_at: {$ref: '#/components/schemas/TimeOrNull'}
+        recovery_codes_left: {type: integer}
+    TokenInput:
+      type: object
+      additionalProperties: false
+      required: [name, scopes]
+      properties:
+        name: {type: string}
+        scopes: {type: array, items: {type: string, enum: [git, "api:read", api]}}
+        expires_in_days: {type: integer, description: 0 = never (people); robots 1–365, 0 = 90.}
+    Token:
+      type: object
+      additionalProperties: false
+      required: [id, name, scopes, created_at, last_used_at, expires_at, revoked_at, lifetime_days, rotated_to]
+      properties: &tokenProps
+        id: {type: integer}
+        name: {type: string}
+        scopes: {type: array, items: {type: string}}
+        created_at: {$ref: '#/components/schemas/Time'}
+        last_used_at: {$ref: '#/components/schemas/TimeOrNull'}
+        expires_at: {$ref: '#/components/schemas/TimeOrNull'}
+        revoked_at: {$ref: '#/components/schemas/TimeOrNull'}
+        lifetime_days: {type: [integer, "null"], description: A robot token's lifetime.}
+        rotated_to: {type: [integer, "null"], description: The token that replaced it.}
+    NewToken:
+      type: object
+      additionalProperties: false
+      required: [id, name, scopes, created_at, last_used_at, expires_at, revoked_at, lifetime_days, rotated_to, token]
+      properties:
+        <<: *tokenProps
+        token: {type: string, description: The secret; shown this once.}
+    TokenList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Token'}}
+        next_cursor: {type: "null"}
+    Robot:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, role, disabled, disabled_reason, created_at, last_used_at, live_tokens, keys]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        role: {$ref: '#/components/schemas/Role'}
+        disabled: {type: boolean}
+        disabled_reason: {type: [string, "null"]}
+        created_at: {$ref: '#/components/schemas/Time'}
+        last_used_at: {$ref: '#/components/schemas/TimeOrNull'}
+        live_tokens: {type: integer}
+        keys: {type: integer}
+    RobotList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Robot'}}
+        next_cursor: {type: "null"}
+
+    # teams
+
+    Team:
+      type: object
+      additionalProperties: false
+      required: [id, name, description, members, ldap_groups, oidc_groups, synced_members, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        members: {type: array, items: {type: integer}, description: Hand-added.}
+        ldap_groups: {type: array, items: {type: string}}
+        oidc_groups: {type: array, items: {type: string}}
+        synced_members:
+          type: array
+          items: {type: object, additionalProperties: false, required: [user_id, source], properties: {user_id: {type: integer}, source: {type: string}}}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    TeamList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Team'}}
+        next_cursor: {type: "null"}
+    RepoRule:
+      type: object
+      additionalProperties: false
+      required: [id, team_id, pattern, role, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        team_id: {type: integer}
+        pattern: {type: string}
+        role: {type: string, enum: [reviewer, watcher]}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    RepoRuleList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/RepoRule'}}
+        next_cursor: {type: "null"}
+
+    # settings
+
+    Setting:
+      type: object
+      additionalProperties: false
+      required: [key, value, source, env_value, default, env, updated_by, updated_at, invalid]
+      properties:
+        key: {type: string}
+        value: {description: The effective value.}
+        source: {type: string, description: stored, env or default.}
+        env_value: {description: The env value, null when unset.}
+        default: {}
+        env: {type: string, description: The env variable that gives the start value.}
+        updated_by: {type: string}
+        updated_at: {$ref: '#/components/schemas/TimeOrNull'}
+        invalid: {type: string, description: Why a stored value is ignored ("" = it is not).}
+    SettingList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Setting'}}
+        next_cursor: {type: "null"}
+
+    # sign-in providers
+
+    OIDCProvider:
+      type: object
+      additionalProperties: false
+      required: [id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map,
+        trusted_email_domains, require_mfa, max_signin_age, enabled, callback_url, secret_status, linked_accounts, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        name: {type: string}
+        type: {type: string, enum: [oidc, entra, google, github]}
+        issuer: {type: string}
+        tenant_id: {type: string}
+        client_id: {type: string}
+        secret_ref: {type: string}
+        scopes: {type: array, items: {type: string}}
+        groups_claim: {type: string}
+        allowed: {type: array, items: {type: string}}
+        role_map: {$ref: '#/components/schemas/RoleMap'}
+        trusted_email_domains: {type: array, items: {type: string}}
+        require_mfa: {type: boolean}
+        max_signin_age: {type: string}
+        enabled: {type: boolean}
+        callback_url: {type: string, description: Register this as the redirect URI.}
+        secret_status: {type: string, description: '"ok", or why the secret does not resolve.'}
+        linked_accounts: {type: integer}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    OIDCProviderList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/OIDCProvider'}}
+        next_cursor: {type: "null"}
+
+    # AI
+
+    AIReviewer:
+      type: object
+      additionalProperties: false
+      required: [id, name, provider, model, base_url, secret_ref, prompt, prompt_version, daily_budget, enabled, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        provider: {type: string, enum: [anthropic, openai]}
+        model: {type: string}
+        base_url: {type: string}
+        secret_ref: {type: string}
+        prompt: {type: string}
+        prompt_version: {type: string}
+        daily_budget: {type: integer}
+        enabled: {type: boolean}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    AIReviewerList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIReviewer'}}
+        next_cursor: {type: "null"}
+    AIReview:
+      type: object
+      additionalProperties: false
+      required: [id, key, state, suggestion, confidence, rationale, reviewer, reviewer_id, prompt_version, attempts, last_error,
+        queued_at, finished_at]
+      properties:
+        id: {type: integer}
+        key: {type: string, description: '"leak:<id>" or a fingerprint.'}
+        state: {type: string}
+        suggestion: {type: string}
+        confidence: {type: [number, "null"]}
+        rationale: {type: string}
+        reviewer: {type: string}
+        reviewer_id: {type: [integer, "null"]}
+        prompt_version: {type: string}
+        attempts: {type: integer}
+        last_error: {type: string}
+        queued_at: {$ref: '#/components/schemas/Time'}
+        finished_at: {$ref: '#/components/schemas/TimeOrNull'}
+    AIReviewList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIReview'}}
+        next_cursor: {type: [string, "null"]}
+    AIWaiveRule:
+      type: object
+      additionalProperties: false
+      required: [id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        rule_ids: {type: array, items: {type: string}}
+        path_classes: {type: array, items: {type: string}}
+        min_confidence: {type: number}
+        daily_limit: {type: integer}
+        enabled: {type: boolean}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    AIWaiveRuleList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIWaiveRule'}}
+        next_cursor: {type: "null"}
+    AIAutoWaiver:
+      type: object
+      additionalProperties: false
+      required: [id, rule_id, rule_name, repo_id, leak_id, fingerprint, refs, reviewer, prompt_version, confidence, rationale, at]
+      properties:
+        id: {type: integer}
+        rule_id: {type: [integer, "null"], description: null once the rule is deleted.}
+        rule_name: {type: string}
+        repo_id: {type: integer}
+        leak_id: {type: string}
+        fingerprint: {type: string}
+        refs: {type: array, items: {type: string}}
+        reviewer: {type: string}
+        prompt_version: {type: string}
+        confidence: {type: number}
+        rationale: {type: string}
+        at: {$ref: '#/components/schemas/Time'}
+    AIAutoWaiverList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AIAutoWaiver'}}
+        next_cursor: {type: [string, "null"]}
+
+    # webhooks
+
+    Webhook:
+      type: object
+      additionalProperties: false
+      required: [id, name, format, url, target, events, secret_ref, enabled, teams, created_at, updated_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        format: {type: string, enum: [json, matrix, ntfy, teams]}
+        url: {type: string}
+        target: {type: string}
+        events: {type: array, items: {type: string}}
+        secret_ref: {type: string}
+        enabled: {type: boolean}
+        teams: {type: array, items: {type: integer}, description: 'quarantine and triage.pending only for repos these teams own; [] = every repo.'}
+        created_at: {$ref: '#/components/schemas/Time'}
+        updated_at: {$ref: '#/components/schemas/Time'}
+    WebhookList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Webhook'}}
+        next_cursor: {type: "null"}
+    Delivery:
+      type: object
+      additionalProperties: false
+      required: [id, event_id, event_type, state, attempts, next_attempt_at, last_status, last_error, created_at, delivered_at, payload]
+      properties:
+        id: {type: integer}
+        event_id: {type: string}
+        event_type: {type: string}
+        state: {type: string}
+        attempts: {type: integer}
+        next_attempt_at: {$ref: '#/components/schemas/TimeOrNull'}
+        last_status: {type: [integer, "null"], description: The receiver's last HTTP status.}
+        last_error: {type: string}
+        created_at: {$ref: '#/components/schemas/Time'}
+        delivered_at: {$ref: '#/components/schemas/TimeOrNull'}
+        payload: {description: The event as sent.}
+    DeliveryList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Delivery'}}
+        next_cursor: {type: [string, "null"]}

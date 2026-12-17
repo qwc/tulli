@@ -166,11 +166,7 @@ func (s *Server) apiTriageAISummary(w http.ResponseWriter, r *http.Request, me a
 	}
 	out, be := s.applyAISummary(r, req.Items, me)
 	if be != nil {
-		body := map[string]any{"error": be.msg}
-		if be.invalid != nil {
-			body["invalid"] = be.invalid
-		}
-		writeJSON(w, be.code, body)
+		writeBulkErr(w, be, nil)
 		return
 	}
 	s.audit(r, "ai-summary", "success", me.Login, me.UserID, "tulli.ai.reviewer", out.Reviewer,

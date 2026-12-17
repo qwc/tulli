@@ -108,6 +108,7 @@ type Store interface {
 
 type Server struct {
 	store         Store
+	routes        []string // the patterns Handler registered (the OpenAPI route test)
 	authr         auth.Authenticator
 	adminToken    string // bootstrap admin bearer token (empty = no bootstrap admin)
 	sessions      *sessions
@@ -197,7 +198,9 @@ func (s *Server) WithTrustProxy(on bool) *Server {
 }
 
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
+	mux := &routeMux{ServeMux: http.NewServeMux()}
+	defer func() { s.routes = mux.patterns }()
+	mux.HandleFunc("GET /api/v1/openapi.json", serveOpenAPI) // no auth: it holds no data
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte("ok\n"))
 	})
@@ -546,7 +549,7 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request, _ auth.Identi
 		}
 		out = append(out, repoView{
 			ID: rp.ID, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath,
-			Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs,
+			Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: nonNil(v.HiddenRefs),
 		})
 	}
 	writeJSON(w, http.StatusOK, listJSON[repoView]{Items: out, NextCursor: next})
@@ -741,13 +744,13 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	}
 	pkgs, summary := groupVulns(vulns)
 	return repoDetail{
-		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: v.HiddenRefs},
-		Findings:      findings,
-		FindingGroups: groups,
-		Overrides:     overrides,
-		Vulns:         vulns,
-		VulnPackages:  pkgs,
-		VulnSummary:   summary,
+		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: nonNil(v.HiddenRefs)},
+		Findings:      nonNil(findings),
+		FindingGroups: nonNil(groups),
+		Overrides:     nonNil(overrides),
+		Vulns:         nonNil(vulns),
+		VulnPackages:  nonNil(pkgs),
+		VulnSummary:   nonNil(summary),
 		Refresh:       refresh,
 		RescanPending: s.rescanPending(id),
 	}, nil

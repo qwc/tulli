@@ -43,6 +43,7 @@ func rawReq(t *testing.T, base, method, path, token, body string) (int, string, 
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(resp.Body)
+	checkResponse(t, method, path, resp.StatusCode, resp.Header.Get("Content-Type"), b)
 	return resp.StatusCode, resp.Header.Get("Content-Type"), b
 }
 

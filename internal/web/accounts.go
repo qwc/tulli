@@ -521,11 +521,8 @@ func (s *Server) apiPasswordLink(w http.ResponseWriter, r *http.Request, me auth
 		writeErr(w, http.StatusInternalServerError, "issuing the link failed")
 		return
 	}
-	out := map[string]any{"link": res.URL, "expires": res.Expires.UTC(), "mailed": res.Mailed}
-	if res.MailErr != "" {
-		out["mail_error"] = res.MailErr
-	}
-	writeJSON(w, http.StatusCreated, out)
+	writeJSON(w, http.StatusCreated, map[string]any{"link": res.URL, "expires": res.Expires.UTC(), "mailed": res.Mailed,
+		"mail_error": optStr(res.MailErr)})
 }
 
 // setDisabled disables (offboarding) or enables an account. An admin cannot

@@ -46,6 +46,9 @@ it is worth it). It is not being built yet, but no change may make it harder:
 - No feature is reachable only through the web UI.
 - The JSON API is `/api/v1` (spec §5.8): problem+json errors, lists as
   `{"items": [...], "next_cursor": ...}`, `PUT` replaces in full. A new
-  endpoint follows those conventions.
+  endpoint follows those conventions and goes into
+  `internal/web/openapi.yaml`; tests fail when a route is missing there or a
+  response does not match it. A validation error names its field
+  (`internal/fielderr`).
 
 Mention this in a PR when its design touches it.

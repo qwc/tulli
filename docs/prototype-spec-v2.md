@@ -1513,8 +1513,10 @@ the UI uses (`q`, `severity`, `ref`, `path`, `kind`, `repo`, `mine`).
   204, then 404. No PATCH.
 - One-off actions stay `POST …/{action}`: block, unblock, refresh, rescan,
   test, rotate, redeliver, disable, enable, password-link.
-- Every documented field is always present; an unset value is `null`, not an
-  omitted key. Times are RFC 3339 in UTC.
+- Every documented field is always present, never an omitted key: an unset
+  id, number, time or object is `null`, an empty string is `""` and an empty
+  list `[]`. (Optional strings stay strings: `""` and `null` would mean the
+  same, and one form is easier for clients.) Times are RFC 3339 in UTC.
 - Secrets are never returned. A token or recovery code is shown once in the
   create response. `secret_ref` is a reference, not a secret, and is
   returned.

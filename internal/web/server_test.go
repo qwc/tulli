@@ -57,6 +57,7 @@ func req(t *testing.T, ts *httptest.Server, method, path, token string, body any
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
+	checkResponse(t, method, path, resp.StatusCode, resp.Header.Get("Content-Type"), raw)
 	return resp.StatusCode, raw
 }
 

@@ -524,6 +524,21 @@ Operational contract:
 | Restarts | Scan queues live in memory. On start, and every `TULLI_SCAN_BACKFILL`, tulli re-enqueues whatever a restart dropped (#37), so a repo cloned just before an update is still scanned. Until then it is served unscanned, as on its first fetch |
 | Trivy DB | Refreshed at start and every `TULLI_TRIVY_DB_REFRESH`. A failed download keeps the previous DB |
 
+## The JSON API
+
+Everything the web UI does is also in the JSON API under `/api/v1`, described
+by an OpenAPI 3.1 document at `GET /api/v1/openapi.json` (no token needed; it
+holds no data). Load it into any OpenAPI tool to browse it or generate a
+client. `tullictl` (set `TULLI_URL` and `TULLI_TOKEN`) wraps the common calls.
+
+- Authenticate with a token that has the `api` scope (`api:read` for reads):
+  `Authorization: Bearer <token>`.
+- Errors are `application/problem+json`. A refused field is named in
+  `errors`: `{"field": "events[1]", "message": "unknown event …"}`.
+- Lists are `{"items": [...], "next_cursor": ...}`. Long lists page:
+  pass `limit` (up to 500) and the `next_cursor` you got as `cursor`.
+- `PUT` replaces an object in full; a field you leave out is reset.
+
 ## Triage: what needs a decision
 
 `/triage` (reviewer, or a team reviewer rule: then only those repos) lists

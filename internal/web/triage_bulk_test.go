@@ -106,12 +106,12 @@ func TestAPI_BulkValidation(t *testing.T) {
 		body    map[string]any
 		invalid string
 	}{
-		"confirmed leak":   {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, leakOpen), secretItem(a, leakAcked)}}, `"index":1`},
-		"waived leak":      {map[string]any{"decision": "confirm", "reason": "x", "items": []any{secretItem(a, leakWaive), secretItem(a, leakOpen)}}, `"index":0`},
-		"other repo":       {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(999, leakOpen)}}, `"index":0`},
-		"bad leak":         {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, "XYZ")}}, `"index":0`},
-		"wrong kind":       {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, leakOpen), map[string]any{"kind": "cve", "id": cveItem}}}, `"index":1`},
-		"decided cve":      {map[string]any{"decision": "dismiss", "items": []any{map[string]any{"kind": "cve", "id": 999}}}, `"index":0`},
+		"confirmed leak":   {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, leakOpen), secretItem(a, leakAcked)}}, `"field":"items[1]"`},
+		"waived leak":      {map[string]any{"decision": "confirm", "reason": "x", "items": []any{secretItem(a, leakWaive), secretItem(a, leakOpen)}}, `"field":"items[0]"`},
+		"other repo":       {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(999, leakOpen)}}, `"field":"items[0]"`},
+		"bad leak":         {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, "XYZ")}}, `"field":"items[0]"`},
+		"wrong kind":       {map[string]any{"decision": "waive", "reason": "x", "items": []any{secretItem(a, leakOpen), map[string]any{"kind": "cve", "id": cveItem}}}, `"field":"items[1]"`},
+		"decided cve":      {map[string]any{"decision": "dismiss", "items": []any{map[string]any{"kind": "cve", "id": 999}}}, `"field":"items[0]"`},
 		"no reason":        {map[string]any{"decision": "waive", "items": []any{secretItem(a, leakOpen)}}, ""},
 		"bad decision":     {map[string]any{"decision": "approve", "items": []any{secretItem(a, leakOpen)}}, ""},
 		"nothing selected": {map[string]any{"decision": "dismiss", "items": []any{}}, ""},

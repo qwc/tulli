@@ -190,7 +190,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identi
 		if f.Repo != 0 && f.Repo != rp.ID {
 			continue
 		}
-		tr := triageRepo{RepoID: rp.ID, Repo: rp.UpstreamURL}
+		tr := triageRepo{RepoID: rp.ID, Repo: rp.UpstreamURL, Secrets: []findingGroup{}, CVEs: []vulnPackage{}, Held: []refUpdateView{}}
 		defaultRef := s.defaultRef(ctx, rp.MirrorPath)
 		if f.wants("secret") {
 			_, groups, err := s.findingGroups(ctx, rp, defaultRef)
