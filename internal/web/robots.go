@@ -14,7 +14,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
-// Robot users (spec §5.6, #2): /api/robots (admin) with tokens, rotation
+// Robot users (spec §5.6, #2): /api/v1/robots (admin) with tokens, rotation
 // and SSH keys, and the /robots pages. Robots never get a web session; this
 // is only where admins manage them.
 
@@ -22,7 +22,7 @@ import (
 // notice to admins goes out at the same distance).
 const expiringSoon = 14 * 24 * time.Hour
 
-// robotJSON is a robot as /api/robots shows it.
+// robotJSON is a robot as /api/v1/robots shows it.
 type robotJSON struct {
 	ID             int64      `json:"id"`
 	Name           string     `json:"name"`
@@ -247,7 +247,7 @@ func (s *Server) apiRobotsList(w http.ResponseWriter, r *http.Request, _ auth.Id
 	for i, x := range list {
 		out[i] = robotJSONOf(x)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiRobotCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -341,7 +341,7 @@ func (s *Server) apiRobotTokens(w http.ResponseWriter, r *http.Request, _ auth.I
 	for i, t := range list {
 		out[i] = tokenJSONOf(t)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiRobotTokenCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -438,7 +438,7 @@ func (s *Server) apiRobotKeys(w http.ResponseWriter, r *http.Request, _ auth.Ide
 	for i, k := range list {
 		out[i] = sshKeyJSON{ID: k.ID, Fingerprint: k.Fingerprint, PublicKey: k.PublicKey, AddedAt: k.AddedAt.UTC()}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiRobotKeyAdd(w http.ResponseWriter, r *http.Request, me auth.Identity) {

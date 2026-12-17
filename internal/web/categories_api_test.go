@@ -49,7 +49,7 @@ func TestAPI_TriageCategories(t *testing.T) {
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
 	get := func(q string) string {
 		t.Helper()
-		code, body := req(t, ts, "GET", "/api/triage"+q, rev, nil)
+		code, body := req(t, ts, "GET", "/api/v1/triage"+q, rev, nil)
 		if code != 200 {
 			t.Fatalf("%s: %d %s", q, code, body)
 		}
@@ -92,16 +92,16 @@ func TestAPI_TriagePathFilterHidesCVEs(t *testing.T) {
 	ts, mem := newAPI(t)
 	seedTriageItem(t, mem)
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
-	if _, body := req(t, ts, "GET", "/api/triage", rev, nil); !strings.Contains(string(body), "requests") {
+	if _, body := req(t, ts, "GET", "/api/v1/triage", rev, nil); !strings.Contains(string(body), "requests") {
 		t.Fatal("seed CVE not in the queue")
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?path=code", rev, nil); strings.Contains(string(body), "requests") {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?path=code", rev, nil); strings.Contains(string(body), "requests") {
 		t.Error("path filter still shows a CVE")
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?ref=default", rev, nil); !strings.Contains(string(body), "requests") {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?ref=default", rev, nil); !strings.Contains(string(body), "requests") {
 		t.Error("ref=default hides the CVE on main")
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?ref=release", rev, nil); strings.Contains(string(body), "requests") {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?ref=release", rev, nil); strings.Contains(string(body), "requests") {
 		t.Error("ref=release shows the CVE on main")
 	}
 }

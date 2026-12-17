@@ -1,0 +1,187 @@
+package web_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+)
+
+// API v1 conventions (spec §5.8).
+
+type problemOut struct {
+	Type   string `json:"type"`
+	Title  string `json:"title"`
+	Status int    `json:"status"`
+	Detail string `json:"detail"`
+	Errors []struct {
+		Field   string `json:"field"`
+		Message string `json:"message"`
+	} `json:"errors"`
+}
+
+// rawReq sends a raw body and returns status, content type and body.
+func rawReq(t *testing.T, base, method, path, token, body string) (int, string, []byte) {
+	t.Helper()
+	r, _ := http.NewRequest(method, base+path, strings.NewReader(body))
+	if token != "" {
+		r.Header.Set("Authorization", "Bearer "+token)
+	}
+	r.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header.Get("Content-Type"), b
+}
+
+func mustProblem(t *testing.T, ctype string, raw []byte, status int) problemOut {
+	t.Helper()
+	if ctype != "application/problem+json" {
+		t.Errorf("content type = %q, want application/problem+json (%s)", ctype, raw)
+	}
+	var p problemOut
+	if err := json.Unmarshal(raw, &p); err != nil {
+		t.Fatalf("not JSON: %s", raw)
+	}
+	if p.Status != status || p.Type != "about:blank" || p.Title != http.StatusText(status) || p.Detail == "" {
+		t.Errorf("problem = %+v, want status %d with title and detail", p, status)
+	}
+	return p
+}
+
+func TestAPIv1_OldPathsAreGone(t *testing.T) {
+	ts, _ := newAPI(t)
+	for _, p := range []string{"/api/repos", "/api/settings", "/api/webhooks"} {
+		if code, _, _ := rawReq(t, ts.URL, "GET", p, adminTok, ""); code != http.StatusNotFound {
+			t.Errorf("GET %s = %d, want 404", p, code)
+		}
+	}
+	if code, _, _ := rawReq(t, ts.URL, "GET", "/api/v1/repos", adminTok, ""); code != http.StatusOK {
+		t.Errorf("GET /api/v1/repos = %d", code)
+	}
+}
+
+func TestAPIv1_Problems(t *testing.T) {
+	ts, _ := newAPI(t)
+	_, viewer := mkUser(t, ts, "vio", "viewer", "human")
+
+	code, ct, raw := rawReq(t, ts.URL, "GET", "/api/v1/repos", "", "")
+	mustProblem(t, ct, raw, http.StatusUnauthorized)
+	if code != http.StatusUnauthorized {
+		t.Errorf("no token = %d", code)
+	}
+	_, ct, raw = rawReq(t, ts.URL, "GET", "/api/v1/webhooks", viewer, "")
+	mustProblem(t, ct, raw, http.StatusForbidden)
+	_, ct, raw = rawReq(t, ts.URL, "GET", "/api/v1/webhooks/999", adminTok, "")
+	mustProblem(t, ct, raw, http.StatusNotFound)
+
+	hook := `{"name":"dup","format":"json","url":"https://hooks.example/x","events":["audit"],"enabled":true}`
+	if code, _, raw := rawReq(t, ts.URL, "POST", "/api/v1/webhooks", adminTok, hook); code != http.StatusCreated {
+		t.Fatalf("create webhook: %d %s", code, raw)
+	}
+	_, ct, raw = rawReq(t, ts.URL, "POST", "/api/v1/webhooks", adminTok, hook)
+	mustProblem(t, ct, raw, http.StatusConflict)
+
+	// A field the object does not have.
+	_, ct, raw = rawReq(t, ts.URL, "POST", "/api/v1/webhooks", adminTok, `{"name":"x","colour":"red"}`)
+	p := mustProblem(t, ct, raw, http.StatusBadRequest)
+	if len(p.Errors) != 1 || p.Errors[0].Field != "colour" || p.Errors[0].Message != "unknown field" {
+		t.Errorf("unknown field errors = %+v", p.Errors)
+	}
+	// A value of the wrong type.
+	_, ct, raw = rawReq(t, ts.URL, "POST", "/api/v1/webhooks", adminTok, `{"name":"x","enabled":"yes"}`)
+	p = mustProblem(t, ct, raw, http.StatusBadRequest)
+	if len(p.Errors) != 1 || p.Errors[0].Field != "enabled" || p.Errors[0].Message != "must be true or false" {
+		t.Errorf("type errors = %+v", p.Errors)
+	}
+	// An empty body.
+	_, ct, raw = rawReq(t, ts.URL, "POST", "/api/v1/webhooks", adminTok, "")
+	mustProblem(t, ct, raw, http.StatusBadRequest)
+}
+
+type pageOut struct {
+	Items []struct {
+		ID int64 `json:"id"`
+	} `json:"items"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+func TestAPIv1_Paging(t *testing.T) {
+	ts, mem := newAPI(t)
+	var want []int64
+	for i := range 5 {
+		id, err := mem.UpsertRepo(context.Background(), fmt.Sprintf("https://example.org/r%d.git", i), fmt.Sprintf("/m/r%d.git", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, id)
+	}
+
+	var got []int64
+	path := "/api/v1/repos?limit=2"
+	pages := 0
+	for {
+		code, raw := req(t, ts, "GET", path, adminTok, nil)
+		var p pageOut
+		if code != http.StatusOK || json.Unmarshal(raw, &p) != nil {
+			t.Fatalf("GET %s = %d %s", path, code, raw)
+		}
+		pages++
+		if len(p.Items) > 2 {
+			t.Fatalf("page of %d items with limit 2", len(p.Items))
+		}
+		for _, it := range p.Items {
+			got = append(got, it.ID)
+		}
+		if p.NextCursor == nil {
+			break
+		}
+		path = "/api/v1/repos?limit=2&cursor=" + *p.NextCursor
+		if pages > 5 {
+			t.Fatal("paging does not end")
+		}
+	}
+	if pages != 3 || fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Errorf("pages = %d, ids = %v, want 3 pages of %v", pages, got, want)
+	}
+
+	// Without limit: everything (under the default) on one page.
+	code, raw := req(t, ts, "GET", "/api/v1/repos", adminTok, nil)
+	var all pageOut
+	if code != http.StatusOK || json.Unmarshal(raw, &all) != nil || len(all.Items) != 5 || all.NextCursor != nil {
+		t.Errorf("default page = %d %s", code, raw)
+	}
+
+	for _, q := range []string{"limit=0", "limit=501", "limit=x", "cursor=nonsense", "cursor=aWQ6LTE"} {
+		_, ct, raw := rawReq(t, ts.URL, "GET", "/api/v1/repos?"+q, adminTok, "")
+		p := mustProblem(t, ct, raw, http.StatusBadRequest)
+		if len(p.Errors) != 1 || !strings.HasPrefix(q, p.Errors[0].Field+"=") {
+			t.Errorf("?%s: errors = %+v", q, p.Errors)
+		}
+	}
+}
+
+// Configuration lists come whole, in the same envelope.
+func TestAPIv1_UnpagedListsHaveTheEnvelope(t *testing.T) {
+	ts, _ := newAPI(t)
+	for _, p := range []string{"/api/v1/webhooks", "/api/v1/teams", "/api/v1/repo-rules", "/api/v1/robots", "/api/v1/oidc-providers", "/api/v1/triage"} {
+		code, raw := req(t, ts, "GET", p, adminTok, nil)
+		if code != http.StatusOK {
+			t.Errorf("GET %s = %d %s", p, code, raw)
+			continue
+		}
+		var l struct {
+			Items      json.RawMessage `json:"items"`
+			NextCursor *string         `json:"next_cursor"`
+		}
+		if json.Unmarshal(raw, &l) != nil || string(l.Items) != "[]" || l.NextCursor != nil || !strings.Contains(string(raw), `"next_cursor":null`) {
+			t.Errorf("GET %s = %s, want {\"items\": [], \"next_cursor\": null}", p, raw)
+		}
+	}
+}

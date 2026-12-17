@@ -34,7 +34,7 @@ func TestNoise_TriageAndRepoPage(t *testing.T) {
 	}
 
 	var tj triageJSON
-	code, body := req(t, ts, "GET", "/api/triage", adminTok, nil)
+	code, body := req(t, ts, "GET", "/api/v1/triage", adminTok, nil)
 	mustJSON(t, body, &tj)
 	if code != http.StatusOK || len(tj.Repos) != 1 || len(tj.Repos[0].Secrets) != 1 || tj.Repos[0].Secrets[0].LeakID != leakDocs {
 		t.Fatalf("triage = %d %s, want only the docs secret", code, body)
@@ -53,7 +53,7 @@ func TestNoise_TriageAndRepoPage(t *testing.T) {
 	}
 
 	// Confirming the docs secret takes it out of the queue and makes it block.
-	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/acks", id), adminTok,
+	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/acks", id), adminTok,
 		map[string]any{"leak_id": leakDocs, "reason": "a real key, rotate it"}); code != http.StatusCreated && code != http.StatusOK {
 		t.Fatalf("confirm = %d %s", code, body)
 	}
@@ -63,7 +63,7 @@ func TestNoise_TriageAndRepoPage(t *testing.T) {
 	if v, _ := mem.ResolveVerdict(ctx, id); len(v.HiddenRefs) != 1 {
 		t.Errorf("confirmed MEDIUM hides %v, want refs/heads/main", v.HiddenRefs)
 	}
-	_, body = req(t, ts, "GET", "/api/triage", adminTok, nil)
+	_, body = req(t, ts, "GET", "/api/v1/triage", adminTok, nil)
 	tj = triageJSON{}
 	mustJSON(t, body, &tj)
 	if len(tj.Repos) != 0 {

@@ -78,7 +78,7 @@ func (s *Server) unmarkSSO(r *http.Request, uid int64) (bool, error) {
 	return gone, err
 }
 
-// GET /api/users/{id}/sso-link
+// GET /api/v1/users/{id}/sso-link
 func (s *Server) apiGetSSOLink(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
 	uid, ok := pathID(w, r)
 	if !ok {
@@ -96,7 +96,7 @@ func (s *Server) apiGetSSOLink(w http.ResponseWriter, r *http.Request, _ auth.Id
 	writeJSON(w, http.StatusOK, s.ssoLinkView(r, m))
 }
 
-// PUT /api/users/{id}/sso-link {"provider_id": N}
+// PUT /api/v1/users/{id}/sso-link {"provider_id": N}
 func (s *Server) apiPutSSOLink(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	uid, ok := pathID(w, r)
 	if !ok {
@@ -117,7 +117,7 @@ func (s *Server) apiPutSSOLink(w http.ResponseWriter, r *http.Request, me auth.I
 	writeJSON(w, http.StatusOK, s.ssoLinkView(r, m))
 }
 
-// DELETE /api/users/{id}/sso-link
+// DELETE /api/v1/users/{id}/sso-link
 func (s *Server) apiDeleteSSOLink(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
 	uid, ok := pathID(w, r)
 	if !ok {

@@ -376,7 +376,7 @@ func TestOIDCLogin_SSOConversion(t *testing.T) {
 		t.Fatalf("sign-in without a mark = %d", resp.StatusCode)
 	}
 
-	path := fmt.Sprintf("/api/users/%d/sso-link", uid)
+	path := fmt.Sprintf("/api/v1/users/%d/sso-link", uid)
 	_, reviewer := mkUser(t, ts, "rev", "reviewer", "robot")
 	if code, _ := req(t, ts, "PUT", path, reviewer, map[string]any{"provider_id": p.ID}); code != http.StatusForbidden {
 		t.Errorf("reviewer PUT = %d", code)
@@ -391,7 +391,7 @@ func TestOIDCLogin_SSOConversion(t *testing.T) {
 	if code, _ := req(t, ts, "GET", path, adminTok, nil); code != http.StatusOK {
 		t.Errorf("GET = %d", code)
 	}
-	robotPath := "/api/users/" + mustUserID(t, mem, "rev") + "/sso-link"
+	robotPath := "/api/v1/users/" + mustUserID(t, mem, "rev") + "/sso-link"
 	if code, _ := req(t, ts, "PUT", robotPath, adminTok, map[string]any{"provider_id": p.ID}); code != http.StatusBadRequest {
 		t.Errorf("mark a robot = %d", code)
 	}
@@ -434,13 +434,13 @@ func TestOIDCProviders_ProductionNeedsPublicURL(t *testing.T) {
 	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("test-secret"), false, log).WithProduction(true)
 	ts := httptest.NewServer(srv.Handler())
 	defer ts.Close()
-	code, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, entraBody())
+	code, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, entraBody())
 	if code != http.StatusBadRequest || !strings.Contains(string(body), "public_web_url") {
 		t.Errorf("enabled without public_web_url in production = %d %s", code, body)
 	}
 	b := entraBody()
 	b["enabled"] = false
-	if code, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, b); code != http.StatusCreated {
+	if code, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, b); code != http.StatusCreated {
 		t.Errorf("disabled = %d %s", code, body)
 	}
 }

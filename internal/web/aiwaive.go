@@ -11,10 +11,13 @@ import (
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
-// Auto-waive rules (spec §6.8 stage 2b): admin CRUD at /api/ai-waive-rules,
-// what the AI waived at /api/ai-auto-waivers, and the admin pages.
+// Auto-waive rules (spec §6.8 stage 2b): admin CRUD at /api/v1/ai-waive-rules,
+// what the AI waived at /api/v1/ai-auto-waivers, and the admin pages.
 
 const maxAutoWaiversListed = 100
+
+// maxAutoWaiversPaged bounds what the API pages through (newest first).
+const maxAutoWaiversPaged = 10000
 
 // WithAIAutoWaive enables the rule endpoints. Without it they answer 503.
 func (s *Server) WithAIAutoWaive(st aireview.WaiveStore) *Server {
@@ -132,7 +135,7 @@ func (s *Server) apiAIWaiveRulesList(w http.ResponseWriter, r *http.Request, _ a
 	for i, rule := range list {
 		out[i] = toAIWaiveRuleJSON(rule)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiAIWaiveRuleGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -168,7 +171,7 @@ func (s *Server) apiAIWaiveRuleCreate(w http.ResponseWriter, r *http.Request, me
 		writeErr(w, code, err.Error())
 		return
 	}
-	w.Header().Set("Location", "/api/ai-waive-rules/"+strconv.FormatInt(saved.ID, 10))
+	w.Header().Set("Location", "/api/v1/ai-waive-rules/"+strconv.FormatInt(saved.ID, 10))
 	writeJSON(w, http.StatusCreated, toAIWaiveRuleJSON(saved))
 }
 
@@ -232,7 +235,11 @@ func (s *Server) apiAIAutoWaivers(w http.ResponseWriter, r *http.Request, _ auth
 		}
 		repo = id
 	}
-	list, err := s.aiWaive.ListAIAutoWaivers(r.Context(), repo, maxAutoWaiversListed)
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	list, err := s.aiWaive.ListAIAutoWaivers(r.Context(), repo, maxAutoWaiversPaged)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list automatic waivers failed")
 		return
@@ -241,7 +248,7 @@ func (s *Server) apiAIAutoWaivers(w http.ResponseWriter, r *http.Request, _ auth
 	for i, a := range list {
 		out[i] = toAIAutoWaiverJSON(a)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, p, out, func(a aiAutoWaiverJSON) int64 { return a.ID }, true)
 }
 
 // --- HTML ---

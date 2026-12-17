@@ -22,7 +22,7 @@ func TestUI_AdvisoryLinks(t *testing.T) {
 		}
 	}
 
-	code, raw := req(t, ts, "GET", "/api/repos/"+itoa(repoID), tok, nil)
+	code, raw := req(t, ts, "GET", "/api/v1/repos/"+itoa(repoID), tok, nil)
 	var got struct {
 		Vulns []struct {
 			SourceID    string `json:"source_id"`

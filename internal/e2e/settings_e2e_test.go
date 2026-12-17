@@ -85,7 +85,7 @@ func TestE2E_HostChangedAtRuntimeAppliesToNextFetch(t *testing.T) {
 		t.Fatalf("unlisted host refused without the operator message:\n%s", out)
 	}
 
-	if code, body := apiCall(t, ws, "PUT", "/api/settings/upstream_hosts", settingsAdminTok,
+	if code, body := apiCall(t, ws, "PUT", "/api/v1/settings/upstream_hosts", settingsAdminTok,
 		map[string]any{"value": []string{"added.example"}}); code != http.StatusOK {
 		t.Fatalf("PUT upstream_hosts: %d %s", code, body)
 	}
@@ -96,7 +96,7 @@ func TestE2E_HostChangedAtRuntimeAppliesToNextFetch(t *testing.T) {
 		t.Fatalf("fetch from a removed host succeeded:\n%s", out)
 	}
 
-	if code, body := apiCall(t, ws, "DELETE", "/api/settings/upstream_hosts", settingsAdminTok, nil); code != http.StatusNoContent {
+	if code, body := apiCall(t, ws, "DELETE", "/api/v1/settings/upstream_hosts", settingsAdminTok, nil); code != http.StatusNoContent {
 		t.Fatalf("DELETE upstream_hosts: %d %s", code, body)
 	}
 	run(t, "", "git", "-C", clone, "fetch", "-q")
@@ -182,7 +182,7 @@ func TestE2E_SetupRefreshCommandPicksUpNewHost(t *testing.T) {
 		t.Fatalf("first config:\n%s", stale)
 	}
 
-	if code, body := apiCall(t, ws, "PUT", "/api/settings/upstream_hosts", settingsAdminTok,
+	if code, body := apiCall(t, ws, "PUT", "/api/v1/settings/upstream_hosts", settingsAdminTok,
 		map[string]any{"value": []string{"example.com", "added.example"}}); code != http.StatusOK {
 		t.Fatalf("PUT: %d %s", code, body)
 	}

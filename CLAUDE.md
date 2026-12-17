@@ -44,6 +44,8 @@ it is worth it). It is not being built yet, but no change may make it harder:
 - Endpoints are idempotent and return what they accept. Only secrets are
   write-only, and secrets stay in env vars or files.
 - No feature is reachable only through the web UI.
-- Aim for the shape of a future `/api/v1` with an OpenAPI description.
+- The JSON API is `/api/v1` (spec §5.8): problem+json errors, lists as
+  `{"items": [...], "next_cursor": ...}`, `PUT` replaces in full. A new
+  endpoint follows those conventions.
 
 Mention this in a PR when its design touches it.

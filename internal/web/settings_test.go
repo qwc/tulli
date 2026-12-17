@@ -51,14 +51,14 @@ func settingView(t *testing.T, raw []byte) settings.View {
 func TestSettingsAPI_CRUD(t *testing.T) {
 	ts, _, l, _ := newSettingsAPI(t, settings.Start{settings.KeyUpstreamHosts: "github.com"}, false)
 
-	code, body := req(t, ts, "GET", "/api/settings", adminTok, nil)
+	code, body := req(t, ts, "GET", "/api/v1/settings", adminTok, nil)
 	var list []settings.View
-	mustJSON(t, body, &list)
+	mustJSON(t, items(t, body), &list)
 	if code != http.StatusOK || len(list) != len(settings.Keys()) {
 		t.Fatalf("list = %d, %d entries", code, len(list))
 	}
 
-	code, body = req(t, ts, "PUT", "/api/settings/upstream_hosts", adminTok,
+	code, body = req(t, ts, "PUT", "/api/v1/settings/upstream_hosts", adminTok,
 		map[string]any{"value": []string{"github.com", "go.googlesource.com"}})
 	v := settingView(t, body)
 	if code != http.StatusOK || v.Source != settings.SourceStored || v.UpdatedBy != "bootstrap-admin" {
@@ -68,17 +68,17 @@ func TestSettingsAPI_CRUD(t *testing.T) {
 		t.Error("PUT did not reach the provider")
 	}
 	// It returns what it accepts, and GET returns the same.
-	_, again := req(t, ts, "GET", "/api/settings/upstream_hosts", adminTok, nil)
+	_, again := req(t, ts, "GET", "/api/v1/settings/upstream_hosts", adminTok, nil)
 	if g := settingView(t, again); !reflect.DeepEqual(g.Value, v.Value) || g.Source != settings.SourceStored {
 		t.Errorf("GET after PUT = %s", again)
 	}
 
 	for i := 0; i < 2; i++ { // idempotent
-		if code, body := req(t, ts, "DELETE", "/api/settings/upstream_hosts", adminTok, nil); code != http.StatusNoContent {
+		if code, body := req(t, ts, "DELETE", "/api/v1/settings/upstream_hosts", adminTok, nil); code != http.StatusNoContent {
 			t.Fatalf("DELETE #%d = %d %s", i+1, code, body)
 		}
 	}
-	code, body = req(t, ts, "GET", "/api/settings/upstream_hosts", adminTok, nil)
+	code, body = req(t, ts, "GET", "/api/v1/settings/upstream_hosts", adminTok, nil)
 	if v := settingView(t, body); code != http.StatusOK || v.Source != settings.SourceEnv {
 		t.Errorf("GET after DELETE = %d %s; want the env value", code, body)
 	}
@@ -91,14 +91,14 @@ func TestSettingsAPI_Errors(t *testing.T) {
 		body         any
 		want         int
 	}{
-		{"GET", "/api/settings/no_such_key", nil, http.StatusNotFound},
-		{"PUT", "/api/settings/no_such_key", map[string]any{"value": "x"}, http.StatusNotFound},
-		{"DELETE", "/api/settings/no_such_key", nil, http.StatusNotFound},
-		{"PUT", "/api/settings/upstream_hosts", map[string]any{"value": []string{}}, http.StatusBadRequest},
-		{"PUT", "/api/settings/upstream_hosts", map[string]any{"value": []string{"github.com/acme"}}, http.StatusBadRequest},
-		{"PUT", "/api/settings/upstream_hosts", map[string]any{}, http.StatusBadRequest},
-		{"PUT", "/api/settings/public_ssh_url", map[string]any{"value": "https://not-ssh.example"}, http.StatusBadRequest},
-		{"PUT", "/api/settings/refresh_cooldown", map[string]any{"value": "soon"}, http.StatusBadRequest},
+		{"GET", "/api/v1/settings/no_such_key", nil, http.StatusNotFound},
+		{"PUT", "/api/v1/settings/no_such_key", map[string]any{"value": "x"}, http.StatusNotFound},
+		{"DELETE", "/api/v1/settings/no_such_key", nil, http.StatusNotFound},
+		{"PUT", "/api/v1/settings/upstream_hosts", map[string]any{"value": []string{}}, http.StatusBadRequest},
+		{"PUT", "/api/v1/settings/upstream_hosts", map[string]any{"value": []string{"github.com/acme"}}, http.StatusBadRequest},
+		{"PUT", "/api/v1/settings/upstream_hosts", map[string]any{}, http.StatusBadRequest},
+		{"PUT", "/api/v1/settings/public_ssh_url", map[string]any{"value": "https://not-ssh.example"}, http.StatusBadRequest},
+		{"PUT", "/api/v1/settings/refresh_cooldown", map[string]any{"value": "soon"}, http.StatusBadRequest},
 	} {
 		if code, body := req(t, ts, c.method, c.path, adminTok, c.body); code != c.want {
 			t.Errorf("%s %s = %d %s, want %d", c.method, c.path, code, body, c.want)
@@ -116,8 +116,8 @@ func TestSettingsAPI_AdminOnly(t *testing.T) {
 	_, viewer := mkUser(t, ts, "vic", "viewer", "robot")
 	for _, tok := range []string{reviewer, viewer, ""} {
 		for _, c := range []struct{ method, path string }{
-			{"GET", "/api/settings"}, {"GET", "/api/settings/upstream_hosts"},
-			{"PUT", "/api/settings/upstream_hosts"}, {"DELETE", "/api/settings/upstream_hosts"},
+			{"GET", "/api/v1/settings"}, {"GET", "/api/v1/settings/upstream_hosts"},
+			{"PUT", "/api/v1/settings/upstream_hosts"}, {"DELETE", "/api/v1/settings/upstream_hosts"},
 		} {
 			code, _ := req(t, ts, c.method, c.path, tok, map[string]any{"value": []string{"*"}})
 			if code != http.StatusForbidden && code != http.StatusUnauthorized {
@@ -132,7 +132,7 @@ func TestSettingsAPI_AdminOnly(t *testing.T) {
 
 func TestSettingsAPI_StaticProviderIsReadOnly(t *testing.T) {
 	ts := newSetupAPI(t, settings.Static{Hosts: []string{"github.com"}})
-	if code, _ := req(t, ts, "PUT", "/api/settings/upstream_hosts", adminTok, map[string]any{"value": []string{"*"}}); code != http.StatusServiceUnavailable {
+	if code, _ := req(t, ts, "PUT", "/api/v1/settings/upstream_hosts", adminTok, map[string]any{"value": []string{"*"}}); code != http.StatusServiceUnavailable {
 		t.Errorf("PUT with a static provider = %d, want 503", code)
 	}
 }
@@ -142,11 +142,11 @@ func TestSettingsAPI_StaticProviderIsReadOnly(t *testing.T) {
 func TestSettingsAPI_Audit(t *testing.T) {
 	ts, _, _, buf := newSettingsAPI(t, settings.Start{settings.KeyRefreshCooldown: "72h"}, false)
 	for i := 0; i < 2; i++ {
-		if code, body := req(t, ts, "PUT", "/api/settings/refresh_cooldown", adminTok, map[string]any{"value": "24h"}); code != http.StatusOK {
+		if code, body := req(t, ts, "PUT", "/api/v1/settings/refresh_cooldown", adminTok, map[string]any{"value": "24h"}); code != http.StatusOK {
 			t.Fatalf("PUT: %d %s", code, body)
 		}
 	}
-	req(t, ts, "DELETE", "/api/settings/refresh_cooldown", adminTok, nil)
+	req(t, ts, "DELETE", "/api/v1/settings/refresh_cooldown", adminTok, nil)
 	var updates, resets []map[string]any
 	for _, l := range auditLines(t, buf.String()) {
 		switch l["event.action"] {
@@ -289,7 +289,7 @@ func TestSetup_RefreshAfterHostChange(t *testing.T) {
 		t.Error("the bypass from the query is missing")
 	}
 
-	if code, body := req(t, ts, "PUT", "/api/settings/upstream_hosts", adminTok,
+	if code, body := req(t, ts, "PUT", "/api/v1/settings/upstream_hosts", adminTok,
 		map[string]any{"value": []string{"github.com", "go.googlesource.com"}}); code != http.StatusOK {
 		t.Fatalf("PUT: %d %s", code, body)
 	}
@@ -329,7 +329,7 @@ func TestSetup_GitTokenOnlyReadsTheFragment(t *testing.T) {
 	if code, _ := req(t, ts, "GET", "/setup", gitTok, nil); code != http.StatusForbidden {
 		t.Errorf("GET /setup with a git token = %d, want 403", code)
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos", gitTok, nil); code != http.StatusForbidden {
-		t.Errorf("GET /api/repos with a git token = %d, want 403", code)
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", gitTok, nil); code != http.StatusForbidden {
+		t.Errorf("GET /api/v1/repos with a git token = %d, want 403", code)
 	}
 }

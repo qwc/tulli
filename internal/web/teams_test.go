@@ -80,7 +80,7 @@ func decisionCalls(repo int64) []struct {
 	method, path string
 	body         any
 } {
-	p := fmt.Sprintf("/api/repos/%d", repo)
+	p := fmt.Sprintf("/api/v1/repos/%d", repo)
 	return []struct {
 		method, path string
 		body         any
@@ -125,7 +125,7 @@ func TestScope_DecisionEndpoints(t *testing.T) {
 		}
 	}
 	// An unknown repo is a 404, not a 403.
-	if code, _ := req(t, f.ts, "POST", "/api/repos/999/block", f.vera, map[string]any{"ref": "x", "reason": "r"}); code != http.StatusNotFound {
+	if code, _ := req(t, f.ts, "POST", "/api/v1/repos/999/block", f.vera, map[string]any{"ref": "x", "reason": "r"}); code != http.StatusNotFound {
 		t.Errorf("unknown repo = %d, want 404", code)
 	}
 }
@@ -133,13 +133,13 @@ func TestScope_DecisionEndpoints(t *testing.T) {
 // The block really lands, and the audit says where the permission came from.
 func TestScope_AuditRecordsAuthz(t *testing.T) {
 	f := newScope(t)
-	if code, body := req(t, f.ts, "POST", fmt.Sprintf("/api/repos/%d/block", f.k8s), f.vera, map[string]any{"ref": "refs/heads/x", "reason": "team call"}); code != http.StatusAccepted {
+	if code, body := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", f.k8s), f.vera, map[string]any{"ref": "refs/heads/x", "reason": "team call"}); code != http.StatusAccepted {
 		t.Fatalf("team block: %d %s", code, body)
 	}
 	if active, _, _ := f.mem.ActiveManualBlock(context.Background(), f.k8s, "refs/heads/x"); !active {
 		t.Fatal("the team reviewer's block did not land")
 	}
-	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/repos/%d/block", f.golang), f.rae, map[string]any{"ref": "refs/heads/y", "reason": "global call"}); code != http.StatusAccepted {
+	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", f.golang), f.rae, map[string]any{"ref": "refs/heads/y", "reason": "global call"}); code != http.StatusAccepted {
 		t.Fatal("global block failed")
 	}
 	var teamRec, globalRec bool
@@ -158,16 +158,16 @@ func TestScope_AuditRecordsAuthz(t *testing.T) {
 // Admin-only stays admin-only through a grant; token scopes still apply.
 func TestScope_AdminOnlyAndTokenScopes(t *testing.T) {
 	f := newScope(t)
-	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/repos/%d/updates/1/promote-now", f.k8s), f.vera, map[string]any{"reason": "r"}); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/repos/%d/updates/1/promote-now", f.k8s), f.vera, map[string]any{"reason": "r"}); code != http.StatusForbidden {
 		t.Errorf("promote-now through a grant = %d, want 403", code)
 	}
-	if code, _ := req(t, f.ts, "DELETE", fmt.Sprintf("/api/repos/%d", f.k8s), f.vera, nil); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "DELETE", fmt.Sprintf("/api/v1/repos/%d", f.k8s), f.vera, nil); code != http.StatusForbidden {
 		t.Errorf("repo delete through a grant = %d, want 403", code)
 	}
-	if code, _ := req(t, f.ts, "GET", "/api/teams", f.vera, nil); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "GET", "/api/v1/teams", f.vera, nil); code != http.StatusForbidden {
 		t.Errorf("teams API through a grant = %d", code)
 	}
-	code, raw := req(t, f.ts, "POST", "/api/tokens", f.vera, map[string]any{"name": "ro", "scopes": []string{"api:read"}})
+	code, raw := req(t, f.ts, "POST", "/api/v1/tokens", f.vera, map[string]any{"name": "ro", "scopes": []string{"api:read"}})
 	if code != http.StatusCreated {
 		t.Fatalf("token: %d %s", code, raw)
 	}
@@ -175,7 +175,7 @@ func TestScope_AdminOnlyAndTokenScopes(t *testing.T) {
 		Token string `json:"token"`
 	}
 	_ = json.Unmarshal(raw, &tk)
-	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/repos/%d/block", f.k8s), tk.Token, map[string]any{"ref": "x", "reason": "r"}); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", f.k8s), tk.Token, map[string]any{"ref": "x", "reason": "r"}); code != http.StatusForbidden {
 		t.Errorf("api:read token deciding in scope = %d, want 403", code)
 	}
 }
@@ -184,32 +184,32 @@ func TestScope_AdminOnlyAndTokenScopes(t *testing.T) {
 // bulk checked per item, bulk refused as a whole.
 func TestScope_Triage(t *testing.T) {
 	f := newScope(t)
-	if code, _ := req(t, f.ts, "GET", "/api/triage", f.viv, nil); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "GET", "/api/v1/triage", f.viv, nil); code != http.StatusForbidden {
 		t.Errorf("viewer in no team: %d", code)
 	}
-	if code, _ := req(t, f.ts, "GET", "/api/triage", f.wes, nil); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "GET", "/api/v1/triage", f.wes, nil); code != http.StatusForbidden {
 		t.Errorf("watcher only: %d", code)
 	}
-	code, raw := req(t, f.ts, "GET", "/api/triage", f.vera, nil)
+	code, raw := req(t, f.ts, "GET", "/api/v1/triage", f.vera, nil)
 	if code != http.StatusOK || !strings.Contains(string(raw), "kubernetes/kubernetes") || strings.Contains(string(raw), "golang/go\"") && strings.Contains(string(raw), fmt.Sprintf(`"repo_id":%d`, f.golang)) {
 		t.Errorf("vera's triage: %d %s", code, raw)
 	}
-	if _, raw := req(t, f.ts, "GET", "/api/triage", f.rae, nil); !strings.Contains(string(raw), fmt.Sprintf(`"repo_id":%d`, f.golang)) {
+	if _, raw := req(t, f.ts, "GET", "/api/v1/triage", f.rae, nil); !strings.Contains(string(raw), fmt.Sprintf(`"repo_id":%d`, f.golang)) {
 		t.Error("the global reviewer misses a repo")
 	}
-	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/triage/%d", f.goCVE), f.vera, map[string]any{"decision": "accept", "note": "n"}); code != http.StatusForbidden {
+	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/triage/%d", f.goCVE), f.vera, map[string]any{"decision": "accept", "note": "n"}); code != http.StatusForbidden {
 		t.Errorf("triage decision outside scope = %d", code)
 	}
 	bulk := map[string]any{"decision": "accept", "reason": "r", "items": []map[string]any{
 		{"kind": "cve", "id": f.k8sCVE}, {"kind": "cve", "id": f.goCVE}}}
-	code, raw = req(t, f.ts, "POST", "/api/triage/bulk", f.vera, bulk)
+	code, raw = req(t, f.ts, "POST", "/api/v1/triage/bulk", f.vera, bulk)
 	if code != http.StatusForbidden || !strings.Contains(string(raw), "not in your scope") {
 		t.Errorf("mixed bulk = %d %s, want 403", code, raw)
 	}
 	if items, _ := f.mem.ListPendingTriage(context.Background()); len(items) != 2 {
 		t.Errorf("a refused bulk decided something: %d pending", len(items))
 	}
-	if code, raw := req(t, f.ts, "POST", fmt.Sprintf("/api/triage/%d", f.k8sCVE), f.vera, map[string]any{"decision": "accept", "note": "ours"}); code != http.StatusOK {
+	if code, raw := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/triage/%d", f.k8sCVE), f.vera, map[string]any{"decision": "accept", "note": "ours"}); code != http.StatusOK {
 		t.Errorf("triage decision in scope = %d %s", code, raw)
 	}
 }
@@ -217,7 +217,7 @@ func TestScope_Triage(t *testing.T) {
 // The repo detail names the owners and whether the caller may decide.
 func TestScope_RepoDetail(t *testing.T) {
 	f := newScope(t)
-	_, raw := req(t, f.ts, "GET", fmt.Sprintf("/api/repos/%d", f.k8s), f.vera, nil)
+	_, raw := req(t, f.ts, "GET", fmt.Sprintf("/api/v1/repos/%d", f.k8s), f.vera, nil)
 	var d struct {
 		Owners []struct {
 			Team string `json:"team"`
@@ -229,7 +229,7 @@ func TestScope_RepoDetail(t *testing.T) {
 	if !d.CanDecide || len(d.Owners) != 2 || d.Owners[0].Team != "platform" || d.Owners[0].Role != "reviewer" || d.Owners[1].Role != "watcher" {
 		t.Errorf("k8s detail for vera: %+v", d)
 	}
-	_, raw = req(t, f.ts, "GET", fmt.Sprintf("/api/repos/%d", f.golang), f.vera, nil)
+	_, raw = req(t, f.ts, "GET", fmt.Sprintf("/api/v1/repos/%d", f.golang), f.vera, nil)
 	d.Owners, d.CanDecide = nil, false
 	mustJSON(t, raw, &d)
 	if d.CanDecide || len(d.Owners) != 0 {
@@ -241,7 +241,7 @@ func TestScope_RepoDetail(t *testing.T) {
 func TestAPI_TeamsAndRulesCRUD(t *testing.T) {
 	f := newScope(t)
 	ts := f.ts
-	code, raw := req(t, ts, "POST", "/api/teams", adminTok, map[string]any{"name": "web", "description": "frontend", "members": []int64{f.veraID, f.veraID}})
+	code, raw := req(t, ts, "POST", "/api/v1/teams", adminTok, map[string]any{"name": "web", "description": "frontend", "members": []int64{f.veraID, f.veraID}})
 	var team struct {
 		ID      int64   `json:"id"`
 		Members []int64 `json:"members"`
@@ -260,15 +260,15 @@ func TestAPI_TeamsAndRulesCRUD(t *testing.T) {
 		if name == "duplicate" {
 			want = http.StatusConflict
 		}
-		if code, raw := req(t, ts, "POST", "/api/teams", adminTok, body); code != want {
+		if code, raw := req(t, ts, "POST", "/api/v1/teams", adminTok, body); code != want {
 			t.Errorf("%s: %d %s, want %d", name, code, raw, want)
 		}
 	}
-	tp := fmt.Sprintf("/api/teams/%d", team.ID)
+	tp := fmt.Sprintf("/api/v1/teams/%d", team.ID)
 	if code, raw := req(t, ts, "PUT", tp, adminTok, map[string]any{"name": "web", "members": []int64{}}); code != http.StatusOK || !strings.Contains(string(raw), `"members":[]`) {
 		t.Errorf("put team: %d %s", code, raw)
 	}
-	code, raw = req(t, ts, "POST", "/api/repo-rules", adminTok, map[string]any{"team_id": team.ID, "pattern": "GitHub.com/Acme/**", "role": "watcher"})
+	code, raw = req(t, ts, "POST", "/api/v1/repo-rules", adminTok, map[string]any{"team_id": team.ID, "pattern": "GitHub.com/Acme/**", "role": "watcher"})
 	var rule struct {
 		ID      int64  `json:"id"`
 		Pattern string `json:"pattern"`
@@ -283,21 +283,21 @@ func TestAPI_TeamsAndRulesCRUD(t *testing.T) {
 		"admin":     {"team_id": team.ID, "pattern": "github.com/a/b", "role": "admin"},
 		"no team":   {"team_id": 9999, "pattern": "github.com/a/b", "role": "reviewer"},
 	} {
-		if code, raw := req(t, ts, "POST", "/api/repo-rules", adminTok, body); code != http.StatusBadRequest {
+		if code, raw := req(t, ts, "POST", "/api/v1/repo-rules", adminTok, body); code != http.StatusBadRequest {
 			t.Errorf("rule %s: %d %s", name, code, raw)
 		}
 	}
-	if code, _ := req(t, ts, "POST", "/api/repo-rules", adminTok, map[string]any{"team_id": team.ID, "pattern": "github.com/acme/**", "role": "reviewer"}); code != http.StatusConflict {
+	if code, _ := req(t, ts, "POST", "/api/v1/repo-rules", adminTok, map[string]any{"team_id": team.ID, "pattern": "github.com/acme/**", "role": "reviewer"}); code != http.StatusConflict {
 		t.Errorf("duplicate rule: %d", code)
 	}
-	rp := fmt.Sprintf("/api/repo-rules/%d", rule.ID)
+	rp := fmt.Sprintf("/api/v1/repo-rules/%d", rule.ID)
 	if code, raw := req(t, ts, "PUT", rp, adminTok, map[string]any{"team_id": team.ID, "pattern": "github.com/acme/tool", "role": "reviewer"}); code != http.StatusOK || !strings.Contains(string(raw), `"role":"reviewer"`) {
 		t.Errorf("put rule: %d %s", code, raw)
 	}
-	if code, raw := req(t, ts, "GET", fmt.Sprintf("/api/repo-rules?team=%d", team.ID), adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), "github.com/acme/tool") {
+	if code, raw := req(t, ts, "GET", fmt.Sprintf("/api/v1/repo-rules?team=%d", team.ID), adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), "github.com/acme/tool") {
 		t.Errorf("list rules: %d %s", code, raw)
 	}
-	if code, _ := req(t, ts, "GET", "/api/teams", f.rae, nil); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "GET", "/api/v1/teams", f.rae, nil); code != http.StatusForbidden {
 		t.Errorf("reviewer reads teams: %d", code)
 	}
 	if code, _ := req(t, ts, "DELETE", tp, adminTok, nil); code != http.StatusNoContent {
@@ -382,7 +382,7 @@ func TestUI_ScopePages(t *testing.T) {
 		t.Error("rule not on the team page")
 	}
 	// vera is now in sre too, which reviews golang.
-	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/repos/%d/block", f.golang), f.vera, map[string]any{"ref": "y", "reason": "r"}); code != http.StatusAccepted {
+	if code, _ := req(t, f.ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", f.golang), f.vera, map[string]any{"ref": "y", "reason": "r"}); code != http.StatusAccepted {
 		t.Errorf("new rule not effective: %d", code)
 	}
 }
@@ -402,14 +402,14 @@ func TestScope_SecretBulk(t *testing.T) {
 			RuleID: "r", FilePath: "x", Commit: "c", Fingerprint: "fp-" + l, LeakID: l})
 	}
 	items := []any{secretItem(f.k8s, fmt.Sprintf("%032d", f.k8s)), secretItem(f.golang, fmt.Sprintf("%032d", f.golang))}
-	code, raw := req(t, f.ts, "POST", "/api/triage/bulk", f.vera, map[string]any{"decision": "waive", "reason": "r", "items": items})
+	code, raw := req(t, f.ts, "POST", "/api/v1/triage/bulk", f.vera, map[string]any{"decision": "waive", "reason": "r", "items": items})
 	if code != http.StatusForbidden {
 		t.Errorf("mixed secret bulk = %d %s", code, raw)
 	}
 	if ovs, _ := f.mem.OverridesForRepo(ctx, f.k8s); len(ovs) != 0 {
 		t.Error("a refused bulk waived the in-scope secret")
 	}
-	if code, raw := req(t, f.ts, "POST", "/api/triage/bulk", f.vera, map[string]any{"decision": "waive", "reason": "r", "items": items[:1]}); code != http.StatusOK {
+	if code, raw := req(t, f.ts, "POST", "/api/v1/triage/bulk", f.vera, map[string]any{"decision": "waive", "reason": "r", "items": items[:1]}); code != http.StatusOK {
 		t.Errorf("in-scope secret bulk = %d %s", code, raw)
 	}
 }
@@ -421,11 +421,11 @@ func TestScope_AISummary(t *testing.T) {
 	id, tok := mkUser(t, ts, "tia", "viewer", "human")
 	tm, _ := mem.CreateTeam(ctx, access.Team{Name: "elsewhere", Members: []int64{id}})
 	_, _ = mem.CreateRepoRule(ctx, access.Rule{TeamID: tm.ID, Pattern: "github.com/other/*", Role: access.RoleReviewer})
-	if code, raw := req(t, ts, "POST", "/api/triage/ai-summary", tok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusForbidden {
+	if code, raw := req(t, ts, "POST", "/api/v1/triage/ai-summary", tok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusForbidden {
 		t.Errorf("summary outside scope = %d %s", code, raw)
 	}
 	_, _ = mem.CreateRepoRule(ctx, access.Rule{TeamID: tm.ID, Pattern: "example.org/r", Role: access.RoleReviewer})
-	if code, raw := req(t, ts, "POST", "/api/triage/ai-summary", tok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusOK {
+	if code, raw := req(t, ts, "POST", "/api/v1/triage/ai-summary", tok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusOK {
 		t.Errorf("summary in scope = %d %s", code, raw)
 	}
 }
@@ -436,7 +436,7 @@ func TestAPI_TeamGroups(t *testing.T) {
 	f := newScope(t)
 	body := map[string]any{"name": "dir", "ldap_groups": []string{" CN=Ops,OU=G,DC=corp ", "cn=ops,ou=g,dc=corp"},
 		"oidc_groups": []string{"Entra:abc", "github:acme/ops"}}
-	code, raw := req(t, f.ts, "POST", "/api/teams", adminTok, body)
+	code, raw := req(t, f.ts, "POST", "/api/v1/teams", adminTok, body)
 	var tm struct {
 		ID         int64    `json:"id"`
 		LDAPGroups []string `json:"ldap_groups"`
@@ -458,18 +458,18 @@ func TestAPI_TeamGroups(t *testing.T) {
 		"no value": {"name": "x4", "oidc_groups": []string{"entra:"}},
 		"newline":  {"name": "x5", "oidc_groups": []string{"entra:a\nb"}},
 	} {
-		if code, raw := req(t, f.ts, "POST", "/api/teams", adminTok, b); code != http.StatusBadRequest {
+		if code, raw := req(t, f.ts, "POST", "/api/v1/teams", adminTok, b); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s", name, code, raw)
 		}
 	}
 	_, _, _ = f.mem.SetSyncedTeams(context.Background(), f.veraID, "ldap", []int64{tm.ID})
-	_, raw = req(t, f.ts, "GET", fmt.Sprintf("/api/teams/%d", tm.ID), adminTok, nil)
+	_, raw = req(t, f.ts, "GET", fmt.Sprintf("/api/v1/teams/%d", tm.ID), adminTok, nil)
 	mustJSON(t, raw, &tm)
 	if len(tm.Synced) != 1 || tm.Synced[0].UserID != f.veraID || tm.Synced[0].Source != "ldap" {
 		t.Errorf("synced_members = %s", raw)
 	}
 	// PUT keeps what it accepts; members stays hand-added only.
-	code, raw = req(t, f.ts, "PUT", fmt.Sprintf("/api/teams/%d", tm.ID), adminTok,
+	code, raw = req(t, f.ts, "PUT", fmt.Sprintf("/api/v1/teams/%d", tm.ID), adminTok,
 		map[string]any{"name": "dir", "ldap_groups": []string{"CN=Ops,OU=G,DC=corp"}, "oidc_groups": []string{}})
 	if code != http.StatusOK || !strings.Contains(string(raw), `"oidc_groups":[]`) || !strings.Contains(string(raw), `"members":[]`) {
 		t.Errorf("put: %d %s", code, raw)
@@ -505,11 +505,11 @@ func TestScope_MineFilter(t *testing.T) {
 	has := func(raw []byte, repo int64) bool {
 		return strings.Contains(string(raw), fmt.Sprintf(`"repo_id":%d`, repo))
 	}
-	_, raw := req(t, f.ts, "GET", "/api/triage", f.rae, nil)
+	_, raw := req(t, f.ts, "GET", "/api/v1/triage", f.rae, nil)
 	if !has(raw, f.k8s) || !has(raw, f.golang) {
 		t.Fatalf("unfiltered: %s", raw)
 	}
-	_, raw = req(t, f.ts, "GET", "/api/triage?mine=1", f.rae, nil)
+	_, raw = req(t, f.ts, "GET", "/api/v1/triage?mine=1", f.rae, nil)
 	if !has(raw, f.k8s) || has(raw, f.golang) || !strings.Contains(string(raw), `"mine":true`) {
 		t.Errorf("mine=1: %s", raw)
 	}
@@ -528,16 +528,16 @@ func TestAPI_WebhookTeams(t *testing.T) {
 	f := newScope(t)
 	body := map[string]any{"name": "plat", "format": "ntfy", "url": "https://ntfy.example", "target": "plat",
 		"events": []string{"quarantine"}, "teams": []int64{f.platform, f.platform}}
-	code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body)
+	code, raw := req(t, f.ts, "POST", "/api/v1/webhooks", adminTok, body)
 	if code != http.StatusCreated || !strings.Contains(string(raw), fmt.Sprintf(`"teams":[%d]`, f.platform)) {
 		t.Fatalf("create: %d %s", code, raw)
 	}
 	body["name"], body["teams"] = "ghost", []int64{9999}
-	if code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body); code != http.StatusBadRequest || !strings.Contains(string(raw), "no team 9999") {
+	if code, raw := req(t, f.ts, "POST", "/api/v1/webhooks", adminTok, body); code != http.StatusBadRequest || !strings.Contains(string(raw), "no team 9999") {
 		t.Errorf("unknown team: %d %s", code, raw)
 	}
 	body["name"], body["teams"] = "every", nil
-	if code, raw := req(t, f.ts, "POST", "/api/webhooks", adminTok, body); code != http.StatusCreated || !strings.Contains(string(raw), `"teams":[]`) {
+	if code, raw := req(t, f.ts, "POST", "/api/v1/webhooks", adminTok, body); code != http.StatusCreated || !strings.Contains(string(raw), `"teams":[]`) {
 		t.Errorf("no filter: %d %s", code, raw)
 	}
 	ac := browserLogin(t, f.ts, adminTok)

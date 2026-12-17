@@ -33,7 +33,7 @@ type bulkReq struct {
 	Reason   string     `json:"reason"`
 	Items    []bulkItem `json:"items"`
 	// AISummary: the waive follows an AI summary (spec §6.8 stage 2a), as
-	// POST /api/triage/ai-summary returned it. It must be genuine, fresh and
+	// POST /api/v1/triage/ai-summary returned it. It must be genuine, fresh and
 	// cover every item; the bulk audit event records it.
 	AISummary *aiSummaryRef `json:"ai_summary,omitempty"`
 }

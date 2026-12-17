@@ -30,7 +30,7 @@ func seedUpdates(t *testing.T, mem *store.Mem) (repo int64, held, staged core.Re
 }
 
 func decide(repo, update int64, action string) string {
-	return fmt.Sprintf("/api/repos/%d/updates/%d/%s", repo, update, action)
+	return fmt.Sprintf("/api/v1/repos/%d/updates/%d/%s", repo, update, action)
 }
 
 func TestAPI_UpdateNow(t *testing.T) {
@@ -39,7 +39,7 @@ func TestAPI_UpdateNow(t *testing.T) {
 	_, viewer := mkUser(t, ts, "vera", "viewer", "human")
 	_, reviewer := mkUser(t, ts, "rita", "reviewer", "human")
 
-	path := fmt.Sprintf("/api/repos/%d/refresh", repo)
+	path := fmt.Sprintf("/api/v1/repos/%d/refresh", repo)
 	if code, _ := req(t, ts, "POST", path, viewer, nil); code != http.StatusForbidden {
 		t.Fatalf("viewer update-now = %d, want 403", code)
 	}
@@ -50,7 +50,7 @@ func TestAPI_UpdateNow(t *testing.T) {
 	if info.RefreshRequested.IsZero() {
 		t.Fatal("update-now did not record the request")
 	}
-	if code, _ := req(t, ts, "POST", "/api/repos/999/refresh", reviewer, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", "/api/v1/repos/999/refresh", reviewer, nil); code != http.StatusNotFound {
 		t.Fatalf("update-now on a missing repo = %d, want 404", code)
 	}
 }
@@ -120,7 +120,7 @@ func TestAPI_RepoDetailShowsRefreshAndCooldown(t *testing.T) {
 	}
 	get := func() detail {
 		t.Helper()
-		code, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d", repo), reviewer, nil)
+		code, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d", repo), reviewer, nil)
 		if code != http.StatusOK {
 			t.Fatalf("GET repo = %d %s", code, body)
 		}
@@ -146,7 +146,7 @@ func TestAPI_RepoDetailShowsRefreshAndCooldown(t *testing.T) {
 		}
 	}
 
-	path := fmt.Sprintf("/api/repos/%d/cooldown", repo)
+	path := fmt.Sprintf("/api/v1/repos/%d/cooldown", repo)
 	if code, _ := req(t, ts, "PUT", path, reviewer, map[string]any{"cooldown": "1h"}); code != http.StatusForbidden {
 		t.Fatalf("reviewer cooldown = %d, want 403", code)
 	}

@@ -244,7 +244,7 @@ func TestTOTP_PendingCookie(t *testing.T) {
 	if signedIn(t, noRedirect(jar), e.ts) {
 		t.Fatal("the pending cookie works as a session cookie")
 	}
-	r, _ := http.NewRequest("GET", e.ts.URL+"/api/repos", nil)
+	r, _ := http.NewRequest("GET", e.ts.URL+"/api/v1/repos", nil)
 	r.AddCookie(&http.Cookie{Name: "tulli_session", Value: pc.Value})
 	if resp, _ := http.DefaultClient.Do(r); resp.StatusCode != http.StatusUnauthorized {
 		t.Errorf("pending cookie on the API = %d", resp.StatusCode)
@@ -407,7 +407,7 @@ func TestTOTP_SetPasswordLinkDoesNotSkipTheCode(t *testing.T) {
 	e := newTOTPEnv(t)
 	uid, tok := mkUser(t, e.ts, "wes", "viewer", "human")
 	secret, _ := e.enroll(t, browserLogin(t, e.ts, tok))
-	_, body := req(t, e.ts, "POST", fmt.Sprintf("/api/users/%d/password-link", uid), adminTok, nil)
+	_, body := req(t, e.ts, "POST", fmt.Sprintf("/api/v1/users/%d/password-link", uid), adminTok, nil)
 	var l struct{ Link string }
 	mustJSON(t, body, &l)
 	lu, _ := url.Parse(l.Link)
@@ -443,7 +443,7 @@ func TestTOTP_AdminReset(t *testing.T) {
 		EnabledAt         *time.Time `json:"enabled_at"`
 		RecoveryCodesLeft int        `json:"recovery_codes_left"`
 	}
-	path := fmt.Sprintf("/api/users/%d/totp", uid)
+	path := fmt.Sprintf("/api/v1/users/%d/totp", uid)
 	code, body := req(t, e.ts, "GET", path, adminTok, nil)
 	mustJSON(t, body, &v)
 	if code != http.StatusOK || !v.Enabled || v.EnabledAt == nil || v.RecoveryCodesLeft != 10 || v.UserID != uid {
@@ -456,13 +456,13 @@ func TestTOTP_AdminReset(t *testing.T) {
 		t.Errorf("DELETE by a viewer = %d, want 403", code)
 	}
 	// Not one's own.
-	if code, _ := req(t, e.ts, "DELETE", fmt.Sprintf("/api/users/%d/totp", adminID), adminTokUser, nil); code != http.StatusForbidden {
+	if code, _ := req(t, e.ts, "DELETE", fmt.Sprintf("/api/v1/users/%d/totp", adminID), adminTokUser, nil); code != http.StatusForbidden {
 		t.Errorf("admin resetting their own = %d, want 403", code)
 	}
-	if code, _ := req(t, e.ts, "DELETE", "/api/users/9999/totp", adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, e.ts, "DELETE", "/api/v1/users/9999/totp", adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("unknown user = %d, want 404", code)
 	}
-	if code, _ := req(t, e.ts, "GET", "/api/users/9999/totp", adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, e.ts, "GET", "/api/v1/users/9999/totp", adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("GET unknown user = %d, want 404", code)
 	}
 
@@ -513,7 +513,7 @@ func TestTOTP_SecretStaysSecret(t *testing.T) {
 	}
 	b32 := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(secret)
 	_, account := getBody(t, c, e.ts.URL+"/account")
-	_, api := req(t, e.ts, "GET", fmt.Sprintf("/api/users/%d/totp", uid), adminTok, nil)
+	_, api := req(t, e.ts, "GET", fmt.Sprintf("/api/v1/users/%d/totp", uid), adminTok, nil)
 	for name, s := range map[string]string{"account page": account, "API": string(api)} {
 		if strings.Contains(s, b32) {
 			t.Errorf("the secret shows on the %s", name)

@@ -12,7 +12,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/auth"
 )
 
-// Teams and repo rules (spec §5.7): /api/teams and /api/repo-rules (admin,
+// Teams and repo rules (spec §5.7): /api/v1/teams and /api/v1/repo-rules (admin,
 // full CRUD, #50), and the /teams pages where rules are managed per team.
 
 type teamJSON struct {
@@ -188,7 +188,7 @@ func (s *Server) apiTeamsList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 	for i, t := range list {
 		out[i] = teamJSONOf(t)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiTeamCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -268,7 +268,7 @@ func (s *Server) apiRulesList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 			out = append(out, ruleJSONOf(rl))
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiRuleCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {

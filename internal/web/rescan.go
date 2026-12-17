@@ -15,7 +15,7 @@ type Rescanner interface {
 	RescanPending(repoID int64) bool
 }
 
-// WithRescanner enables POST /api/repos/{id}/rescan and the page button.
+// WithRescanner enables POST /api/v1/repos/{id}/rescan and the page button.
 func (s *Server) WithRescanner(r Rescanner) *Server {
 	s.rescanner = r
 	return s

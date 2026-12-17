@@ -57,10 +57,10 @@ func TestAPI_BulkWaiveAcrossRepos(t *testing.T) {
 
 	body := map[string]any{"decision": "waive", "reason": "test fixtures",
 		"items": []any{secretItem(a, leakOpen), secretItem(b, leakB), secretItem(b, leakB)}} // duplicate: once
-	if code, _ := req(t, ts, "POST", "/api/triage/bulk", viewer, body); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "POST", "/api/v1/triage/bulk", viewer, body); code != http.StatusForbidden {
 		t.Errorf("viewer = %d, want 403", code)
 	}
-	code, raw := req(t, ts, "POST", "/api/triage/bulk", rev, body)
+	code, raw := req(t, ts, "POST", "/api/v1/triage/bulk", rev, body)
 	var res struct {
 		Count     int `json:"count"`
 		Overrides []struct {
@@ -77,7 +77,7 @@ func TestAPI_BulkWaiveAcrossRepos(t *testing.T) {
 		t.Errorf("repo b waivers = %v", fps)
 	}
 	// Explicit selection: the leak that was not ticked is still open.
-	_, raw = req(t, ts, "GET", "/api/triage?kind=secret", rev, nil)
+	_, raw = req(t, ts, "GET", "/api/v1/triage?kind=secret", rev, nil)
 	if !strings.Contains(string(raw), leakNew) || strings.Contains(string(raw), leakB) || strings.Contains(string(raw), leakOpen) {
 		t.Errorf("queue after bulk = %s", raw)
 	}
@@ -117,7 +117,7 @@ func TestAPI_BulkValidation(t *testing.T) {
 		"nothing selected": {map[string]any{"decision": "dismiss", "items": []any{}}, ""},
 		"too many":         {map[string]any{"decision": "waive", "reason": "x", "items": many}, ""},
 	} {
-		code, raw := req(t, ts, "POST", "/api/triage/bulk", rev, c.body)
+		code, raw := req(t, ts, "POST", "/api/v1/triage/bulk", rev, c.body)
 		if code != http.StatusBadRequest || !strings.Contains(string(raw), c.invalid) {
 			t.Errorf("%s: %d %s", name, code, raw)
 		}
@@ -138,7 +138,7 @@ func TestAPI_BulkConfirmAndCVEs(t *testing.T) {
 	a := seedSecrets(t, mem)
 	repoID, cveItem := seedTriageItem(t, mem)
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
-	code, raw := req(t, ts, "POST", "/api/triage/bulk", rev, map[string]any{"decision": "confirm", "reason": "rotated", "items": []any{secretItem(a, leakOpen)}})
+	code, raw := req(t, ts, "POST", "/api/v1/triage/bulk", rev, map[string]any{"decision": "confirm", "reason": "rotated", "items": []any{secretItem(a, leakOpen)}})
 	if code != http.StatusOK || !strings.Contains(string(raw), `"acks"`) {
 		t.Fatalf("confirm = %d %s", code, raw)
 	}
@@ -146,7 +146,7 @@ func TestAPI_BulkConfirmAndCVEs(t *testing.T) {
 	if v, _ := mem.ResolveVerdict(context.Background(), a); len(v.HiddenRefs) != 1 {
 		t.Errorf("confirming in bulk unblocked: hidden %v", v.HiddenRefs)
 	}
-	code, raw = req(t, ts, "POST", "/api/triage/bulk", rev, map[string]any{"decision": "quarantine", "items": []any{map[string]any{"kind": "cve", "id": cveItem}}})
+	code, raw = req(t, ts, "POST", "/api/v1/triage/bulk", rev, map[string]any{"decision": "quarantine", "items": []any{map[string]any{"kind": "cve", "id": cveItem}}})
 	var res struct {
 		CVEs []struct {
 			ID     int64  `json:"id"`

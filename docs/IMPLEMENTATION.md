@@ -215,7 +215,7 @@ Demoable secret-quarantine flow by stage 4.
 ### 6b-ui — web UI shape (RESOLVED, design-first)
 
 Additive to the existing `internal/web` `Server` on the same port — not a new
-binary. The mux grows HTML routes beside the `/api/*` JSON routes; `authenticate()`
+binary. The mux grows HTML routes beside the `/api/v1/*` JSON routes; `authenticate()`
 grows a cookie branch beside the Bearer branch; `guard()`/`roleRank` are untouched,
 so the stage-6a RBAC drives the UI unchanged. Still DB-only (§4), so the future
 carve-out into its own executable stays a `main()`+Dockerfile change.
@@ -250,7 +250,7 @@ carve-out into its own executable stays a `main()`+Dockerfile change.
     including login.
   - A synchronizer token: an HMAC of the session cookie under the session
     secret. It is a hidden `csrf` field in every POST form, or the
-    `X-CSRF-Token` header for cookie-authenticated `/api` writes. It is
+    `X-CSRF-Token` header for cookie-authenticated `/api/v1` writes. It is
     stateless and rotates with every login: the session payload now carries a
     random nonce, so two logins never share a cookie or a token.
 
@@ -264,8 +264,8 @@ carve-out into its own executable stays a `main()`+Dockerfile change.
   whose epoch is older than the user's is dead. Sign out deletes the row.
   The pending second-step cookie (§5.5) stays a short signed cookie
   (`session.go`), and the session secret still keys CSRF and other HMACs.
-  Account page and `/api/sessions` list and end your sessions; admins use
-  `/api/users/{id}/sessions` or the Users page.
+  Account page and `/api/v1/sessions` list and end your sessions; admins use
+  `/api/v1/users/{id}/sessions` or the Users page.
 - **Navigation (`internal/web/admin.go`).** The top bar holds the daily
   pages only: Repos, Triage (if allowed), Setup, and Admin for admins. The
   username next to "Sign out" links to `/account`. Admin pages share a
@@ -342,7 +342,7 @@ auto-block** (§6.6) — they go to triage, never the gate.
   `VulnMatchesForRepo` grouped by `groupVulns`; held updates), applies
   `triageFilter` (`q` all words over repo/ref/path/rule/package/advisory,
   `kind`, minimum `severity`, `repo`; unknown values = no filter) and sorts
-  repos worst first. `GET /api/triage`, `POST /api/triage/{id}`
+  repos worst first. `GET /api/v1/triage`, `POST /api/v1/triage/{id}`
   (`applyTriageDecision`, shared with the form). Secret acknowledgements:
   `secret_acks` (migration 00014, unique per repo+key), `core.Ack`,
   `internal/web/acks.go` (CRUD by ID, validated like overrides, audited
@@ -358,7 +358,7 @@ auto-block** (§6.6) — they go to triage, never the gate.
   request with per-item reasons; then calls `applyOverride` (repo-wide) /
   `applyAck` / `applyTriageDecision` per item (each audited) and audits one
   `triage-bulk` (`failure` with the count if a write stops it midway).
-  `POST /api/triage/bulk`, `POST /triage/bulk` (checkboxes outside the form
+  `POST /api/v1/triage/bulk`, `POST /triage/bulk` (checkboxes outside the form
   via `form="bulk"`, values `s:<repo>:<key>` / `c:<id>`), `tullictl
   triage-bulk`. Tests: across repos, explicit selection (an unticked leak
   stays open), all-or-nothing validation, confirm keeps the block, bulk
@@ -378,7 +378,7 @@ auto-block** (§6.6) — they go to triage, never the gate.
   upserts (same ID, new reason), `OverrideByID`, `DeleteOverride`
   (`InsertOverride` wraps `PutOverride`); contract `storetest.Overrides` on
   Mem + PG, plus a migration test with duplicates. `internal/web/overrides.go`:
-  `GET /api/repos/{id}/overrides[/{overrideID}]`, `DELETE …/{overrideID}`
+  `GET /api/v1/repos/{id}/overrides[/{overrideID}]`, `DELETE …/{overrideID}`
   (audited `finding-waive-undo`); `POST` now returns the override (still 202:
   the verdict follows at the sweep) and 404s for an unknown repo. Repo page:
   a Waivers table with *Remove waiver*. Tests: the ref blocks again after
@@ -391,7 +391,7 @@ auto-block** (§6.6) — they go to triage, never the gate.
   error or an attribution error aborts before anything is replaced. Refs
   that had findings before and none after are recomputed explicitly
   (`RecomputeRepo` only visits refs with findings; without this an emptied
-  ref kept its stale QUARANTINED). API `POST /api/repos/{id}/rescan`
+  ref kept its stale QUARANTINED). API `POST /api/v1/repos/{id}/rescan`
   (reviewer, audited `repo-rescan`), button, `tullictl rescan`. Tests: the
   storetest contract (Mem + PG), replace/keep-other-scanner/waivers, both
   failure paths, dedupe, the real-gitleaks rescan (old finding gains snippet
@@ -435,7 +435,7 @@ something that later got flagged.
 ### #24 — Remove a mirrored repo (RESOLVED; transient tombstone)
 
 Admin-only, irreversible removal of a mirror — DB row **and** on-disk bare
-mirror — across both surfaces (`tullictl repo-rm`, web `DELETE /api/repos/{id}` +
+mirror — across both surfaces (`tullictl repo-rm`, web `DELETE /api/v1/repos/{id}` +
 a UI button). The design constraint is the §4 single-writer model (the web process
 records *intent*; only the mirror-owning process touches the mirror FS) and one
 footgun: if the `repos` row is deleted while the on-disk mirror lingers, the next
@@ -446,7 +446,7 @@ CLEAN/unscanned. Removal must never land in that state.
 Resolved as a **transient tombstone** — a nullable `repos.deleted_at`, set on the
 row only for the brief window between "removal requested" and "actually gone":
 
-- **Web records intent** — `DELETE /api/repos/{id}` (admin) sets `deleted_at =
+- **Web records intent** — `DELETE /api/v1/repos/{id}` (admin) sets `deleted_at =
   NOW()`, returns 202. No disk touch. An HTML `POST /repos/{id}/delete` button
   (admin, confirm dialog) does the same and 303s back to the list.
 - **The gate goes inert immediately** — this is what makes the sweep-paced latency
@@ -567,11 +567,11 @@ no value fails closed (`*` opts out on purpose). The #20 setup page builds its
   nobody pulled it.
 - **Surface (#22).** All writes record intent only; the refresher acts on its
   next tick.
-  - `POST /api/repos/{id}/refresh` ("update now", reviewer).
-  - `POST /api/repos/{id}/updates/{uid}/{approve|reject|promote-now}`. Approve
+  - `POST /api/v1/repos/{id}/refresh` ("update now", reviewer).
+  - `POST /api/v1/repos/{id}/updates/{uid}/{approve|reject|promote-now}`. Approve
     and reject need a reviewer, promote-now an admin. Every decision needs a
     reason.
-  - `PUT /api/repos/{id}/cooldown` (admin).
+  - `PUT /api/v1/repos/{id}/cooldown` (admin).
   - Matching UI forms and `tullictl` commands. Held tags also appear on
     `/triage`.
   - `decided_by` is a user id, so the bootstrap admin (no user row) is recorded
@@ -715,8 +715,8 @@ bootstrap token) and `api` implies `api:read`.
   setup page with it in the credential snippet (no redirect, so the secret
   is shown once). Password sign-in redirects to `/setup` when
   `HasLiveCredentials` is false.
-- API: `GET/POST /api/tokens`, `DELETE /api/tokens/{tid}`; admin
-  `GET/POST /api/users/{id}/tokens`, `DELETE …/{tid}`. A bodiless admin POST
+- API: `GET/POST /api/v1/tokens`, `DELETE /api/v1/tokens/{tid}`; admin
+  `GET/POST /api/v1/users/{id}/tokens`, `DELETE …/{tid}`. A bodiless admin POST
   keeps the old behaviour (a `git`+`api` token named "token").
 - Tests: store contract (Mem + PG) for scopes, expiry, owner-only revoke,
   touch, credentials check; web tests for scope matrix, list without secrets,
@@ -798,7 +798,7 @@ handler stores the client address there for every request). An optional
   contract (`storetest.Webhooks`). Disabling a webhook cancels its pending
   deliveries (test events excepted); deleting cascades. Redeliver makes a row
   pending again with a fresh retry window.
-- Web: `/api/webhooks` CRUD + `test`, `deliveries`, `redeliver` (admin);
+- Web: `/api/v1/webhooks` CRUD + `test`, `deliveries`, `redeliver` (admin);
   admin pages `/webhooks` and `/webhooks/{id}` call the same functions.
   Audit actions `webhook-create|update|delete|test|redeliver`.
 - Tests: validation; secret references refused outside their prefix or
@@ -894,8 +894,8 @@ create; 15 mutants killed.
 - Storage: migration 00023 (`findings.shape`, `ai_reviewers` with one
   enabled at most, `ai_reviews` one row per group, `ai_review_runs` for the
   budget, pruned after 48 h). Mem and PG, `storetest.AIReviews`.
-- Web: `/api/ai-reviewers` CRUD + `/{id}/test` (admin), `GET/POST
-  /api/repos/{id}/ai-reviews` (viewer / reviewer); audited
+- Web: `/api/v1/ai-reviewers` CRUD + `/{id}/test` (admin), `GET/POST
+  /api/v1/repos/{id}/ai-reviews` (viewer / reviewer); audited
   (`ai-reviewer-*`, `ai-review-request`). `cmd/tulli`:
   `TULLI_AI_SECRETS_DIR` (default `/run/secrets`), `env:TULLI_AI_SECRET_*`.
 - Tests: the secret never reaches the model and neither does the upstream
@@ -938,7 +938,7 @@ create; 15 mutants killed.
   parses strictly (`parseSummary`: one JSON value, item numbers in range,
   texts cut). Items not suggested as false positive are always marked
   `look_singly`. `Client.Complete` now takes the answer `Schema`.
-- Web: `POST /api/triage/ai-summary` (reviewer) and `POST /triage/ai-summary`
+- Web: `POST /api/v1/triage/ai-summary` (reviewer) and `POST /triage/ai-summary`
   (*Prepare bulk waive*, the summary panel with its own waive form). The
   answer's `ai_summary` holds an HMAC token (key derived from the session
   secret; length-prefixed fields; 1 h). `applyBulk` with `ai_summary`:
@@ -972,7 +972,7 @@ create; 15 mutants killed.
   transaction (block re-checked, record first, overrides linked, never over
   an existing one); `DeleteOverride` records the block in the same
   transaction; `PutOverride` clears the link (a human takes it over).
-- Web: `/api/ai-waive-rules` CRUD (admin), `GET /api/ai-auto-waivers`
+- Web: `/api/v1/ai-waive-rules` CRUD (admin), `GET /api/v1/ai-auto-waivers`
   (viewer), overrides `ai` and `auto_waiver_id`, `?by=ai`; finding views
   `waived_by_ai`. Pages `/ai-waive-rules` (with the recent automatic
   waivers) and `/ai-waive-rules/{id}`. Repo page: *AI* badges, *waived by AI
@@ -1012,10 +1012,10 @@ create; 15 mutants killed.
   its own and the grace. A refused rotation creates nothing. Deleting a
   robot cascades to its tokens and keys; a human is never reachable. The Mem
   store now refuses a duplicate SSH key, as the schema does.
-- Web: `/api/robots` CRUD plus tokens (create, revoke, rotate) and keys
+- Web: `/api/v1/robots` CRUD plus tokens (create, revoke, rotate) and keys
   (list, add, delete), admin only; a human's id is 404. `tokenRequest`
-  applies the robot rule on every path (`/api/users/{id}/tokens` and the
-  pages too). `POST /api/users` with `kind=robot` follows the role rules.
+  applies the robot rule on every path (`/api/v1/users/{id}/tokens` and the
+  pages too). `POST /api/v1/users` with `kind=robot` follows the role rules.
   The users page links robots to `/robots/{id}` and refuses to edit them.
   Pages `/robots`, `/robots/{id}` (settings, disable/enable, tokens with
   rotate and grace, keys, delete). Audits: `robot-create`, `robot-update`,
@@ -1027,7 +1027,7 @@ create; 15 mutants killed.
   - CRUD round trip (stable IDs, 404 after delete, 409, 400), admins only,
     audit;
   - the viewer default;
-  - admin needs confirmation on create, on replace and through `/api/users`;
+  - admin needs confirmation on create, on replace and through `/api/v1/users`;
   - robot tokens expire on every path (0 means the default 90; below 0 or
     above 365 is refused); a person's may still never expire;
   - rotation: both tokens work during the grace, same name, scopes and
@@ -1080,7 +1080,7 @@ create; 15 mutants killed.
   AI summary check per item. Promote-now keeps its admin check in the
   handler. `logging.WithAuthzSlot`/`SetAuthz` put `tulli.authz` on the
   request's audit records. Repo detail and page: `owners`, `can_decide`
-  (drives `CanEdit`). `/api/teams` and `/api/repo-rules` CRUD (admin),
+  (drives `CanEdit`). `/api/v1/teams` and `/api/v1/repo-rules` CRUD (admin),
   pages `/teams`, `/teams/{id}` (members by email or robot name, rules).
   Audits `team-create|update|delete`, `repo-rule-create|update|delete`.
 - `tullictl teams|team|team-create|team-set|team-rm|repo-rules|
@@ -1109,7 +1109,7 @@ create; 15 mutants killed.
   reports `TeamsAdded/TeamsRemoved` (audited by the web handler); a write
   error fails the sign-in. GitHub reads `/user/teams` also when a tulli team
   names an `org/team` of that provider (`GitHubClaims(..., wantTeams)`).
-- Web: `ldap_groups`/`oidc_groups` on `/api/teams` (read/write) and the team
+- Web: `ldap_groups`/`oidc_groups` on `/api/v1/teams` (read/write) and the team
   page (one per line; DNs keep their commas).
 - Tests: store contract (round-trip, per-source replacement, hand-added and
   other sources kept, unknown team skipped, removal drops / addition keeps,
@@ -1165,7 +1165,7 @@ default, for `upstream_hosts`, `public_git_url`, `public_ssh_url`,
 - Storage: migration 00016 (`settings`: key, JSONB value, updated_by,
   updated_at), Mem + PG, contract `storetest.Settings`. Compared as compacted
   JSON, since PG returns JSONB with its own spacing.
-- Web: `GET /api/settings`, `GET/PUT/DELETE /api/settings/{key}` (admin; PUT
+- Web: `GET /api/v1/settings`, `GET/PUT/DELETE /api/v1/settings/{key}` (admin; PUT
   takes `{"value": …}` and returns the view; DELETE is idempotent, 204, and the
   key still reads afterwards with `source: env|default`). The `/settings`
   page posts through the same functions; changing or resetting
@@ -1207,7 +1207,7 @@ validates them; PR 2 (below) signs in through them.
   contract `storetest.OIDCProviders`. Delete is one statement that only
   deletes when no `user_identities` row has `provider = 'oidc:' || slug`;
   otherwise `ErrInUse` (409). Update never touches slug or type.
-- Web: `/api/oidc-providers` CRUD (admin); reads add `callback_url`,
+- Web: `/api/v1/oidc-providers` CRUD (admin); reads add `callback_url`,
   `secret_status` (resolves or why not; never the secret) and
   `linked_accounts`. Changing slug or type is a 400; omitting them keeps them.
   Pages `/oidc-providers` and `/oidc-providers/{id}` (nav "Sign-in") use the
@@ -1237,7 +1237,7 @@ validates them; PR 2 (below) signs in through them.
   verified; google `hd` feeds `allowed`). Discovery is cached per issuer.
   github is PR 3 (below). In production a provider cannot
   be enabled, and nobody signs in, while `public_web_url` is unset.
-- SSO conversion (admin only): `GET/PUT/DELETE /api/users/{id}/sso-link`,
+- SSO conversion (admin only): `GET/PUT/DELETE /api/v1/users/{id}/sso-link`,
   Users page "Convert to SSO", `tullictl sso-link | sso-link-show |
   sso-link-rm`; audit `user-sso-link`, `user-sso-link-cancel`,
   `user-sso-linked`. A set-password link no longer works once the account is
@@ -1361,7 +1361,7 @@ validates them; PR 2 (below) signs in through them.
   count per account (`uid:N`) in the login limiter. A set-password link
   continues to the code form. Account page: setup (QR via `rsc.io/qr`,
   vendored), new recovery codes, turning off, replacing (needs the current
-  code). Users page and `GET`/`DELETE /api/users/{id}/totp`: status and the
+  code). Users page and `GET`/`DELETE /api/v1/users/{id}/totp`: status and the
   admin reset (not one's own; bumps the epoch). `tullictl totp`,
   `totp-reset`. `cmd/tulli`: `TULLI_TOTP_KEY_FILE` (default
   `<data>/totp.key`). SSO conversion deletes TOTP.

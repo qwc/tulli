@@ -93,7 +93,7 @@ func (s *Server) apiSettingsList(w http.ResponseWriter, r *http.Request, _ auth.
 		writeErr(w, http.StatusServiceUnavailable, "runtime settings are not enabled in this process")
 		return
 	}
-	writeJSON(w, http.StatusOK, a.Views())
+	writeList(w, a.Views())
 }
 
 func (s *Server) apiSettingGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {

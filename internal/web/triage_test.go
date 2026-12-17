@@ -52,7 +52,7 @@ type triageJSON struct {
 			Package string `json:"package"`
 		} `json:"cves"`
 		Held []json.RawMessage `json:"held"`
-	} `json:"repos"`
+	} `json:"items"`
 }
 
 func TestAPI_TriageByRepoWithFilters(t *testing.T) {
@@ -63,14 +63,14 @@ func TestAPI_TriageByRepoWithFilters(t *testing.T) {
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
 	_, viewer := mkUser(t, ts, "vic", "viewer", "human")
 
-	if code, _ := req(t, ts, "GET", "/api/triage", viewer, nil); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "GET", "/api/v1/triage", viewer, nil); code != http.StatusForbidden {
 		t.Errorf("viewer triage = %d, want 403", code)
 	}
 	get := func(q string) triageJSON {
 		t.Helper()
-		code, body := req(t, ts, "GET", "/api/triage"+q, rev, nil)
+		code, body := req(t, ts, "GET", "/api/v1/triage"+q, rev, nil)
 		if code != http.StatusOK {
-			t.Fatalf("GET /api/triage%s = %d %s", q, code, body)
+			t.Fatalf("GET /api/v1/triage%s = %d %s", q, code, body)
 		}
 		var out triageJSON
 		mustJSON(t, body, &out)
@@ -126,7 +126,7 @@ func TestAPI_AcksCRUD(t *testing.T) {
 	id := seedSecrets(t, mem)
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
 	_, viewer := mkUser(t, ts, "vic", "viewer", "human")
-	base := "/api/repos/" + itoa(id) + "/acks"
+	base := "/api/v1/repos/" + itoa(id) + "/acks"
 
 	if code, _ := req(t, ts, "POST", base, viewer, map[string]any{"leak_id": leakOpen, "reason": "x"}); code != http.StatusForbidden {
 		t.Errorf("viewer ack = %d, want 403", code)
@@ -142,7 +142,7 @@ func TestAPI_AcksCRUD(t *testing.T) {
 			t.Errorf("%s: %d %s, want 400", name, code, b)
 		}
 	}
-	if code, _ := req(t, ts, "POST", "/api/repos/999/acks", rev, map[string]any{"leak_id": leakOpen, "reason": "x"}); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", "/api/v1/repos/999/acks", rev, map[string]any{"leak_id": leakOpen, "reason": "x"}); code != http.StatusNotFound {
 		t.Errorf("unknown repo = %d, want 404", code)
 	}
 
@@ -163,10 +163,10 @@ func TestAPI_AcksCRUD(t *testing.T) {
 	if _, body := req(t, ts, "GET", base, viewer, nil); strings.Count(string(body), `"id"`) != 2 {
 		t.Errorf("list = %s, want 2 acks", body)
 	}
-	if code, _ := req(t, ts, "GET", "/api/triage?kind=secret", rev, nil); code != http.StatusOK {
+	if code, _ := req(t, ts, "GET", "/api/v1/triage?kind=secret", rev, nil); code != http.StatusOK {
 		t.Fatal(code)
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?kind=secret", rev, nil); strings.Contains(string(body), leakOpen) {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?kind=secret", rev, nil); strings.Contains(string(body), leakOpen) {
 		t.Error("a confirmed leak is still in the queue")
 	}
 	verdict.RecomputeRepo(context.Background(), mem, id)
@@ -183,7 +183,7 @@ func TestAPI_AcksCRUD(t *testing.T) {
 	if code, _ := req(t, ts, "GET", base+"/"+itoa(ack.ID), rev, nil); code != http.StatusNotFound {
 		t.Errorf("GET deleted = %d, want 404", code)
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?kind=secret", rev, nil); !strings.Contains(string(body), leakOpen) {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?kind=secret", rev, nil); !strings.Contains(string(body), leakOpen) {
 		t.Error("undo did not put the leak back in the queue")
 	}
 }
@@ -193,14 +193,14 @@ func TestAPI_TriageDecide(t *testing.T) {
 	repoID, item := seedTriageItem(t, mem)
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
 	_, viewer := mkUser(t, ts, "vic", "viewer", "human")
-	path := "/api/triage/" + itoa(item)
+	path := "/api/v1/triage/" + itoa(item)
 	if code, _ := req(t, ts, "POST", path, viewer, map[string]any{"decision": "accept"}); code != http.StatusForbidden {
 		t.Errorf("viewer = %d, want 403", code)
 	}
 	if code, _ := req(t, ts, "POST", path, rev, map[string]any{"decision": "shrug"}); code != http.StatusBadRequest {
 		t.Errorf("bad decision = %d, want 400", code)
 	}
-	if code, _ := req(t, ts, "POST", "/api/triage/999", rev, map[string]any{"decision": "accept"}); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", "/api/v1/triage/999", rev, map[string]any{"decision": "accept"}); code != http.StatusNotFound {
 		t.Errorf("unknown item = %d, want 404", code)
 	}
 	code, body := req(t, ts, "POST", path, rev, map[string]any{"decision": "quarantine", "note": "exploitable here"})

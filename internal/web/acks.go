@@ -16,7 +16,7 @@ import (
 // Acknowledgements (spec §6.6, triage): a reviewer confirms a secret finding
 // is real. It leaves the triage queue; a HIGH one stays blocked, and one below
 // HIGH (#57) blocks from now on (verdict.ResolveConfirmed). Addressable:
-// GET/POST /api/repos/{id}/acks, GET/DELETE /api/repos/{id}/acks/{ackID}.
+// GET/POST /api/v1/repos/{id}/acks, GET/DELETE /api/v1/repos/{id}/acks/{ackID}.
 
 type ackJSON struct {
 	ID          int64     `json:"id"`
@@ -110,6 +110,10 @@ func (s *Server) apiListAcks(w http.ResponseWriter, r *http.Request, _ auth.Iden
 	if !ok {
 		return
 	}
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
 	acks, err := s.store.ListAcks(r.Context(), repoID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list failed")
@@ -119,7 +123,7 @@ func (s *Server) apiListAcks(w http.ResponseWriter, r *http.Request, _ auth.Iden
 	for _, a := range acks {
 		out = append(out, toAckJSON(a))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, p, out, func(a ackJSON) int64 { return a.ID }, false)
 }
 
 func (s *Server) apiGetAck(w http.ResponseWriter, r *http.Request, _ auth.Identity) {

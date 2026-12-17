@@ -41,10 +41,10 @@ func TestTOTPPolicy_EveryoneSetsUpBeforeASession(t *testing.T) {
 	before := browserLogin(t, e.ts, tok) // a session from before the policy
 
 	// The policy is an ordinary setting: on through the API, at once.
-	if code, body := req(t, e.ts, "PUT", "/api/settings/totp_required", adminTok, map[string]any{"value": "sometimes"}); code != http.StatusBadRequest {
+	if code, body := req(t, e.ts, "PUT", "/api/v1/settings/totp_required", adminTok, map[string]any{"value": "sometimes"}); code != http.StatusBadRequest {
 		t.Errorf("bad value = %d %s", code, body)
 	}
-	if code, body := req(t, e.ts, "PUT", "/api/settings/totp_required", adminTok, map[string]any{"value": "everyone"}); code != http.StatusOK {
+	if code, body := req(t, e.ts, "PUT", "/api/v1/settings/totp_required", adminTok, map[string]any{"value": "everyone"}); code != http.StatusOK {
 		t.Fatalf("PUT totp_required = %d %s", code, body)
 	}
 
@@ -109,7 +109,7 @@ func TestTOTPPolicy_CannotTurnOffWhileRequired(t *testing.T) {
 	uid, tok := mkUser(t, e.ts, "ben", "viewer", "human")
 	c := browserLogin(t, e.ts, tok)
 	secret, _ := e.enroll(t, c)
-	if code, _ := req(t, e.ts, "PUT", "/api/settings/totp_required", adminTok, map[string]any{"value": "everyone"}); code != http.StatusOK {
+	if code, _ := req(t, e.ts, "PUT", "/api/v1/settings/totp_required", adminTok, map[string]any{"value": "everyone"}); code != http.StatusOK {
 		t.Fatal("PUT setting")
 	}
 	_, page := getBody(t, c, e.ts.URL+"/account")
@@ -132,13 +132,13 @@ func TestTOTPPolicy_CannotTurnOffWhileRequired(t *testing.T) {
 
 func TestTOTPPolicy_SetPasswordLinkGoesToSetup(t *testing.T) {
 	e := newTOTPEnvWith(t, settings.Start{settings.KeyTOTPRequired: "everyone"})
-	code, body := req(t, e.ts, "POST", "/api/users", adminTok, map[string]any{"email": "new@test.example", "role": "viewer", "kind": "human"})
+	code, body := req(t, e.ts, "POST", "/api/v1/users", adminTok, map[string]any{"email": "new@test.example", "role": "viewer", "kind": "human"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
 	var u struct{ ID int64 }
 	mustJSON(t, body, &u)
-	_, body = req(t, e.ts, "POST", fmt.Sprintf("/api/users/%d/password-link", u.ID), adminTok, nil)
+	_, body = req(t, e.ts, "POST", fmt.Sprintf("/api/v1/users/%d/password-link", u.ID), adminTok, nil)
 	var l struct{ Link string }
 	mustJSON(t, body, &l)
 	lu, _ := url.Parse(l.Link)
@@ -168,7 +168,7 @@ func TestTOTPPolicy_ResetThenSetupAgain(t *testing.T) {
 	c, _, _ := e.password(t, "cy@test.example", "pw for cy 123456")
 	token, secret := e.forcedSetupForm(t, c)
 	e.postForcedSetup(t, c, token, e.code(secret))
-	if code, _ := req(t, e.ts, "DELETE", fmt.Sprintf("/api/users/%d/totp", uid), adminTok, nil); code != http.StatusNoContent {
+	if code, _ := req(t, e.ts, "DELETE", fmt.Sprintf("/api/v1/users/%d/totp", uid), adminTok, nil); code != http.StatusNoContent {
 		t.Fatal("reset")
 	}
 	if _, _, loc := e.password(t, "cy@test.example", "pw for cy 123456"); loc != "/login/totp/setup" {

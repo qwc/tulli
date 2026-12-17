@@ -26,7 +26,7 @@ func summaryEnv(t *testing.T, budget int) (srv *httptest.Server, mem *store.Mem,
 	for k, v := range localReviewer {
 		on[k] = v
 	}
-	if code, body := req(t, srv, "POST", "/api/ai-reviewers", adminTok, on); code != http.StatusCreated {
+	if code, body := req(t, srv, "POST", "/api/v1/ai-reviewers", adminTok, on); code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
 	for i := range 3 {
@@ -34,7 +34,7 @@ func summaryEnv(t *testing.T, budget int) (srv *httptest.Server, mem *store.Mem,
 		leaks = append(leaks, leak)
 		_ = mem.InsertFinding(ctx, 1, repo, "refs/heads/main", verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityMedium,
 			RuleID: "generic-api-key", FilePath: fmt.Sprintf("test/f%d_test.go", i), Commit: "c1", Fingerprint: "fp" + leak, LeakID: leak})
-		if code, body := req(t, srv, "POST", fmt.Sprintf("/api/repos/%d/ai-reviews", repo), adminTok, map[string]string{"leak_id": leak}); code != http.StatusAccepted {
+		if code, body := req(t, srv, "POST", fmt.Sprintf("/api/v1/repos/%d/ai-reviews", repo), adminTok, map[string]string{"leak_id": leak}); code != http.StatusAccepted {
 			t.Fatalf("request: %d %s", code, body)
 		}
 	}
@@ -70,10 +70,10 @@ func TestAPI_AISummaryThenBulkWaive(t *testing.T) {
 	ts, mem, repo, leaks, buf := summaryEnv(t, 100)
 	ctx := context.Background()
 	_, viewTok := mkUser(t, ts, "vic", "viewer", "human")
-	if code, _ := req(t, ts, "POST", "/api/triage/ai-summary", viewTok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "POST", "/api/v1/triage/ai-summary", viewTok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusForbidden {
 		t.Errorf("viewer: %d", code)
 	}
-	code, body := req(t, ts, "POST", "/api/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks...)})
+	code, body := req(t, ts, "POST", "/api/v1/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks...)})
 	var sum summaryResp
 	_ = json.Unmarshal(body, &sum)
 	if code != http.StatusOK || sum.Summary == "" || sum.SuggestedReason != "test fixtures" || sum.PromptVersion != aireview.SummaryPromptVersion ||
@@ -85,7 +85,7 @@ func TestAPI_AISummaryThenBulkWaive(t *testing.T) {
 	}
 
 	bulk := func(ref map[string]any, decision string, leaks ...string) (int, []byte) {
-		return req(t, ts, "POST", "/api/triage/bulk", adminTok, map[string]any{
+		return req(t, ts, "POST", "/api/v1/triage/bulk", adminTok, map[string]any{
 			"decision": decision, "reason": "test fixtures", "items": secretItems(repo, leaks...), "ai_summary": ref})
 	}
 	forged := map[string]any{}
@@ -123,17 +123,17 @@ func TestAPI_AISummaryThenBulkWaive(t *testing.T) {
 		t.Errorf("audit lacks the summary:\n%s", log)
 	}
 	// Decided items cannot be summarized again.
-	if code, body := req(t, ts, "POST", "/api/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks[0])}); code != http.StatusBadRequest {
+	if code, body := req(t, ts, "POST", "/api/v1/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks[0])}); code != http.StatusBadRequest {
 		t.Errorf("summary of a waived item: %d %s", code, body)
 	}
-	if code, _ := req(t, ts, "POST", "/api/triage/ai-summary", adminTok, map[string]any{"items": []map[string]any{{"kind": "cve", "id": 1}}}); code != http.StatusBadRequest {
+	if code, _ := req(t, ts, "POST", "/api/v1/triage/ai-summary", adminTok, map[string]any{"items": []map[string]any{{"kind": "cve", "id": 1}}}); code != http.StatusBadRequest {
 		t.Errorf("summary of a CVE: %d", code)
 	}
 }
 
 func TestAPI_AISummaryBudget(t *testing.T) {
 	ts, _, repo, leaks, _ := summaryEnv(t, 3) // the three reviews use it up
-	if code, body := req(t, ts, "POST", "/api/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusTooManyRequests {
+	if code, body := req(t, ts, "POST", "/api/v1/triage/ai-summary", adminTok, map[string]any{"items": secretItems(repo, leaks...)}); code != http.StatusTooManyRequests {
 		t.Errorf("over budget: %d %s", code, body)
 	}
 }

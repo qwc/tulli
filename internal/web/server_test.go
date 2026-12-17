@@ -74,7 +74,7 @@ func mkUser(t *testing.T, ts *httptest.Server, name, role, kind string) (int64, 
 	if kind == "robot" && role == "admin" {
 		body0["confirm_admin"] = true // spec §5.6
 	}
-	code, body := req(t, ts, "POST", "/api/users", adminTok, body0)
+	code, body := req(t, ts, "POST", "/api/v1/users", adminTok, body0)
 	if code != http.StatusCreated {
 		t.Fatalf("create user %s: %d %s", name, code, body)
 	}
@@ -83,7 +83,7 @@ func mkUser(t *testing.T, ts *httptest.Server, name, role, kind string) (int64, 
 	}
 	mustJSON(t, body, &u)
 
-	code, body = req(t, ts, "POST", fmt.Sprintf("/api/users/%d/tokens", u.ID), adminTok, nil)
+	code, body = req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/tokens", u.ID), adminTok, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("create token: %d %s", code, body)
 	}
@@ -109,7 +109,7 @@ var testCreds sync.Map
 // setPasswordViaLink issues a set-password link (admin API) and uses it.
 func setPasswordViaLink(t *testing.T, ts *httptest.Server, uid int64, pw string) {
 	t.Helper()
-	code, body := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/password-link", uid), adminTok, nil)
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/password-link", uid), adminTok, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("password link: %d %s", code, body)
 	}
@@ -141,10 +141,10 @@ func mustJSON(t *testing.T, raw []byte, v any) {
 
 func TestAPI_RequiresAuth(t *testing.T) {
 	ts, _ := newAPI(t)
-	if code, _ := req(t, ts, "GET", "/api/repos", "", nil); code != http.StatusUnauthorized {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", "", nil); code != http.StatusUnauthorized {
 		t.Errorf("no token: status = %d, want 401", code)
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos", "not-a-real-token", nil); code != http.StatusUnauthorized {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", "not-a-real-token", nil); code != http.StatusUnauthorized {
 		t.Errorf("bogus token: status = %d, want 401", code)
 	}
 }
@@ -155,11 +155,11 @@ func TestAPI_RBAC_ViewerCannotWrite(t *testing.T) {
 	_, viewerTok := mkUser(t, ts, "vic", "viewer", "human")
 
 	// viewer reads fine…
-	if code, _ := req(t, ts, "GET", "/api/repos", viewerTok, nil); code != http.StatusOK {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", viewerTok, nil); code != http.StatusOK {
 		t.Errorf("viewer GET repos = %d, want 200", code)
 	}
 	// …but cannot block.
-	code, _ := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/block", id), viewerTok,
+	code, _ := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", id), viewerTok,
 		map[string]any{"ref": "refs/heads/evil", "reason": "nope"})
 	if code != http.StatusForbidden {
 		t.Errorf("viewer block = %d, want 403", code)
@@ -172,7 +172,7 @@ func TestAPI_ReviewerBlockWritesIntent(t *testing.T) {
 	id, _ := mem.UpsertRepo(ctx, "https://h/o/r", "/m/r.git")
 	_, revTok := mkUser(t, ts, "rae", "reviewer", "human")
 
-	code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/block", id), revTok,
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", id), revTok,
 		map[string]any{"ref": "refs/heads/evil", "reason": "suspected malware"})
 	if code != http.StatusAccepted {
 		t.Fatalf("reviewer block = %d %s, want 202", code, body)
@@ -185,7 +185,7 @@ func TestAPI_ReviewerBlockWritesIntent(t *testing.T) {
 	}
 
 	// A block with no reason is rejected.
-	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/block", id), revTok,
+	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/block", id), revTok,
 		map[string]any{"ref": "refs/heads/x"}); code != http.StatusBadRequest {
 		t.Errorf("reasonless block = %d, want 400", code)
 	}
@@ -197,7 +197,7 @@ func TestAPI_OverrideWritesIntent(t *testing.T) {
 	id, _ := mem.UpsertRepo(ctx, "https://h/o/r", "/m/r.git")
 	_, revTok := mkUser(t, ts, "rae", "reviewer", "human")
 
-	code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/overrides", id), revTok,
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/overrides", id), revTok,
 		map[string]any{"ref": "refs/heads/evil", "fingerprint": "fp-1", "reason": "false positive"})
 	if code != http.StatusAccepted {
 		t.Fatalf("override = %d %s, want 202", code, body)
@@ -233,7 +233,7 @@ func TestAPI_OverrideMarksFindingWaived(t *testing.T) {
 		t.Fatalf("pre-waiver findings = %+v, want one non-waived", detail.Findings)
 	}
 
-	code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/overrides", id), revTok,
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/overrides", id), revTok,
 		map[string]any{"ref": "refs/heads/evil", "fingerprint": "fp-1", "reason": "revoked key"})
 	if code != http.StatusAccepted {
 		t.Fatalf("override = %d %s, want 202", code, body)
@@ -259,7 +259,7 @@ func getDetail(t *testing.T, ts *httptest.Server, id int64, token string) struct
 	Findings []findingJSON `json:"findings"`
 } {
 	t.Helper()
-	code, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d", id), token, nil)
+	code, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d", id), token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("get repo = %d %s", code, body)
 	}
@@ -281,7 +281,7 @@ func TestAPI_DeleteRepoAdminOnly(t *testing.T) {
 	_, viewerTok := mkUser(t, ts, "vic", "viewer", "human")
 	_, revTok := mkUser(t, ts, "rae", "reviewer", "human")
 	for _, tok := range []string{viewerTok, revTok} {
-		if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/repos/%d", id), tok, nil); code != http.StatusForbidden {
+		if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/v1/repos/%d", id), tok, nil); code != http.StatusForbidden {
 			t.Errorf("non-admin delete = %d, want 403", code)
 		}
 	}
@@ -291,7 +291,7 @@ func TestAPI_DeleteRepoAdminOnly(t *testing.T) {
 	}
 
 	// Admin marks it removed.
-	if code, body := req(t, ts, "DELETE", fmt.Sprintf("/api/repos/%d", id), adminTok, nil); code != http.StatusAccepted {
+	if code, body := req(t, ts, "DELETE", fmt.Sprintf("/api/v1/repos/%d", id), adminTok, nil); code != http.StatusAccepted {
 		t.Fatalf("admin delete = %d %s, want 202", code, body)
 	}
 	if repos, _ := mem.ListRepos(ctx); len(repos) != 0 {
@@ -301,7 +301,7 @@ func TestAPI_DeleteRepoAdminOnly(t *testing.T) {
 		t.Fatalf("DeletedRepos = %v, want the tombstoned repo awaiting prune", dels)
 	}
 	// Deleting a non-existent repo is a 404.
-	if code, _ := req(t, ts, "DELETE", "/api/repos/9999", adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "DELETE", "/api/v1/repos/9999", adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("delete missing repo = %d, want 404", code)
 	}
 }
@@ -310,12 +310,12 @@ func TestAPI_AdminCreateUserValidation(t *testing.T) {
 	ts, _ := newAPI(t)
 	// A non-admin cannot create users.
 	_, revTok := mkUser(t, ts, "rae", "reviewer", "human")
-	if code, _ := req(t, ts, "POST", "/api/users", revTok,
+	if code, _ := req(t, ts, "POST", "/api/v1/users", revTok,
 		map[string]any{"name": "x", "role": "viewer", "kind": "human"}); code != http.StatusForbidden {
 		t.Errorf("reviewer create user = %d, want 403", code)
 	}
 	// An invalid role is a 400.
-	if code, _ := req(t, ts, "POST", "/api/users", adminTok,
+	if code, _ := req(t, ts, "POST", "/api/v1/users", adminTok,
 		map[string]any{"name": "x", "role": "superuser", "kind": "human"}); code != http.StatusBadRequest {
 		t.Errorf("bad role = %d, want 400", code)
 	}
@@ -327,7 +327,7 @@ func TestAPI_ListReposShowsVerdict(t *testing.T) {
 	id, _ := mem.UpsertRepo(ctx, "https://h/o/r", "/m/r.git")
 	mem.SetVerdict(id, "", "QUARANTINED", "toxic")
 
-	code, body := req(t, ts, "GET", "/api/repos", adminTok, nil)
+	code, body := req(t, ts, "GET", "/api/v1/repos", adminTok, nil)
 	if code != http.StatusOK {
 		t.Fatalf("list repos = %d %s", code, body)
 	}
@@ -336,8 +336,21 @@ func TestAPI_ListReposShowsVerdict(t *testing.T) {
 		Blocked bool   `json:"blocked"`
 		Reason  string `json:"reason"`
 	}
-	mustJSON(t, body, &repos)
+	mustJSON(t, items(t, body), &repos)
 	if len(repos) != 1 || repos[0].ID != id || !repos[0].Blocked || repos[0].Reason != "toxic" {
 		t.Fatalf("repos = %+v, want one blocked repo with reason toxic", repos)
 	}
+}
+
+// items is the "items" array of a v1 list response (spec §5.8).
+func items(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var l struct {
+		Items      json.RawMessage `json:"items"`
+		NextCursor *string         `json:"next_cursor"`
+	}
+	if err := json.Unmarshal(raw, &l); err != nil || l.Items == nil {
+		t.Fatalf("not a v1 list: %s", raw)
+	}
+	return l.Items
 }

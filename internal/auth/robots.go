@@ -32,7 +32,7 @@ var (
 	ErrAdminNotConfirmed = errors.New("an admin robot needs an explicit confirmation (confirm_admin)")
 )
 
-// Robot is a robot account as the admin pages and /api/robots show it.
+// Robot is a robot account as the admin pages and /api/v1/robots show it.
 type Robot struct {
 	ID          int64
 	Name        string

@@ -248,7 +248,7 @@ func (s *Server) apiTokensList(ofPath bool) handlerFunc {
 		for i, t := range list {
 			out[i] = tokenJSONOf(t)
 		}
-		writeJSON(w, http.StatusOK, out)
+		writeList(w, out)
 	}
 }
 

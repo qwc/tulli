@@ -72,7 +72,7 @@ type reviewerJSON struct {
 // Full CRUD with stable IDs (IaC guardrail, #50), plus the one-enabled rule.
 func TestAPI_AIReviewersCRUD(t *testing.T) {
 	ts, _, _, buf := newAIAPI(t)
-	code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, localReviewer)
+	code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, localReviewer)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -82,7 +82,7 @@ func TestAPI_AIReviewersCRUD(t *testing.T) {
 		r.PromptVersion != aireview.BuiltinPromptVersion || r.Enabled {
 		t.Fatalf("created = %+v", r)
 	}
-	path := fmt.Sprintf("/api/ai-reviewers/%d", r.ID)
+	path := fmt.Sprintf("/api/v1/ai-reviewers/%d", r.ID)
 	if code, body := req(t, ts, "GET", path, adminTok, nil); code != http.StatusOK || !strings.Contains(string(body), `"llama3.1:8b"`) {
 		t.Errorf("get: %d %s", code, body)
 	}
@@ -95,11 +95,11 @@ func TestAPI_AIReviewersCRUD(t *testing.T) {
 	}
 	// A second enabled reviewer: 409.
 	claude := map[string]any{"name": "claude", "provider": "anthropic", "secret_ref": "env:TULLI_AI_SECRET_CLAUDE", "enabled": true}
-	if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, claude); code != http.StatusConflict {
+	if code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, claude); code != http.StatusConflict {
 		t.Errorf("second enabled: %d %s", code, body)
 	}
 	claude["enabled"] = false
-	code, body = req(t, ts, "POST", "/api/ai-reviewers", adminTok, claude)
+	code, body = req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, claude)
 	var c reviewerJSON
 	mustJSON(t, body, &c)
 	if code != http.StatusCreated || c.Model != aireview.DefaultAnthropicModel {
@@ -111,11 +111,11 @@ func TestAPI_AIReviewersCRUD(t *testing.T) {
 		{"name": "x", "provider": "openai", "model": "m"},
 		{"name": "x", "provider": "anthropic", "secret_ref": "env:ANTHROPIC_API_KEY"},
 	} {
-		if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, bad); code != http.StatusBadRequest {
+		if code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, bad); code != http.StatusBadRequest {
 			t.Errorf("%v: %d %s", bad, code, body)
 		}
 	}
-	if code, body := req(t, ts, "GET", "/api/ai-reviewers", adminTok, nil); code != http.StatusOK || strings.Count(string(body), `"id"`) != 2 {
+	if code, body := req(t, ts, "GET", "/api/v1/ai-reviewers", adminTok, nil); code != http.StatusOK || strings.Count(string(body), `"id"`) != 2 {
 		t.Errorf("list: %d %s", code, body)
 	}
 	if code, _ := req(t, ts, "DELETE", path, adminTok, nil); code != http.StatusNoContent {
@@ -138,7 +138,7 @@ func TestAPI_AIReviewersAdminOnly(t *testing.T) {
 	ts, _, _, _ := newAIAPI(t)
 	_, revTok := mkUser(t, ts, "rita", "reviewer", "human")
 	for _, m := range []string{"GET", "POST"} {
-		if code, _ := req(t, ts, m, "/api/ai-reviewers", revTok, localReviewer); code != http.StatusForbidden {
+		if code, _ := req(t, ts, m, "/api/v1/ai-reviewers", revTok, localReviewer); code != http.StatusForbidden {
 			t.Errorf("%s by a reviewer: %d", m, code)
 		}
 	}
@@ -146,10 +146,10 @@ func TestAPI_AIReviewersAdminOnly(t *testing.T) {
 
 func TestAPI_AIReviewerTest(t *testing.T) {
 	ts, mem, _, _ := newAIAPI(t)
-	code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, localReviewer)
+	code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, localReviewer)
 	var r reviewerJSON
 	mustJSON(t, body, &r)
-	code, body = req(t, ts, "POST", fmt.Sprintf("/api/ai-reviewers/%d/test", r.ID), adminTok, nil)
+	code, body = req(t, ts, "POST", fmt.Sprintf("/api/v1/ai-reviewers/%d/test", r.ID), adminTok, nil)
 	if code != http.StatusOK || !strings.Contains(string(body), `"suggestion":"likely_false_positive"`) ||
 		!strings.Contains(string(body), `"sample"`) {
 		t.Errorf("test: %d %s", code, body)
@@ -169,7 +169,7 @@ func TestAPI_AIReviewRequestAndList(t *testing.T) {
 	leak := "0123456789abcdef0123456789abcdef"
 	_ = mem.InsertFinding(ctx, 1, repo, "refs/heads/main", verdict.Finding{Scanner: "gitleaks", Severity: verdict.SeverityHigh,
 		RuleID: "github-pat", FilePath: "a.go", Commit: "c1", Fingerprint: "fp", LeakID: leak})
-	path := fmt.Sprintf("/api/repos/%d/ai-reviews", repo)
+	path := fmt.Sprintf("/api/v1/repos/%d/ai-reviews", repo)
 
 	// No enabled reviewer: 409.
 	if code, body := req(t, ts, "POST", path, revTok, map[string]string{"leak_id": leak}); code != http.StatusConflict {
@@ -180,7 +180,7 @@ func TestAPI_AIReviewRequestAndList(t *testing.T) {
 		on[k] = v
 	}
 	on["enabled"] = true
-	if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, on); code != http.StatusCreated {
+	if code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, on); code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
 	if code, _ := req(t, ts, "POST", path, viewTok, map[string]string{"leak_id": leak}); code != http.StatusForbidden {
@@ -195,7 +195,7 @@ func TestAPI_AIReviewRequestAndList(t *testing.T) {
 	w.RunOnce(ctx)
 	code, body := req(t, ts, "GET", path, viewTok, nil)
 	var got []map[string]any
-	_ = json.Unmarshal(body, &got)
+	_ = json.Unmarshal(items(t, body), &got)
 	if code != http.StatusOK || len(got) != 1 || got[0]["key"] != "leak:"+leak || got[0]["suggestion"] != "likely_false_positive" ||
 		got[0]["confidence"] != 0.93 || got[0]["reviewer"] != "ai:openai/llama3.1:8b" || got[0]["state"] != "done" {
 		t.Errorf("list: %d %s", code, body)
@@ -208,7 +208,7 @@ func TestAPI_AIReviewRequestAndList(t *testing.T) {
 	if !strings.Contains(buf.String(), `"event.action":"ai-review-request"`) {
 		t.Error("no audit record for the request")
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos/999/ai-reviews", viewTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos/999/ai-reviews", viewTok, nil); code != http.StatusNotFound {
 		t.Errorf("unknown repo: %d", code)
 	}
 }
@@ -219,7 +219,7 @@ func TestAPI_AIReviewOff(t *testing.T) {
 	mem := store.NewMem()
 	ts := httptest.NewServer(web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("k"), false, log).Handler())
 	defer ts.Close()
-	if code, _ := req(t, ts, "GET", "/api/ai-reviewers", adminTok, nil); code != http.StatusServiceUnavailable {
+	if code, _ := req(t, ts, "GET", "/api/v1/ai-reviewers", adminTok, nil); code != http.StatusServiceUnavailable {
 		t.Errorf("off: %d", code)
 	}
 }
@@ -240,16 +240,16 @@ func TestUI_AIReviewBadgeFilterAndButton(t *testing.T) {
 	for k, v := range localReviewer {
 		on[k] = v
 	}
-	if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, on); code != http.StatusCreated {
+	if code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, on); code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
-	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/repos/%d/ai-reviews", repo), adminTok, map[string]string{"leak_id": reviewed}); code != http.StatusAccepted {
+	if code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/repos/%d/ai-reviews", repo), adminTok, map[string]string{"leak_id": reviewed}); code != http.StatusAccepted {
 		t.Fatalf("request: %d %s", code, body)
 	}
 	w.RunOnce(ctx)
 
 	// API: the group carries ai_review; the other has none.
-	_, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d", repo), adminTok, nil)
+	_, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d", repo), adminTok, nil)
 	var detail struct {
 		Groups []struct {
 			LeakID string `json:"leak_id"`
@@ -275,20 +275,20 @@ func TestUI_AIReviewBadgeFilterAndButton(t *testing.T) {
 
 	// The ai= filter.
 	for q, want := range map[string]string{"likely_false_positive": reviewed, "none": other} {
-		_, body := req(t, ts, "GET", "/api/triage?ai="+q, adminTok, nil)
+		_, body := req(t, ts, "GET", "/api/v1/triage?ai="+q, adminTok, nil)
 		var res struct {
 			Repos []struct {
 				Secrets []struct {
 					LeakID string `json:"leak_id"`
 				} `json:"secrets"`
-			} `json:"repos"`
+			} `json:"items"`
 		}
 		_ = json.Unmarshal(body, &res)
 		if len(res.Repos) != 1 || len(res.Repos[0].Secrets) != 1 || res.Repos[0].Secrets[0].LeakID != want {
 			t.Errorf("ai=%s: %s", q, body)
 		}
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?ai=likely_real", adminTok, nil); strings.Contains(string(body), reviewed) || strings.Contains(string(body), other) {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?ai=likely_real", adminTok, nil); strings.Contains(string(body), reviewed) || strings.Contains(string(body), other) {
 		t.Errorf("ai=likely_real matched: %s", body)
 	}
 

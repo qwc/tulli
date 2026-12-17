@@ -71,7 +71,7 @@ var roomBody = map[string]any{
 func TestAPI_WebhooksCRUD(t *testing.T) {
 	ts, _, _, buf := newWebhookAPI(t, true)
 
-	code, body := req(t, ts, "POST", "/api/webhooks", adminTok, roomBody)
+	code, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, roomBody)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -81,7 +81,7 @@ func TestAPI_WebhooksCRUD(t *testing.T) {
 		!h.Enabled || h.SecretRef != "env:TULLI_WEBHOOK_SECRET_ROOM" || h.CreatedAt.IsZero() {
 		t.Errorf("created = %+v", h)
 	}
-	path := fmt.Sprintf("/api/webhooks/%d", h.ID)
+	path := fmt.Sprintf("/api/v1/webhooks/%d", h.ID)
 
 	code, body = req(t, ts, "GET", path, adminTok, nil)
 	var got hookJSON
@@ -89,9 +89,9 @@ func TestAPI_WebhooksCRUD(t *testing.T) {
 	if code != http.StatusOK || got.ID != h.ID || got.Name != h.Name || got.Target != h.Target || strings.Join(got.Events, ",") != strings.Join(h.Events, ",") {
 		t.Errorf("read back: %d %+v", code, got)
 	}
-	code, body = req(t, ts, "GET", "/api/webhooks", adminTok, nil)
+	code, body = req(t, ts, "GET", "/api/v1/webhooks", adminTok, nil)
 	var list []hookJSON
-	mustJSON(t, body, &list)
+	mustJSON(t, items(t, body), &list)
 	if code != http.StatusOK || len(list) != 1 || list[0].ID != h.ID {
 		t.Errorf("list: %d %+v", code, list)
 	}
@@ -107,18 +107,18 @@ func TestAPI_WebhooksCRUD(t *testing.T) {
 		}
 	}
 
-	if code, _ := req(t, ts, "PUT", "/api/webhooks/9999", adminTok, upd); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "PUT", "/api/v1/webhooks/9999", adminTok, upd); code != http.StatusNotFound {
 		t.Errorf("put unknown = %d, want 404", code)
 	}
-	if code, _ := req(t, ts, "POST", "/api/webhooks", adminTok, upd); code != http.StatusConflict {
+	if code, _ := req(t, ts, "POST", "/api/v1/webhooks", adminTok, upd); code != http.StatusConflict {
 		t.Errorf("duplicate name = %d, want 409", code)
 	}
 	bad := map[string]any{"name": "x", "format": "matrix", "url": "https://m.example", "target": "!r:m.example",
 		"events": []string{"quarantine"}, "secret_ref": "env:TULLI_SESSION_SECRET"}
-	if code, body := req(t, ts, "POST", "/api/webhooks", adminTok, bad); code != http.StatusBadRequest || !strings.Contains(string(body), "TULLI_WEBHOOK_SECRET_") {
+	if code, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, bad); code != http.StatusBadRequest || !strings.Contains(string(body), "TULLI_WEBHOOK_SECRET_") {
 		t.Errorf("secret_ref outside the prefix = %d %s, want 400 explaining the prefix", code, body)
 	}
-	if code, _ := req(t, ts, "POST", "/api/webhooks", adminTok, map[string]any{"name": "x", "bogus": 1}); code != http.StatusBadRequest {
+	if code, _ := req(t, ts, "POST", "/api/v1/webhooks", adminTok, map[string]any{"name": "x", "bogus": 1}); code != http.StatusBadRequest {
 		t.Errorf("unknown field = %d, want 400", code)
 	}
 
@@ -145,7 +145,7 @@ func TestAPI_WebhooksCRUD(t *testing.T) {
 func TestAPI_WebhooksAdminOnly(t *testing.T) {
 	ts, _, _, _ := newWebhookAPI(t, true)
 	_, reviewer := mkUser(t, ts, "rev", "reviewer", "robot")
-	for _, c := range []struct{ m, p string }{{"GET", "/api/webhooks"}, {"POST", "/api/webhooks"}, {"GET", "/api/webhooks/1"}} {
+	for _, c := range []struct{ m, p string }{{"GET", "/api/v1/webhooks"}, {"POST", "/api/v1/webhooks"}, {"GET", "/api/v1/webhooks/1"}} {
 		if code, _ := req(t, ts, c.m, c.p, reviewer, roomBody); code != http.StatusForbidden {
 			t.Errorf("reviewer %s %s = %d, want 403", c.m, c.p, code)
 		}
@@ -154,10 +154,10 @@ func TestAPI_WebhooksAdminOnly(t *testing.T) {
 
 func TestAPI_WebhookTestAndDeliveries(t *testing.T) {
 	ts, _, ft, _ := newWebhookAPI(t, true)
-	_, body := req(t, ts, "POST", "/api/webhooks", adminTok, roomBody)
+	_, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, roomBody)
 	var h hookJSON
 	mustJSON(t, body, &h)
-	base := fmt.Sprintf("/api/webhooks/%d", h.ID)
+	base := fmt.Sprintf("/api/v1/webhooks/%d", h.ID)
 
 	code, body := req(t, ts, "POST", base+"/test", adminTok, nil)
 	if code != http.StatusAccepted || !strings.Contains(string(body), "event_id") || len(ft.sent) != 1 {
@@ -165,7 +165,7 @@ func TestAPI_WebhookTestAndDeliveries(t *testing.T) {
 	}
 	code, body = req(t, ts, "GET", base+"/deliveries", adminTok, nil)
 	var ds []map[string]any
-	mustJSON(t, body, &ds)
+	mustJSON(t, items(t, body), &ds)
 	if code != http.StatusOK || len(ds) != 1 || ds[0]["event_type"] != "test" || ds[0]["state"] != "pending" {
 		t.Fatalf("deliveries: %d %s", code, body)
 	}
@@ -176,15 +176,15 @@ func TestAPI_WebhookTestAndDeliveries(t *testing.T) {
 	if code, _ := req(t, ts, "POST", base+"/deliveries/9999/redeliver", adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("redeliver unknown = %d, want 404", code)
 	}
-	if code, _ := req(t, ts, "GET", "/api/webhooks/9999/deliveries", adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "GET", "/api/v1/webhooks/9999/deliveries", adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("deliveries of unknown webhook = %d, want 404", code)
 	}
 
 	// Without a running dispatcher the test endpoint says so.
 	ts2, _, _, _ := newWebhookAPI(t, false)
-	_, body = req(t, ts2, "POST", "/api/webhooks", adminTok, roomBody)
+	_, body = req(t, ts2, "POST", "/api/v1/webhooks", adminTok, roomBody)
 	mustJSON(t, body, &h)
-	if code, _ := req(t, ts2, "POST", fmt.Sprintf("/api/webhooks/%d/test", h.ID), adminTok, nil); code != http.StatusServiceUnavailable {
+	if code, _ := req(t, ts2, "POST", fmt.Sprintf("/api/v1/webhooks/%d/test", h.ID), adminTok, nil); code != http.StatusServiceUnavailable {
 		t.Errorf("test without dispatcher = %d, want 503", code)
 	}
 }
@@ -276,7 +276,7 @@ func TestAudit_ReachesAuditWebhook(t *testing.T) {
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 
-	if code, body := req(t, ts, "POST", "/api/webhooks", adminTok, map[string]any{"name": "phone", "format": "ntfy",
+	if code, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, map[string]any{"name": "phone", "format": "ntfy",
 		"url": "https://ntfy.example.org", "target": "t", "events": []string{"quarantine"}}); code != http.StatusCreated {
 		t.Fatalf("create webhook: %d %s", code, body)
 	}
@@ -303,7 +303,7 @@ func TestWebhooks_Teams(t *testing.T) {
 	ts, mem, _, _ := newWebhookAPI(t, true)
 	teams := map[string]any{"name": "channel", "format": "teams", "events": []string{"quarantine"},
 		"secret_ref": "file:teams_url", "enabled": true}
-	code, body := req(t, ts, "POST", "/api/webhooks", adminTok, teams)
+	code, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, teams)
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
@@ -313,7 +313,7 @@ func TestWebhooks_Teams(t *testing.T) {
 		t.Errorf("created = %+v", h)
 	}
 	teams["name"], teams["url"] = "leaky", "https://prod.westeurope.logic.azure.com/workflows/x?sig=abc"
-	if code, body := req(t, ts, "POST", "/api/webhooks", adminTok, teams); code != http.StatusBadRequest || !strings.Contains(string(body), "secret_ref") {
+	if code, body := req(t, ts, "POST", "/api/v1/webhooks", adminTok, teams); code != http.StatusBadRequest || !strings.Contains(string(body), "secret_ref") {
 		t.Errorf("URL in the clear: %d %s", code, body)
 	}
 

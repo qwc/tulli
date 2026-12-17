@@ -65,7 +65,7 @@ func TestOIDCProvidersAPI_CRUD(t *testing.T) {
 	}
 	ts, _, _ := newOIDCAPI(t, dir)
 
-	code, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, entraBody())
+	code, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, entraBody())
 	var p providerResp
 	mustJSON(t, body, &p)
 	if code != http.StatusCreated || p.ID == 0 {
@@ -82,7 +82,7 @@ func TestOIDCProvidersAPI_CRUD(t *testing.T) {
 		t.Fatal("the resolved secret was returned")
 	}
 
-	path := fmt.Sprintf("/api/oidc-providers/%d", p.ID)
+	path := fmt.Sprintf("/api/v1/oidc-providers/%d", p.ID)
 	upd := entraBody()
 	upd["name"], upd["enabled"], upd["max_signin_age"] = "Contoso SSO", false, "0s"
 	code, body = req(t, ts, "PUT", path, adminTok, upd)
@@ -97,9 +97,9 @@ func TestOIDCProvidersAPI_CRUD(t *testing.T) {
 	if g.Name != "Contoso SSO" || g.Enabled {
 		t.Errorf("GET after PUT = %s", body)
 	}
-	code, body = req(t, ts, "GET", "/api/oidc-providers", adminTok, nil)
+	code, body = req(t, ts, "GET", "/api/v1/oidc-providers", adminTok, nil)
 	var list []providerResp
-	mustJSON(t, body, &list)
+	mustJSON(t, items(t, body), &list)
 	if code != http.StatusOK || len(list) != 1 {
 		t.Errorf("list = %d %s", code, body)
 	}
@@ -117,7 +117,7 @@ func TestOIDCProvidersAPI_CRUD(t *testing.T) {
 
 func TestOIDCProvidersAPI_Rules(t *testing.T) {
 	ts, mem, _ := newOIDCAPI(t, t.TempDir())
-	code, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, entraBody())
+	code, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, entraBody())
 	var p providerResp
 	mustJSON(t, body, &p)
 	if code != http.StatusCreated {
@@ -126,9 +126,9 @@ func TestOIDCProvidersAPI_Rules(t *testing.T) {
 	if p.SecretStatus == "ok" {
 		t.Error("a missing secret file reported ok")
 	}
-	path := fmt.Sprintf("/api/oidc-providers/%d", p.ID)
+	path := fmt.Sprintf("/api/v1/oidc-providers/%d", p.ID)
 
-	if code, _ := req(t, ts, "POST", "/api/oidc-providers", adminTok, entraBody()); code != http.StatusConflict {
+	if code, _ := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, entraBody()); code != http.StatusConflict {
 		t.Errorf("duplicate slug = %d, want 409", code)
 	}
 	for field, val := range map[string]any{"slug": "renamed", "type": "oidc"} {
@@ -157,7 +157,7 @@ func TestOIDCProvidersAPI_Rules(t *testing.T) {
 	} {
 		b := entraBody()
 		mut(b)
-		if code, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, b); code != http.StatusBadRequest {
+		if code, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, b); code != http.StatusBadRequest {
 			t.Errorf("%s: %d %s, want 400", name, code, body)
 		}
 	}
@@ -182,8 +182,8 @@ func TestOIDCProvidersAPI_AdminOnly(t *testing.T) {
 	_, reviewer := mkUser(t, ts, "rev", "reviewer", "robot")
 	for _, tok := range []string{reviewer, ""} {
 		for _, c := range []struct{ method, path string }{
-			{"GET", "/api/oidc-providers"}, {"POST", "/api/oidc-providers"},
-			{"GET", "/api/oidc-providers/1"}, {"PUT", "/api/oidc-providers/1"}, {"DELETE", "/api/oidc-providers/1"},
+			{"GET", "/api/v1/oidc-providers"}, {"POST", "/api/v1/oidc-providers"},
+			{"GET", "/api/v1/oidc-providers/1"}, {"PUT", "/api/v1/oidc-providers/1"}, {"DELETE", "/api/v1/oidc-providers/1"},
 		} {
 			if code, _ := req(t, ts, c.method, c.path, tok, entraBody()); code != http.StatusForbidden && code != http.StatusUnauthorized {
 				t.Errorf("%s %s as non-admin = %d", c.method, c.path, code)
@@ -197,11 +197,11 @@ func TestOIDCProvidersAPI_AdminOnly(t *testing.T) {
 
 func TestOIDCProvidersAPI_Audit(t *testing.T) {
 	ts, _, buf := newOIDCAPI(t, t.TempDir())
-	_, body := req(t, ts, "POST", "/api/oidc-providers", adminTok, entraBody())
+	_, body := req(t, ts, "POST", "/api/v1/oidc-providers", adminTok, entraBody())
 	var p providerResp
 	mustJSON(t, body, &p)
-	req(t, ts, "PUT", fmt.Sprintf("/api/oidc-providers/%d", p.ID), adminTok, entraBody())
-	req(t, ts, "DELETE", fmt.Sprintf("/api/oidc-providers/%d", p.ID), adminTok, nil)
+	req(t, ts, "PUT", fmt.Sprintf("/api/v1/oidc-providers/%d", p.ID), adminTok, entraBody())
+	req(t, ts, "DELETE", fmt.Sprintf("/api/v1/oidc-providers/%d", p.ID), adminTok, nil)
 	seen := map[string]bool{}
 	for _, l := range auditLines(t, buf.String()) {
 		seen[l["event.action"].(string)] = true

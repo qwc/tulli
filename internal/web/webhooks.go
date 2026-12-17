@@ -34,6 +34,10 @@ func (s *Server) WithWebhooks(t WebhookTester) *Server {
 
 const maxDeliveriesListed = 100
 
+// maxDeliveriesPaged bounds what the API pages through (newest first; old
+// deliveries are pruned anyway).
+const maxDeliveriesPaged = 10000
+
 // webhookJSON is a webhook as the API reads and writes it.
 type webhookJSON struct {
 	ID        int64    `json:"id,omitempty"`
@@ -184,7 +188,7 @@ func (s *Server) apiWebhooksList(w http.ResponseWriter, r *http.Request, _ auth.
 	for i, h := range list {
 		out[i] = toWebhookJSON(h)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiWebhookGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -214,7 +218,7 @@ func (s *Server) apiWebhookCreate(w http.ResponseWriter, r *http.Request, me aut
 		writeErr(w, code, err.Error())
 		return
 	}
-	w.Header().Set("Location", "/api/webhooks/"+strconv.FormatInt(saved.ID, 10))
+	w.Header().Set("Location", "/api/v1/webhooks/"+strconv.FormatInt(saved.ID, 10))
 	writeJSON(w, http.StatusCreated, toWebhookJSON(saved))
 }
 
@@ -285,11 +289,11 @@ func (s *Server) apiWebhookDeliveries(w http.ResponseWriter, r *http.Request, _ 
 		writeErr(w, http.StatusNotFound, "no such webhook")
 		return
 	}
-	limit := maxDeliveriesListed
-	if v, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && v > 0 && v < limit {
-		limit = v
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
 	}
-	list, err := s.store.ListDeliveries(r.Context(), id, limit)
+	list, err := s.store.ListDeliveries(r.Context(), id, maxDeliveriesPaged)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list deliveries failed")
 		return
@@ -298,7 +302,7 @@ func (s *Server) apiWebhookDeliveries(w http.ResponseWriter, r *http.Request, _ 
 	for i, d := range list {
 		out[i] = toDeliveryJSON(d)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, p, out, func(d deliveryJSON) int64 { return d.ID }, true)
 }
 
 func (s *Server) apiWebhookRedeliver(w http.ResponseWriter, r *http.Request, me auth.Identity) {

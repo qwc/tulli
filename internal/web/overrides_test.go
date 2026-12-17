@@ -28,11 +28,11 @@ func TestAPI_OverridesCRUD(t *testing.T) {
 	id := seedSecrets(t, mem) // leakWaive already waived repo-wide
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
 	_, viewer := mkUser(t, ts, "vic", "viewer", "human")
-	base := "/api/repos/" + itoa(id) + "/overrides"
+	base := "/api/v1/repos/" + itoa(id) + "/overrides"
 
 	code, body := req(t, ts, "GET", base, viewer, nil)
 	var list []overrideOut
-	mustJSON(t, body, &list)
+	mustJSON(t, items(t, body), &list)
 	if code != http.StatusOK || len(list) != 1 || list[0].LeakID != leakWaive || list[0].Ref != "" || list[0].Reason != "fixture" {
 		t.Fatalf("list = %d %s", code, body)
 	}
@@ -51,13 +51,13 @@ func TestAPI_OverridesCRUD(t *testing.T) {
 	if again.ID != o.ID || again.Reason != "doc example, checked" {
 		t.Errorf("second POST = %s, want the same ID %d with the new reason", body, o.ID)
 	}
-	if code, _ := req(t, ts, "POST", "/api/repos/999/overrides", rev, map[string]any{"leak_id": leakOpen, "reason": "x"}); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", "/api/v1/repos/999/overrides", rev, map[string]any{"leak_id": leakOpen, "reason": "x"}); code != http.StatusNotFound {
 		t.Errorf("unknown repo = %d, want 404", code)
 	}
 	if code, body := req(t, ts, "GET", base+"/"+itoa(o.ID), viewer, nil); code != http.StatusOK || !strings.Contains(string(body), "doc example, checked") {
 		t.Errorf("GET = %d %s", code, body)
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos/999/overrides/"+itoa(o.ID), viewer, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos/999/overrides/"+itoa(o.ID), viewer, nil); code != http.StatusNotFound {
 		t.Errorf("GET through another repo = %d, want 404", code)
 	}
 
@@ -66,7 +66,7 @@ func TestAPI_OverridesCRUD(t *testing.T) {
 	if code, _ := req(t, ts, "DELETE", path, viewer, nil); code != http.StatusForbidden {
 		t.Errorf("viewer delete = %d, want 403", code)
 	}
-	if code, _ := req(t, ts, "DELETE", "/api/repos/999/overrides/"+itoa(waiver.ID), rev, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "DELETE", "/api/v1/repos/999/overrides/"+itoa(waiver.ID), rev, nil); code != http.StatusNotFound {
 		t.Errorf("delete through another repo = %d, want 404", code)
 	}
 	// Waive the confirmed leak too: now every leak is waived and main serves.
@@ -91,7 +91,7 @@ func TestAPI_OverridesCRUD(t *testing.T) {
 	if fps, _ := mem.OverriddenFingerprints(ctx, id, "refs/heads/main"); len(fps) != 2 || strings.Contains(strings.Join(fps, ","), leakWaive) {
 		t.Errorf("overridden after delete = %v, want the two other waivers", fps)
 	}
-	if _, body := req(t, ts, "GET", "/api/triage?kind=secret", rev, nil); !strings.Contains(string(body), leakWaive) {
+	if _, body := req(t, ts, "GET", "/api/v1/triage?kind=secret", rev, nil); !strings.Contains(string(body), leakWaive) {
 		t.Error("the unwaived leak is not back in the triage queue")
 	}
 	// Removing that one waiver blocks main again.

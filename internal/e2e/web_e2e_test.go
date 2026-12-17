@@ -45,7 +45,7 @@ func TestE2E_WebBlockQuarantines(t *testing.T) {
 
 	// A reviewer blocks the ref through the API (bootstrap admin authenticates).
 	body, _ := json.Marshal(map[string]any{"ref": "refs/heads/evil", "reason": "malware, reported via web"})
-	r, _ := http.NewRequest("POST", fmt.Sprintf("%s/api/repos/%d/block", api.URL, id), bytes.NewReader(body))
+	r, _ := http.NewRequest("POST", fmt.Sprintf("%s/api/v1/repos/%d/block", api.URL, id), bytes.NewReader(body))
 	r.Header.Set("Authorization", "Bearer "+adminTok)
 	r.Header.Set("Content-Type", "application/json")
 	resp, err := http.DefaultClient.Do(r)

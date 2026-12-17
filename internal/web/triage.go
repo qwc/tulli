@@ -18,7 +18,7 @@ import (
 // The triage queue (spec §6.6): everything waiting for a human, across all
 // repos, grouped by repo: open secrets (neither waived nor confirmed),
 // pending CVE matches and held tag moves. Same model for the page and
-// GET /api/triage.
+// GET /api/v1/triage.
 
 type triageFilter struct {
 	Q         string `json:"q,omitempty"`
@@ -275,7 +275,14 @@ func (s *Server) apiTriage(w http.ResponseWriter, r *http.Request, me auth.Ident
 	if res.Repos == nil {
 		res.Repos = []triageRepo{}
 	}
-	writeJSON(w, http.StatusOK, res)
+	// The v1 list shape (§5.8): items are the repo groups, with the filter
+	// and counts beside them. The queue is filtered, not paged.
+	writeJSON(w, http.StatusOK, struct {
+		Items      []triageRepo `json:"items"`
+		NextCursor *string      `json:"next_cursor"`
+		Filter     triageFilter `json:"filter"`
+		Counts     triageCounts `json:"counts"`
+	}{Items: res.Repos, Filter: res.Filter, Counts: res.Counts})
 }
 
 type triageDecisionReq struct {

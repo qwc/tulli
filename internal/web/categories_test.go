@@ -30,31 +30,31 @@ func TestRefClass(t *testing.T) {
 
 func TestPathClass(t *testing.T) {
 	for p, want := range map[string]string{
-		"src/config.go":                 pathCode,
-		"cmd/server/main.go":            pathCode,
-		"contest/app.go":                pathCode, // "test" only as a whole directory name
-		"latest.py":                     pathCode,
-		".env":                          pathCode,
-		"vendor/github.com/x/y/key.go":  pathVendor,
-		"web/node_modules/a/index.js":   pathVendor,
-		"internal/auth/auth_test.go":    pathTest,
-		"src/app.test.ts":               pathTest,
-		"src/app.spec.js":               pathTest,
-		"test_settings.py":              pathTest,
-		"Tests/Fixture.cs":              pathTest,
-		"pkg/testdata/key.pem":          pathTest,
-		"e2e/login.js":                  pathTest,
-		"examples/client/main.go":       pathExample,
-		".env.example":                  pathExample,
-		"config.sample.yml":             pathExample,
-		"settings.py.dist":              pathExample,
-		"docs/setup.md":                 pathDocs,
-		"README":                        pathDocs,
-		"guide.rst":                     pathDocs,
-		"documentation/api/index.html":  pathDocs,
-		"docs/examples/run.sh":          pathExample, // example before docs
-		"vendor/x/testdata/key.pem":     pathVendor,  // vendor first
-		"/abs/leading/slash/config.yml": pathCode,
+		"src/config.go":                   pathCode,
+		"cmd/server/main.go":              pathCode,
+		"contest/app.go":                  pathCode, // "test" only as a whole directory name
+		"latest.py":                       pathCode,
+		".env":                            pathCode,
+		"vendor/github.com/x/y/key.go":    pathVendor,
+		"web/node_modules/a/index.js":     pathVendor,
+		"internal/auth/auth_test.go":      pathTest,
+		"src/app.test.ts":                 pathTest,
+		"src/app.spec.js":                 pathTest,
+		"test_settings.py":                pathTest,
+		"Tests/Fixture.cs":                pathTest,
+		"pkg/testdata/key.pem":            pathTest,
+		"e2e/login.js":                    pathTest,
+		"examples/client/main.go":         pathExample,
+		".env.example":                    pathExample,
+		"config.sample.yml":               pathExample,
+		"settings.py.dist":                pathExample,
+		"docs/setup.md":                   pathDocs,
+		"README":                          pathDocs,
+		"guide.rst":                       pathDocs,
+		"documentation/api/v1/index.html": pathDocs,
+		"docs/examples/run.sh":            pathExample, // example before docs
+		"vendor/x/testdata/key.pem":       pathVendor,  // vendor first
+		"/abs/leading/slash/config.yml":   pathCode,
 	} {
 		if got := pathClass(p); got != want {
 			t.Errorf("pathClass(%q) = %q, want %q", p, got, want)

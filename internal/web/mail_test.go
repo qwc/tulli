@@ -75,11 +75,11 @@ func TestMail_SetPasswordLinkIsMailed(t *testing.T) {
 func TestMail_FailureStillShowsTheLink(t *testing.T) {
 	mb := &mailbox{fail: true}
 	ts := newMailAPI(t, mb)
-	code, body := req(t, ts, "POST", "/api/users", adminTok, map[string]any{"email": "oz@corp.example", "role": "viewer", "kind": "human"})
+	code, body := req(t, ts, "POST", "/api/v1/users", adminTok, map[string]any{"email": "oz@corp.example", "role": "viewer", "kind": "human"})
 	if code != http.StatusCreated {
 		t.Fatalf("create: %d %s", code, body)
 	}
-	code, body = req(t, ts, "POST", "/api/users/1/password-link", adminTok, nil)
+	code, body = req(t, ts, "POST", "/api/v1/users/1/password-link", adminTok, nil)
 	if code != http.StatusCreated || !strings.Contains(string(body), `"mailed":false`) || !strings.Contains(string(body), "relay refused") ||
 		!strings.Contains(string(body), "/set-password?t=") {
 		t.Errorf("link with failing mail: %d %s", code, body)

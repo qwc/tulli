@@ -164,7 +164,7 @@ func (s *Server) apiOIDCProvidersList(w http.ResponseWriter, r *http.Request, _ 
 	for i, p := range list {
 		out[i] = s.toOIDCJSON(r, p)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) apiOIDCProviderGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -199,7 +199,7 @@ func (s *Server) apiOIDCProviderCreate(w http.ResponseWriter, r *http.Request, m
 		writeErr(w, code, err.Error())
 		return
 	}
-	w.Header().Set("Location", "/api/oidc-providers/"+strconv.FormatInt(saved.ID, 10))
+	w.Header().Set("Location", "/api/v1/oidc-providers/"+strconv.FormatInt(saved.ID, 10))
 	writeJSON(w, http.StatusCreated, s.toOIDCJSON(r, saved))
 }
 

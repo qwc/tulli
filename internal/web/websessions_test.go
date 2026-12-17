@@ -54,7 +54,7 @@ func browserSignedIn(t *testing.T, c *http.Client, base string) bool {
 func freshUser(t *testing.T, ts *httptest.Server, name string) (int64, string) {
 	t.Helper()
 	id, tok := mkUser(t, ts, name, "viewer", "human")
-	if code, raw := req(t, ts, "DELETE", "/api/users/"+strconv.FormatInt(id, 10)+"/sessions", adminTok, nil); code != http.StatusOK {
+	if code, raw := req(t, ts, "DELETE", "/api/v1/users/"+strconv.FormatInt(id, 10)+"/sessions", adminTok, nil); code != http.StatusOK {
 		t.Fatalf("clearing setup sessions: %d %s", code, raw)
 	}
 	return id, tok
@@ -127,10 +127,10 @@ func TestSessions_EndOneSessionFromAnother(t *testing.T) {
 	laptop := browserLogin(t, ts, tok)
 	phone := browserLogin(t, ts, tok)
 
-	code, raw := apiWithCookie(t, laptop, ts.URL, "GET", "/api/sessions")
+	code, raw := apiWithCookie(t, laptop, ts.URL, "GET", "/api/v1/sessions")
 	var list []sessionOut
-	if code != http.StatusOK || json.Unmarshal(raw, &list) != nil || len(list) != 2 {
-		t.Fatalf("GET /api/sessions = %d %s, want two sessions", code, raw)
+	if code != http.StatusOK || json.Unmarshal(items(t, raw), &list) != nil || len(list) != 2 {
+		t.Fatalf("GET /api/v1/sessions = %d %s, want two sessions", code, raw)
 	}
 	var phoneID int64
 	current := 0
@@ -168,7 +168,7 @@ func TestSessions_EndOneSessionFromAnother(t *testing.T) {
 	if !browserSignedIn(t, laptop, ts.URL) {
 		t.Fatal("ending another session signed this browser out")
 	}
-	if code, _ := apiWithCookie(t, laptop, ts.URL, "DELETE", "/api/sessions/"+strconv.FormatInt(phoneID, 10)); code != http.StatusNotFound {
+	if code, _ := apiWithCookie(t, laptop, ts.URL, "DELETE", "/api/v1/sessions/"+strconv.FormatInt(phoneID, 10)); code != http.StatusNotFound {
 		t.Errorf("deleting a gone session = %d, want 404", code)
 	}
 }
@@ -198,14 +198,14 @@ func TestSessions_OtherUsersSessionsAre404(t *testing.T) {
 	victim := browserLogin(t, ts, vtok)
 	attacker := browserLogin(t, ts, atok)
 
-	code, raw := apiWithCookie(t, victim, ts.URL, "GET", "/api/sessions")
+	code, raw := apiWithCookie(t, victim, ts.URL, "GET", "/api/v1/sessions")
 	var list []sessionOut
-	if code != http.StatusOK || json.Unmarshal(raw, &list) != nil || len(list) != 1 {
+	if code != http.StatusOK || json.Unmarshal(items(t, raw), &list) != nil || len(list) != 1 {
 		t.Fatalf("victim sessions = %d %s", code, raw)
 	}
 	sid := strconv.FormatInt(list[0].ID, 10)
 
-	if code, _ := apiWithCookie(t, attacker, ts.URL, "DELETE", "/api/sessions/"+sid); code != http.StatusNotFound {
+	if code, _ := apiWithCookie(t, attacker, ts.URL, "DELETE", "/api/v1/sessions/"+sid); code != http.StatusNotFound {
 		t.Errorf("another user's session: DELETE = %d, want 404", code)
 	}
 	resp, err := postForm(t, attacker, ts, "/account/sessions/"+sid+"/revoke", url.Values{})
@@ -220,22 +220,22 @@ func TestSessions_OtherUsersSessionsAre404(t *testing.T) {
 		t.Fatal("another user ended the victim's session")
 	}
 	// A viewer cannot use the admin endpoints.
-	if code, _ := apiWithCookie(t, attacker, ts.URL, "GET", "/api/users/"+strconv.FormatInt(victimID, 10)+"/sessions"); code != http.StatusForbidden {
-		t.Errorf("viewer GET /api/users/{id}/sessions = %d, want 403", code)
+	if code, _ := apiWithCookie(t, attacker, ts.URL, "GET", "/api/v1/users/"+strconv.FormatInt(victimID, 10)+"/sessions"); code != http.StatusForbidden {
+		t.Errorf("viewer GET /api/v1/users/{id}/sessions = %d, want 403", code)
 	}
 
 	// An admin can list and end them.
 	uid := strconv.FormatInt(victimID, 10)
-	if code, raw := req(t, ts, "GET", "/api/users/"+uid+"/sessions", adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), `"id":`+sid) {
+	if code, raw := req(t, ts, "GET", "/api/v1/users/"+uid+"/sessions", adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), `"id":`+sid) {
 		t.Fatalf("admin list = %d %s", code, raw)
 	}
-	if code, raw := req(t, ts, "DELETE", "/api/users/"+uid+"/sessions", adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), `"ended":1`) {
+	if code, raw := req(t, ts, "DELETE", "/api/v1/users/"+uid+"/sessions", adminTok, nil); code != http.StatusOK || !strings.Contains(string(raw), `"ended":1`) {
 		t.Fatalf("admin end all = %d %s", code, raw)
 	}
 	if browserSignedIn(t, victim, ts.URL) {
 		t.Fatal("the victim is still signed in after an admin ended their sessions")
 	}
-	if code, _ := req(t, ts, "DELETE", "/api/users/"+uid+"/sessions/"+sid, adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "DELETE", "/api/v1/users/"+uid+"/sessions/"+sid, adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("admin delete of a gone session = %d, want 404", code)
 	}
 }

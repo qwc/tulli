@@ -41,7 +41,7 @@ type robotOut struct {
 
 func mkRobot(t *testing.T, ts *httptest.Server, body map[string]any) robotOut {
 	t.Helper()
-	code, raw := req(t, ts, "POST", "/api/robots", adminTok, body)
+	code, raw := req(t, ts, "POST", "/api/v1/robots", adminTok, body)
 	if code != http.StatusCreated {
 		t.Fatalf("create robot: %d %s", code, raw)
 	}
@@ -58,7 +58,7 @@ type tokenOut struct {
 
 func mkRobotToken(t *testing.T, ts *httptest.Server, id int64, body map[string]any) tokenOut {
 	t.Helper()
-	code, raw := req(t, ts, "POST", fmt.Sprintf("/api/robots/%d/tokens", id), adminTok, body)
+	code, raw := req(t, ts, "POST", fmt.Sprintf("/api/v1/robots/%d/tokens", id), adminTok, body)
 	if code != http.StatusCreated {
 		t.Fatalf("create token: %d %s", code, raw)
 	}
@@ -72,18 +72,18 @@ func mkRobotToken(t *testing.T, ts *httptest.Server, id int64, body map[string]a
 func TestAPI_RobotsCRUD(t *testing.T) {
 	ts, _, buf := newRobotAPI(t)
 	_, revTok := mkUser(t, ts, "rita", "reviewer", "human")
-	if code, _ := req(t, ts, "GET", "/api/robots", revTok, nil); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "GET", "/api/v1/robots", revTok, nil); code != http.StatusForbidden {
 		t.Errorf("reviewer list: %d", code)
 	}
-	if code, _ := req(t, ts, "POST", "/api/robots", revTok, map[string]any{"name": "x"}); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "POST", "/api/v1/robots", revTok, map[string]any{"name": "x"}); code != http.StatusForbidden {
 		t.Errorf("reviewer create: %d", code)
 	}
 	r := mkRobot(t, ts, map[string]any{"name": "ci-main", "description": "ops team, builds main"})
 	if r.ID == 0 || r.Role != "viewer" || r.Disabled || r.Description != "ops team, builds main" {
 		t.Fatalf("create: %+v (want viewer by default)", r)
 	}
-	path := fmt.Sprintf("/api/robots/%d", r.ID)
-	if code, _ := req(t, ts, "POST", "/api/robots", adminTok, map[string]any{"name": "ci-main"}); code != http.StatusConflict {
+	path := fmt.Sprintf("/api/v1/robots/%d", r.ID)
+	if code, _ := req(t, ts, "POST", "/api/v1/robots", adminTok, map[string]any{"name": "ci-main"}); code != http.StatusConflict {
 		t.Errorf("duplicate name: %d", code)
 	}
 	for name, body := range map[string]map[string]any{
@@ -93,7 +93,7 @@ func TestAPI_RobotsCRUD(t *testing.T) {
 		"long desc":    {"name": "b", "description": strings.Repeat("x", 501)},
 		"unknown":      {"name": "b", "email": "x@y"},
 	} {
-		if code, _ := req(t, ts, "POST", "/api/robots", adminTok, body); code != http.StatusBadRequest {
+		if code, _ := req(t, ts, "POST", "/api/v1/robots", adminTok, body); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", name, code)
 		}
 	}
@@ -111,16 +111,16 @@ func TestAPI_RobotsCRUD(t *testing.T) {
 	if code, raw := req(t, ts, "PUT", path, adminTok, map[string]any{"name": "ci-main", "role": "viewer"}); code != http.StatusOK || !strings.Contains(string(raw), `"disabled":false`) {
 		t.Errorf("put enable: %d %s", code, raw)
 	}
-	if code, _ := req(t, ts, "PUT", "/api/robots/999", adminTok, put); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "PUT", "/api/v1/robots/999", adminTok, put); code != http.StatusNotFound {
 		t.Errorf("put missing: %d", code)
 	}
-	if code, _ := req(t, ts, "GET", "/api/robots", adminTok, nil); code != http.StatusOK {
+	if code, _ := req(t, ts, "GET", "/api/v1/robots", adminTok, nil); code != http.StatusOK {
 		t.Errorf("list: %d", code)
 	}
 
 	// A human's id is not a robot.
 	humanID, _ := mkUser(t, ts, "hugo", "admin", "human")
-	hp := fmt.Sprintf("/api/robots/%d", humanID)
+	hp := fmt.Sprintf("/api/v1/robots/%d", humanID)
 	for _, c := range []struct{ m, p string }{{"GET", hp}, {"PUT", hp}, {"DELETE", hp}, {"GET", hp + "/tokens"}, {"POST", hp + "/tokens"}, {"GET", hp + "/keys"}} {
 		var body any
 		if c.m == "PUT" {
@@ -150,15 +150,15 @@ func TestAPI_RobotsCRUD(t *testing.T) {
 }
 
 // Admin only with an explicit confirmation, on create and on every update
-// that keeps admin, on /api/robots and on the older /api/users path.
+// that keeps admin, on /api/v1/robots and on the older /api/v1/users path.
 func TestAPI_RobotAdminNeedsConfirmation(t *testing.T) {
 	ts, _, buf := newRobotAPI(t)
-	if code, raw := req(t, ts, "POST", "/api/robots", adminTok, map[string]any{"name": "iac", "role": "admin"}); code != http.StatusBadRequest ||
+	if code, raw := req(t, ts, "POST", "/api/v1/robots", adminTok, map[string]any{"name": "iac", "role": "admin"}); code != http.StatusBadRequest ||
 		!strings.Contains(string(raw), "confirm_admin") {
 		t.Errorf("admin without confirmation: %d %s", code, raw)
 	}
-	if code, _ := req(t, ts, "POST", "/api/users", adminTok, map[string]any{"name": "iac2", "role": "admin", "kind": "robot"}); code != http.StatusBadRequest {
-		t.Errorf("admin robot via /api/users without confirmation: %d", code)
+	if code, _ := req(t, ts, "POST", "/api/v1/users", adminTok, map[string]any{"name": "iac2", "role": "admin", "kind": "robot"}); code != http.StatusBadRequest {
+		t.Errorf("admin robot via /api/v1/users without confirmation: %d", code)
 	}
 	r := mkRobot(t, ts, map[string]any{"name": "iac", "role": "admin", "confirm_admin": true})
 	if r.Role != "admin" {
@@ -167,19 +167,19 @@ func TestAPI_RobotAdminNeedsConfirmation(t *testing.T) {
 	if !strings.Contains(buf.String(), `"tulli.robot.admin":true`) {
 		t.Error("the audit record does not flag the admin robot")
 	}
-	path := fmt.Sprintf("/api/robots/%d", r.ID)
+	path := fmt.Sprintf("/api/v1/robots/%d", r.ID)
 	if code, _ := req(t, ts, "PUT", path, adminTok, map[string]any{"name": "iac", "role": "admin", "description": "x"}); code != http.StatusBadRequest {
 		t.Errorf("keeping admin without confirmation: %d", code)
 	}
 	v := mkRobot(t, ts, map[string]any{"name": "ci"})
-	if code, _ := req(t, ts, "PUT", fmt.Sprintf("/api/robots/%d", v.ID), adminTok, map[string]any{"name": "ci", "role": "admin"}); code != http.StatusBadRequest {
+	if code, _ := req(t, ts, "PUT", fmt.Sprintf("/api/v1/robots/%d", v.ID), adminTok, map[string]any{"name": "ci", "role": "admin"}); code != http.StatusBadRequest {
 		t.Errorf("promoting to admin without confirmation: %d", code)
 	}
-	// /api/users without a role: a robot defaults to viewer, a person does not.
-	if code, raw := req(t, ts, "POST", "/api/users", adminTok, map[string]any{"name": "ci2", "kind": "robot"}); code != http.StatusCreated {
-		t.Errorf("robot without role via /api/users: %d %s", code, raw)
+	// /api/v1/users without a role: a robot defaults to viewer, a person does not.
+	if code, raw := req(t, ts, "POST", "/api/v1/users", adminTok, map[string]any{"name": "ci2", "kind": "robot"}); code != http.StatusCreated {
+		t.Errorf("robot without role via /api/v1/users: %d %s", code, raw)
 	}
-	if code, _ := req(t, ts, "POST", "/api/users", adminTok, map[string]any{"email": "p@x.example", "kind": "human"}); code != http.StatusBadRequest {
+	if code, _ := req(t, ts, "POST", "/api/v1/users", adminTok, map[string]any{"email": "p@x.example", "kind": "human"}); code != http.StatusBadRequest {
 		t.Errorf("person without role: %d", code)
 	}
 }
@@ -194,23 +194,23 @@ func TestAPI_RobotTokensMustExpire(t *testing.T) {
 		t.Errorf("default expiry in %v, want 90 days", d)
 	}
 	for _, days := range []int{-1, 366, 3650} {
-		for _, p := range []string{fmt.Sprintf("/api/robots/%d/tokens", r.ID), fmt.Sprintf("/api/users/%d/tokens", r.ID)} {
+		for _, p := range []string{fmt.Sprintf("/api/v1/robots/%d/tokens", r.ID), fmt.Sprintf("/api/v1/users/%d/tokens", r.ID)} {
 			if code, _ := req(t, ts, "POST", p, adminTok, map[string]any{"name": "x", "scopes": []string{"git"}, "expires_in_days": days}); code != http.StatusBadRequest {
 				t.Errorf("%s with %d days = %d, want 400", p, days, code)
 			}
 		}
 	}
-	// The old /api/users path without a body still works, with an expiry.
-	code, raw := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/tokens", r.ID), adminTok, nil)
+	// The old /api/v1/users path without a body still works, with an expiry.
+	code, raw := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/tokens", r.ID), adminTok, nil)
 	if code != http.StatusCreated {
 		t.Fatalf("legacy token: %d %s", code, raw)
 	}
-	_, raw = req(t, ts, "GET", fmt.Sprintf("/api/robots/%d/tokens", r.ID), adminTok, nil)
+	_, raw = req(t, ts, "GET", fmt.Sprintf("/api/v1/robots/%d/tokens", r.ID), adminTok, nil)
 	var toks []struct {
 		ExpiresAt    *time.Time `json:"expires_at"`
 		LifetimeDays int        `json:"lifetime_days"`
 	}
-	mustJSON(t, raw, &toks)
+	mustJSON(t, items(t, raw), &toks)
 	for _, x := range toks {
 		if x.ExpiresAt == nil || x.LifetimeDays == 0 {
 			t.Errorf("a robot token without expiry: %s", raw)
@@ -218,7 +218,7 @@ func TestAPI_RobotTokensMustExpire(t *testing.T) {
 	}
 	// A person's token: never is still allowed.
 	hid, _ := mkUser(t, ts, "hanna", "viewer", "human")
-	if code, raw := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/tokens", hid), adminTok, map[string]any{"name": "x", "scopes": []string{"git"}, "expires_in_days": 0}); code != http.StatusCreated ||
+	if code, raw := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/tokens", hid), adminTok, map[string]any{"name": "x", "scopes": []string{"git"}, "expires_in_days": 0}); code != http.StatusCreated ||
 		strings.Contains(string(raw), "expires") {
 		t.Errorf("person token without expiry: %d %s", code, raw)
 	}
@@ -230,7 +230,7 @@ func TestAPI_RobotTokenRotation(t *testing.T) {
 	ts, _, buf := newRobotAPI(t)
 	r := mkRobot(t, ts, map[string]any{"name": "ci"})
 	old := mkRobotToken(t, ts, r.ID, map[string]any{"name": "build", "scopes": []string{"git", "api:read"}, "expires_in_days": 30})
-	rot := fmt.Sprintf("/api/robots/%d/tokens/%d/rotate", r.ID, old.ID)
+	rot := fmt.Sprintf("/api/v1/robots/%d/tokens/%d/rotate", r.ID, old.ID)
 	code, raw := req(t, ts, "POST", rot, adminTok, map[string]any{"grace_hours": 2})
 	var nt tokenOut
 	mustJSON(t, raw, &nt)
@@ -239,11 +239,11 @@ func TestAPI_RobotTokenRotation(t *testing.T) {
 	}
 	// Both work now (api:read lets the robot list repos).
 	for _, tok := range []string{old.Token, nt.Token} {
-		if code, _ := req(t, ts, "GET", "/api/repos", tok, nil); code != http.StatusOK {
+		if code, _ := req(t, ts, "GET", "/api/v1/repos", tok, nil); code != http.StatusOK {
 			t.Errorf("token after rotation: %d", code)
 		}
 	}
-	_, raw = req(t, ts, "GET", fmt.Sprintf("/api/robots/%d/tokens", r.ID), adminTok, nil)
+	_, raw = req(t, ts, "GET", fmt.Sprintf("/api/v1/robots/%d/tokens", r.ID), adminTok, nil)
 	var toks []struct {
 		ID           int64      `json:"id"`
 		Name         string     `json:"name"`
@@ -252,7 +252,7 @@ func TestAPI_RobotTokenRotation(t *testing.T) {
 		LifetimeDays int        `json:"lifetime_days"`
 		RotatedTo    int64      `json:"rotated_to"`
 	}
-	mustJSON(t, raw, &toks)
+	mustJSON(t, items(t, raw), &toks)
 	for _, x := range toks {
 		switch x.ID {
 		case old.ID:
@@ -270,19 +270,19 @@ func TestAPI_RobotTokenRotation(t *testing.T) {
 		t.Errorf("second rotation: %d, want 409", code)
 	}
 	for _, g := range []int{-1, 169} {
-		if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/robots/%d/tokens/%d/rotate", r.ID, nt.ID), adminTok, map[string]any{"grace_hours": g}); code != http.StatusBadRequest {
+		if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/v1/robots/%d/tokens/%d/rotate", r.ID, nt.ID), adminTok, map[string]any{"grace_hours": g}); code != http.StatusBadRequest {
 			t.Errorf("grace %d: %d", g, code)
 		}
 	}
 	// Grace 0: the old one stops at once.
-	code, raw = req(t, ts, "POST", fmt.Sprintf("/api/robots/%d/tokens/%d/rotate", r.ID, nt.ID), adminTok, map[string]any{"grace_hours": 0})
+	code, raw = req(t, ts, "POST", fmt.Sprintf("/api/v1/robots/%d/tokens/%d/rotate", r.ID, nt.ID), adminTok, map[string]any{"grace_hours": 0})
 	if code != http.StatusCreated {
 		t.Fatalf("rotate grace 0: %d %s", code, raw)
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos", nt.Token, nil); code != http.StatusUnauthorized {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", nt.Token, nil); code != http.StatusUnauthorized {
 		t.Errorf("token rotated with grace 0 still works: %d", code)
 	}
-	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/robots/%d/tokens/999/rotate", r.ID), adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/v1/robots/%d/tokens/999/rotate", r.ID), adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("rotate unknown: %d", code)
 	}
 	if !strings.Contains(buf.String(), `"event.action":"token-rotate"`) || !strings.Contains(buf.String(), `"tulli.token.grace_hours":2`) {
@@ -300,7 +300,7 @@ func TestAPI_RobotKeys(t *testing.T) {
 	ts, mem, buf := newRobotAPI(t)
 	r := mkRobot(t, ts, map[string]any{"name": "mirror"})
 	other := mkRobot(t, ts, map[string]any{"name": "other"})
-	kp := fmt.Sprintf("/api/robots/%d/keys", r.ID)
+	kp := fmt.Sprintf("/api/v1/robots/%d/keys", r.ID)
 	if code, _ := req(t, ts, "POST", kp, adminTok, map[string]any{"public_key": "not a key"}); code != http.StatusBadRequest {
 		t.Errorf("bad key: %d", code)
 	}
@@ -322,7 +322,7 @@ func TestAPI_RobotKeys(t *testing.T) {
 	if id, ok, _ := mem.UserByFingerprint(t.Context(), k.Fingerprint); !ok || id.UserID != r.ID {
 		t.Error("the key does not authenticate the robot")
 	}
-	if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/robots/%d/keys/%d", other.ID, k.ID), adminTok, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/v1/robots/%d/keys/%d", other.ID, k.ID), adminTok, nil); code != http.StatusNotFound {
 		t.Errorf("delete through another robot: %d", code)
 	}
 	if code, _ := req(t, ts, "DELETE", fmt.Sprintf("%s/%d", kp, k.ID), adminTok, nil); code != http.StatusNoContent {
@@ -347,19 +347,19 @@ func TestAPI_RobotDisableAndDelete(t *testing.T) {
 	ts, _, _ := newRobotAPI(t)
 	r := mkRobot(t, ts, map[string]any{"name": "ci"})
 	tk := mkRobotToken(t, ts, r.ID, map[string]any{"name": "b", "scopes": []string{"api:read"}})
-	path := fmt.Sprintf("/api/robots/%d", r.ID)
+	path := fmt.Sprintf("/api/v1/robots/%d", r.ID)
 	if code, _ := req(t, ts, "PUT", path, adminTok, map[string]any{"name": "ci", "disabled": true}); code != http.StatusOK {
 		t.Fatal("disable failed")
 	}
-	if code, _ := req(t, ts, "GET", "/api/repos", tk.Token, nil); code != http.StatusUnauthorized {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", tk.Token, nil); code != http.StatusUnauthorized {
 		t.Errorf("disabled robot's token: %d", code)
 	}
 	_, _ = req(t, ts, "PUT", path, adminTok, map[string]any{"name": "ci"})
-	if code, _ := req(t, ts, "GET", "/api/repos", tk.Token, nil); code != http.StatusOK {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", tk.Token, nil); code != http.StatusOK {
 		t.Errorf("enabled robot's token: %d", code)
 	}
 	_, _ = req(t, ts, "DELETE", path, adminTok, nil)
-	if code, _ := req(t, ts, "GET", "/api/repos", tk.Token, nil); code != http.StatusUnauthorized {
+	if code, _ := req(t, ts, "GET", "/api/v1/repos", tk.Token, nil); code != http.StatusUnauthorized {
 		t.Errorf("deleted robot's token: %d", code)
 	}
 }
@@ -380,7 +380,7 @@ func TestUI_RobotNeverSignsIn(t *testing.T) {
 		}
 	}
 	// And a bearer token never sets a session cookie.
-	resp, err := http.Get(ts.URL + "/api/repos")
+	resp, err := http.Get(ts.URL + "/api/v1/repos")
 	if err == nil {
 		resp.Body.Close()
 	}

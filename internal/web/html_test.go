@@ -312,7 +312,7 @@ func TestUI_FindingGroupsAndWaiveAllRefs(t *testing.T) {
 	if len(ovs) != 1 || ovs[0].Ref != "" || ovs[0].Fingerprint != "fp-doc" {
 		t.Fatalf("overrides = %+v, want one repo-wide", ovs)
 	}
-	_, raw := req(t, ts, "GET", "/api/repos/1", tok, nil)
+	_, raw := req(t, ts, "GET", "/api/v1/repos/1", tok, nil)
 	var detail struct {
 		Findings []struct {
 			RepoWide bool   `json:"waiver_repo_wide"`
@@ -348,7 +348,7 @@ func TestAPI_LeakWaiver(t *testing.T) {
 			FilePath: "a.py", Line: i + 1, Commit: itoa(int64(i)), Fingerprint: "fp" + itoa(int64(i)), LeakID: leak})
 	}
 	_, tok := mkUser(t, ts, "rev", "reviewer", "human")
-	path := "/api/repos/" + itoa(id) + "/overrides"
+	path := "/api/v1/repos/" + itoa(id) + "/overrides"
 	for name, body := range map[string]map[string]any{
 		"bad leak id":             {"leak_id": "LEAK", "reason": "x"},
 		"both":                    {"leak_id": leak, "fingerprint": "fp0", "reason": "x"},
@@ -373,7 +373,7 @@ func TestAPI_LeakWaiver(t *testing.T) {
 	if v, _ := mem.ResolveVerdict(ctx, id); len(v.HiddenRefs) != 0 {
 		t.Errorf("hidden after leak waiver = %v, want none", v.HiddenRefs)
 	}
-	_, raw := req(t, ts, "GET", "/api/repos/"+itoa(id), tok, nil)
+	_, raw := req(t, ts, "GET", "/api/v1/repos/"+itoa(id), tok, nil)
 	var d struct {
 		Groups []struct {
 			LeakID      string            `json:"leak_id"`

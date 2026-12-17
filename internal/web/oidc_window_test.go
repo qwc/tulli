@@ -80,7 +80,7 @@ func TestWindow_AdminEnableRefusedForStale(t *testing.T) {
 	if err := mem.DisableUser(context.Background(), uid, auth.DisabledStale, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	code, body := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/enable", uid), adminTok, nil)
+	code, body := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/enable", uid), adminTok, nil)
 	if code != http.StatusBadRequest || !strings.Contains(string(body), "comes back when they sign in") {
 		t.Errorf("enable stale = %d %s, want 400", code, body)
 	}
@@ -88,7 +88,7 @@ func TestWindow_AdminEnableRefusedForStale(t *testing.T) {
 	if _, page := getBody(t, c, ts.URL+"/users"); !strings.Contains(page, "no sign-in within the provider") {
 		t.Error("the Users page does not say why the account is disabled")
 	}
-	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/users/%d/disable", uid), adminTok, nil); code != http.StatusOK {
+	if code, _ := req(t, ts, "POST", fmt.Sprintf("/api/v1/users/%d/disable", uid), adminTok, nil); code != http.StatusOK {
 		t.Errorf("admin disable of a stale account = %d", code)
 	}
 	if a, _, _ := mem.AccountByID(context.Background(), uid); a.Disabled != auth.DisabledByAdmin {

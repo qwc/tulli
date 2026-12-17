@@ -243,7 +243,7 @@ func (s *Server) apiSessions(admin bool) handlerFunc {
 			writeErr(w, http.StatusInternalServerError, "listing sessions failed")
 			return
 		}
-		writeJSON(w, http.StatusOK, toSessionJSON(rows))
+		writeList(w, toSessionJSON(rows))
 	}
 }
 

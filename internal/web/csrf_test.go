@@ -95,7 +95,7 @@ func TestCSRF_APIWrites(t *testing.T) {
 
 	post := func(c *http.Client, hdr map[string]string) int {
 		t.Helper()
-		r, _ := http.NewRequest("POST", ts.URL+"/api/repos/1/block", bytes.NewReader(body))
+		r, _ := http.NewRequest("POST", ts.URL+"/api/v1/repos/1/block", bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		for k, v := range hdr {
 			r.Header.Set(k, v)
@@ -122,7 +122,7 @@ func TestCSRF_APIWrites(t *testing.T) {
 		t.Fatalf("bearer API write = %d, want 202", code)
 	}
 	// Reads are unaffected.
-	if code, _ := getBody(t, browser, ts.URL+"/api/repos"); code != http.StatusOK {
+	if code, _ := getBody(t, browser, ts.URL+"/api/v1/repos"); code != http.StatusOK {
 		t.Fatalf("cookie-authenticated API read = %d", code)
 	}
 }

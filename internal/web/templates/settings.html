@@ -3,7 +3,7 @@
 <h1>Settings</h1>
 <p class="muted">Changes apply from the next fetch on, without a restart. A stored value wins over the
    start value from the environment; <em>reset</em> goes back to the start value.
-   The same settings are under <code>/api/settings</code>.</p>
+   The same settings are under <code>/api/v1/settings</code>.</p>
 
 {{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
 {{if .Error}}<div class="banner err"><code>{{.ErrKey}}</code>: {{.Error}}</div>{{end}}

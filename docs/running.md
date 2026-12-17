@@ -66,7 +66,7 @@ Every setting is an environment variable; the main ones also exist as flags.
 **Runtime settings** (spec §5.3): the upstream host list, the public URLs and
 the default refresh cooldown can also be changed on a running instance, on
 the admin **Settings** page (`/settings`), through `GET/PUT/DELETE
-/api/settings/{key}`, or with `tullictl setting-set`. The env value is the
+/api/v1/settings/{key}`, or with `tullictl setting-set`. The env value is the
 start value; a stored value wins over it, and *reset* goes back to it. A
 change applies from the next fetch on, without a restart. The keys are
 `upstream_hosts`, `public_git_url`, `public_ssh_url`, `public_web_url`,
@@ -180,7 +180,7 @@ Upgrading from a version with token sign-in: existing people have no email
 yet. Give them one under **Users**, then send a set-password link.
 
 **Robots** are accounts for machines: CI jobs, mirrors, automation. Create
-them under **Robots** (`/api/robots`, `tullictl robot-create`). Each has a
+them under **Robots** (`/api/v1/robots`, `tullictl robot-create`). Each has a
 name, an owner/purpose description and a role.
 
 - **Role:** viewer by default. Admin only with an explicit confirmation (the
@@ -210,7 +210,7 @@ tullictl robot-key-add 7 ci.pub
 ```
 
 **Teams** give people a say over some repos without making them global
-reviewers. An admin creates a team under **Teams** (`/api/teams`,
+reviewers. An admin creates a team under **Teams** (`/api/v1/teams`,
 `tullictl team-create`), adds members (an email for people, the name for
 robots), and gives it repo rules: an upstream pattern with a role.
 
@@ -231,7 +231,7 @@ robots), and gives it repo rules: an upstream pattern with a role.
 - The audit log says where each decision's permission came from:
   `tulli.authz` is `global` or `team:<name>`.
 - `/triage` opens for anyone with a reviewer rule and shows only their repos.
-  The repo page (and `GET /api/repos/{id}`) lists the owning teams and
+  The repo page (and `GET /api/v1/repos/{id}`) lists the owning teams and
   whether you may decide (`can_decide`); buttons you cannot use are hidden.
 - Deleting a team deletes its rules; deleting a user drops their memberships.
 - **Routing** to a repo's owning teams (reviewer and watcher rules alike):
@@ -330,7 +330,7 @@ it is sent; a failed delivery is logged and not retried.
 ### Webhooks: Matrix, ntfy, Teams, JSON
 
 Webhooks tell other systems what tulli does. An admin adds them under
-**Webhooks** in the web UI or through the API (`/api/webhooks`, see below).
+**Webhooks** in the web UI or through the API (`/api/v1/webhooks`, see below).
 Each one gets the events it subscribes to:
 
 - `quarantine`: tulli quarantined a repository or ref (with who fetched it,
@@ -401,15 +401,15 @@ event** works before the webhook is enabled.
 
 ```sh
 # API: create, read, replace, delete
-curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/webhooks \
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/v1/webhooks \
   -d '{"name":"reviewers","format":"matrix","url":"https://matrix.example.org",
        "target":"!abc:example.org","events":["quarantine","triage.pending"],
        "secret_ref":"env:TULLI_WEBHOOK_SECRET_MATRIX"}'
-curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/webhooks/1
-curl -X PUT …/api/webhooks/1 -d '{…all fields…}'
-curl -X DELETE …/api/webhooks/1
-curl -X POST …/api/webhooks/1/test
-curl …/api/webhooks/1/deliveries
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/v1/webhooks/1
+curl -X PUT …/api/v1/webhooks/1 -d '{…all fields…}'
+curl -X DELETE …/api/v1/webhooks/1
+curl -X POST …/api/v1/webhooks/1/test
+curl …/api/v1/webhooks/1/deliveries
 ```
 
 
@@ -501,7 +501,7 @@ disable more than half of the directory accounts (with more than 5), it
 refuses and logs an error: that's a wrong base DN or filter, not an exodus.
 Each disable, enable and role change is an audit log line.
 
-**Disabling by hand.** The **Users** page (and `POST /api/users/{id}/disable`,
+**Disabling by hand.** The **Users** page (and `POST /api/v1/users/{id}/disable`,
 `/enable`) disables any account, local or directory, with the same effect. A
 manual disable sticks: neither the sync nor a sign-in undoes it. Admins cannot
 disable themselves.
@@ -564,7 +564,7 @@ echo '[{"kind":"secret","repo_id":3,"leak_id":"…"},{"kind":"secret","repo_id":
 ```
 
 `tullictl triage 'kind=secret&q=docs'` prints the queue as JSON
-(`GET /api/triage`). A real secret stays quarantined until the history that
+(`GET /api/v1/triage`). A real secret stays quarantined until the history that
 contains it is rewritten; rotating it is what makes it harmless, so say so in
 the reason.
 
@@ -597,15 +597,15 @@ Keys are never stored. A reviewer names where its key lives:
 
 ```sh
 # A local model:
-curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/ai-reviewers \
+curl -H "Authorization: Bearer $TOKEN" https://tulli.example/api/v1/ai-reviewers \
   -d '{"name":"local","provider":"openai","model":"qwen3:14b",
        "base_url":"http://ollama:11434/v1","enabled":true}'
 # Claude (key in TULLI_AI_SECRET_CLAUDE):
 curl … -d '{"name":"claude","provider":"anthropic",
             "secret_ref":"env:TULLI_AI_SECRET_CLAUDE","daily_budget":200}'
-curl -X POST …/api/ai-reviewers/1/test        # review a sample, store nothing
-curl -X PUT …/api/ai-reviewers/1 -d '{…all fields…}'
-curl -X DELETE …/api/ai-reviewers/1
+curl -X POST …/api/v1/ai-reviewers/1/test        # review a sample, store nothing
+curl -X PUT …/api/v1/ai-reviewers/1 -d '{…all fields…}'
+curl -X DELETE …/api/v1/ai-reviewers/1
 ```
 
 After each scan, every open MEDIUM or HIGH secret without a review is
@@ -615,8 +615,8 @@ hours. A wrong key, a refusal or an answer that does not match the schema
 fails at once. A reviewer can ask for a review, or a fresh one:
 
 ```sh
-curl -X POST …/api/repos/3/ai-reviews -d '{"leak_id":"…"}'   # or "fingerprint"
-curl …/api/repos/3/ai-reviews                               # results
+curl -X POST …/api/v1/repos/3/ai-reviews -d '{"leak_id":"…"}'   # or "fingerprint"
+curl …/api/v1/repos/3/ai-reviews                               # results
 ```
 
 On the repo page and in `/triage`, each reviewed secret shows a badge such
@@ -647,7 +647,7 @@ tullictl ai-waive test fixtures with placeholder keys < summary.json
 ```
 
 **Automatic waivers (off by default).** An admin may let the AI waive within
-*auto-waive rules* (under **AI**, *auto-waive rules*; `/api/ai-waive-rules`;
+*auto-waive rules* (under **AI**, *auto-waive rules*; `/api/v1/ai-waive-rules`;
 `tullictl ai-waive-rule-create`). A rule names gitleaks rule IDs (no
 wildcards), path classes (`code` only if you list it), a minimum confidence
 (0.80 to 1.00, default 0.95) and a daily limit (default 20 secrets). It
@@ -691,7 +691,7 @@ gitleaks.
 
 | Who | UI | CLI | API |
 |---|---|---|---|
-| reviewer | *Rescan full history* on the repo page | `tullictl rescan <repo>` | `POST /api/repos/{id}/rescan` |
+| reviewer | *Rescan full history* on the repo page | `tullictl rescan <repo>` | `POST /api/v1/repos/{id}/rescan` |
 
 - Waivers stay: they are keyed by the finding or the secret, both stable.
 - A finding the scanner no longer reports goes away, and so does the block it

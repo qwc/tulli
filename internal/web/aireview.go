@@ -59,6 +59,7 @@ func (j aiReviewerJSON) reviewer(id int64) aireview.Reviewer {
 }
 
 type aiReviewJSON struct {
+	ID            int64      `json:"id"`
 	Key           string     `json:"key"`
 	State         string     `json:"state"`
 	Suggestion    string     `json:"suggestion,omitempty"`
@@ -74,7 +75,7 @@ type aiReviewJSON struct {
 }
 
 func toAIReviewJSON(r aireview.Review) aiReviewJSON {
-	out := aiReviewJSON{Key: r.Key, State: r.State, Suggestion: r.Suggestion, Rationale: r.Rationale,
+	out := aiReviewJSON{ID: r.ID, Key: r.Key, State: r.State, Suggestion: r.Suggestion, Rationale: r.Rationale,
 		Reviewer: r.Reviewer, ReviewerID: r.ReviewerID, PromptVersion: r.PromptVersion, Attempts: r.Attempts,
 		LastError: r.LastError, QueuedAt: r.QueuedAt.UTC(), FinishedAt: optTime(r.FinishedAt)}
 	if r.Suggestion != "" {
@@ -148,7 +149,7 @@ func (s *Server) apiAIReviewersList(w http.ResponseWriter, r *http.Request, _ au
 	for i, rv := range list {
 		out[i] = toAIReviewerJSON(rv)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writeList(w, out)
 }
 
 func (s *Server) aiReviewerFromPath(w http.ResponseWriter, r *http.Request) (aireview.Reviewer, bool) {
@@ -190,7 +191,7 @@ func (s *Server) apiAIReviewerCreate(w http.ResponseWriter, r *http.Request, me 
 		writeErr(w, code, err.Error())
 		return
 	}
-	w.Header().Set("Location", "/api/ai-reviewers/"+strconv.FormatInt(saved.ID, 10))
+	w.Header().Set("Location", "/api/v1/ai-reviewers/"+strconv.FormatInt(saved.ID, 10))
 	writeJSON(w, http.StatusCreated, toAIReviewerJSON(saved))
 }
 
@@ -273,6 +274,10 @@ func (s *Server) apiAIReviewsList(w http.ResponseWriter, r *http.Request, _ auth
 		writeErr(w, http.StatusNotFound, "no such repo")
 		return
 	}
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
 	list, err := s.aiStore.ListAIReviews(r.Context(), repoID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list AI reviews failed")
@@ -282,7 +287,7 @@ func (s *Server) apiAIReviewsList(w http.ResponseWriter, r *http.Request, _ auth
 	for i, rv := range list {
 		out[i] = toAIReviewJSON(rv)
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, p, out, func(a aiReviewJSON) int64 { return a.ID }, false)
 }
 
 // applyAIReviewRequest queues a review of one finding group now, or a

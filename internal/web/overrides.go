@@ -67,6 +67,10 @@ func (s *Server) apiListOverrides(w http.ResponseWriter, r *http.Request, _ auth
 	if !ok {
 		return
 	}
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
 	ovs, err := s.store.OverridesForRepo(r.Context(), repoID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list failed")
@@ -80,7 +84,7 @@ func (s *Server) apiListOverrides(w http.ResponseWriter, r *http.Request, _ auth
 		}
 		out = append(out, toOverrideJSON(o))
 	}
-	writeJSON(w, http.StatusOK, out)
+	writePage(w, p, out, func(o overrideJSON) int64 { return o.ID }, false)
 }
 
 func (s *Server) apiGetOverride(w http.ResponseWriter, r *http.Request, _ auth.Identity) {

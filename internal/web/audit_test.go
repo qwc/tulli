@@ -60,7 +60,7 @@ func TestAudit_SignInAndReviewerActions(t *testing.T) {
 	resp.Body.Close()
 
 	// A block through the API.
-	if code, body := req(t, ts, "POST", "/api/repos/1/block", adminTok, map[string]any{"ref": "refs/heads/main", "reason": "malware"}); code >= 300 {
+	if code, body := req(t, ts, "POST", "/api/v1/repos/1/block", adminTok, map[string]any{"ref": "refs/heads/main", "reason": "malware"}); code >= 300 {
 		t.Fatalf("block: %d %s", code, body)
 	}
 

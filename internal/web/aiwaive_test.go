@@ -19,10 +19,10 @@ var fixturesRule = map[string]any{"name": "fixtures", "rule_ids": []string{"gene
 func TestAPI_AIWaiveRulesCRUD(t *testing.T) {
 	ts, _, _, buf := newAIAPI(t)
 	_, revTok := mkUser(t, ts, "rita", "reviewer", "human")
-	if code, _ := req(t, ts, "GET", "/api/ai-waive-rules", revTok, nil); code != http.StatusForbidden {
+	if code, _ := req(t, ts, "GET", "/api/v1/ai-waive-rules", revTok, nil); code != http.StatusForbidden {
 		t.Errorf("reviewer list: %d", code)
 	}
-	code, body := req(t, ts, "POST", "/api/ai-waive-rules", adminTok, fixturesRule)
+	code, body := req(t, ts, "POST", "/api/v1/ai-waive-rules", adminTok, fixturesRule)
 	var r struct {
 		ID            int64    `json:"id"`
 		Name          string   `json:"name"`
@@ -35,8 +35,8 @@ func TestAPI_AIWaiveRulesCRUD(t *testing.T) {
 	if code != http.StatusCreated || r.ID == 0 || r.MinConfidence != 0.95 || r.DailyLimit != 20 || r.Enabled {
 		t.Fatalf("create: %d %s", code, body)
 	}
-	path := fmt.Sprintf("/api/ai-waive-rules/%d", r.ID)
-	if code, _ := req(t, ts, "POST", "/api/ai-waive-rules", adminTok, fixturesRule); code != http.StatusConflict {
+	path := fmt.Sprintf("/api/v1/ai-waive-rules/%d", r.ID)
+	if code, _ := req(t, ts, "POST", "/api/v1/ai-waive-rules", adminTok, fixturesRule); code != http.StatusConflict {
 		t.Errorf("duplicate: %d", code)
 	}
 	for name, body := range map[string]map[string]any{
@@ -44,7 +44,7 @@ func TestAPI_AIWaiveRulesCRUD(t *testing.T) {
 		"no classes":    {"name": "w", "rule_ids": []string{"x"}},
 		"low threshold": {"name": "w", "rule_ids": []string{"x"}, "path_classes": []string{"test"}, "min_confidence": 0.5},
 	} {
-		if code, _ := req(t, ts, "POST", "/api/ai-waive-rules", adminTok, body); code != http.StatusBadRequest {
+		if code, _ := req(t, ts, "POST", "/api/v1/ai-waive-rules", adminTok, body); code != http.StatusBadRequest {
 			t.Errorf("%s: %d", name, code)
 		}
 	}
@@ -57,7 +57,7 @@ func TestAPI_AIWaiveRulesCRUD(t *testing.T) {
 		!strings.Contains(string(body), fmt.Sprintf(`"id":%d`, r.ID)) {
 		t.Errorf("get: %d %s", code, body)
 	}
-	if code, _ := req(t, ts, "PUT", "/api/ai-waive-rules/999", adminTok, put); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "PUT", "/api/v1/ai-waive-rules/999", adminTok, put); code != http.StatusNotFound {
 		t.Errorf("put missing: %d", code)
 	}
 	if code, _ := req(t, ts, "DELETE", path, adminTok, nil); code != http.StatusNoContent {
@@ -91,23 +91,23 @@ func TestAPI_AIAutoWaiveEndToEnd(t *testing.T) {
 	for k, v := range localReviewer {
 		on[k] = v
 	}
-	if code, body := req(t, ts, "POST", "/api/ai-reviewers", adminTok, on); code != http.StatusCreated {
+	if code, body := req(t, ts, "POST", "/api/v1/ai-reviewers", adminTok, on); code != http.StatusCreated {
 		t.Fatalf("reviewer: %d %s", code, body)
 	}
 	rule := map[string]any{"enabled": true, "min_confidence": 0.9}
 	for k, v := range fixturesRule {
 		rule[k] = v
 	}
-	if code, body := req(t, ts, "POST", "/api/ai-waive-rules", adminTok, rule); code != http.StatusCreated {
+	if code, body := req(t, ts, "POST", "/api/v1/ai-waive-rules", adminTok, rule); code != http.StatusCreated {
 		t.Fatalf("rule: %d %s", code, body)
 	}
-	reviewPath := fmt.Sprintf("/api/repos/%d/ai-reviews", repo)
+	reviewPath := fmt.Sprintf("/api/v1/repos/%d/ai-reviews", repo)
 	if code, body := req(t, ts, "POST", reviewPath, adminTok, map[string]string{"leak_id": leak}); code != http.StatusAccepted {
 		t.Fatalf("request: %d %s", code, body)
 	}
 	w.RunOnce(ctx) // the fake model answers likely_false_positive 0.93
 
-	code, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d/overrides?by=ai", repo), adminTok, nil)
+	code, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d/overrides?by=ai", repo), adminTok, nil)
 	var ovs []struct {
 		ID           int64  `json:"id"`
 		Ref          string `json:"ref"`
@@ -115,11 +115,11 @@ func TestAPI_AIAutoWaiveEndToEnd(t *testing.T) {
 		AI           bool   `json:"ai"`
 		AutoWaiverID int64  `json:"auto_waiver_id"`
 	}
-	_ = json.Unmarshal(body, &ovs)
+	_ = json.Unmarshal(items(t, body), &ovs)
 	if code != http.StatusOK || len(ovs) != 1 || !ovs[0].AI || ovs[0].Ref != "refs/heads/main" || ovs[0].Actor != "ai:openai/llama3.1:8b" || ovs[0].AutoWaiverID == 0 {
 		t.Fatalf("AI overrides: %d %s", code, body)
 	}
-	if code, body := req(t, ts, "GET", fmt.Sprintf("/api/ai-auto-waivers?repo=%d", repo), adminTok, nil); code != http.StatusOK ||
+	if code, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/ai-auto-waivers?repo=%d", repo), adminTok, nil); code != http.StatusOK ||
 		!strings.Contains(string(body), `"rule_name":"fixtures"`) || !strings.Contains(string(body), leak) {
 		t.Errorf("auto waivers: %d %s", code, body)
 	}
@@ -129,7 +129,7 @@ func TestAPI_AIAutoWaiveEndToEnd(t *testing.T) {
 
 	// A person named like the AI writes an ordinary waiver.
 	_, _ = mem.PutOverride(ctx, repo, "refs/heads/dev", "fp-other", "looks like a test", "ai:openai/llama3.1:8b")
-	if _, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d/overrides?by=ai", repo), adminTok, nil); strings.Count(string(body), `"id"`) != 1 {
+	if _, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d/overrides?by=ai", repo), adminTok, nil); strings.Count(string(body), `"id"`) != 1 {
 		t.Errorf("a human waiver taken for the AI's: %s", body)
 	}
 
@@ -145,14 +145,14 @@ func TestAPI_AIAutoWaiveEndToEnd(t *testing.T) {
 	}
 
 	// Removing it brings the finding back for good.
-	if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/repos/%d/overrides/%d", repo, ovs[0].ID), adminTok, nil); code != http.StatusNoContent {
+	if code, _ := req(t, ts, "DELETE", fmt.Sprintf("/api/v1/repos/%d/overrides/%d", repo, ovs[0].ID), adminTok, nil); code != http.StatusNoContent {
 		t.Fatalf("delete: %d", code)
 	}
 	if code, body := req(t, ts, "POST", reviewPath, adminTok, map[string]string{"leak_id": leak}); code != http.StatusAccepted {
 		t.Fatalf("request again: %d %s", code, body)
 	}
 	w.RunOnce(ctx)
-	if _, body := req(t, ts, "GET", fmt.Sprintf("/api/repos/%d/overrides?by=ai", repo), adminTok, nil); string(body) != "[]\n" && string(body) != "[]" {
+	if _, body := req(t, ts, "GET", fmt.Sprintf("/api/v1/repos/%d/overrides?by=ai", repo), adminTok, nil); string(items(t, body)) != "[]" {
 		t.Errorf("waived again after removal: %s", body)
 	}
 }

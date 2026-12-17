@@ -57,12 +57,12 @@ func TestAPI_Rescan(t *testing.T) {
 	id, _ := mem.UpsertRepo(context.Background(), "https://h/o/r", "/m/r.git")
 	_, viewer := mkUser(t, ts, "vic", "viewer", "human")
 	_, rev := mkUser(t, ts, "rae", "reviewer", "human")
-	path := "/api/repos/" + itoa(id) + "/rescan"
+	path := "/api/v1/repos/" + itoa(id) + "/rescan"
 
 	if code, _ := req(t, ts, "POST", path, viewer, nil); code != http.StatusForbidden {
 		t.Errorf("viewer rescan = %d, want 403", code)
 	}
-	if code, _ := req(t, ts, "POST", "/api/repos/999/rescan", rev, nil); code != http.StatusNotFound {
+	if code, _ := req(t, ts, "POST", "/api/v1/repos/999/rescan", rev, nil); code != http.StatusNotFound {
 		t.Errorf("unknown repo = %d, want 404", code)
 	}
 	code, body := req(t, ts, "POST", path, rev, nil)
@@ -72,13 +72,13 @@ func TestAPI_Rescan(t *testing.T) {
 	if code, body := req(t, ts, "POST", path, rev, nil); code != http.StatusAccepted || !strings.Contains(string(body), `"queued":false`) {
 		t.Errorf("second rescan = %d %s, want 202 queued:false (idempotent)", code, body)
 	}
-	if _, body := req(t, ts, "GET", "/api/repos/"+itoa(id), rev, nil); !strings.Contains(string(body), `"rescan_pending":true`) {
+	if _, body := req(t, ts, "GET", "/api/v1/repos/"+itoa(id), rev, nil); !strings.Contains(string(body), `"rescan_pending":true`) {
 		t.Errorf("repo API lacks rescan_pending: %s", body)
 	}
 
 	ts2, mem2 := newRescanAPI(t, nil)
 	id2, _ := mem2.UpsertRepo(context.Background(), "https://h/o/r", "/m/r.git")
-	if code, _ := req(t, ts2, "POST", "/api/repos/"+itoa(id2)+"/rescan", adminTok, nil); code != http.StatusServiceUnavailable {
+	if code, _ := req(t, ts2, "POST", "/api/v1/repos/"+itoa(id2)+"/rescan", adminTok, nil); code != http.StatusServiceUnavailable {
 		t.Errorf("without a rescanner = %d, want 503", code)
 	}
 }

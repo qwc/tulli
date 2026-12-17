@@ -110,11 +110,11 @@ func main() {
 	var err error
 	switch os.Args[1] {
 	case "repos":
-		err = c.get("/api/repos")
+		err = c.get("/api/v1/repos")
 	case "repo":
-		err = needN(args, 1, "repo <id>", func() error { return c.get("/api/repos/" + args[0]) })
+		err = needN(args, 1, "repo <id>", func() error { return c.get("/api/v1/repos/" + args[0]) })
 	case "repo-rm":
-		err = needN(args, 1, "repo-rm <id>", func() error { return c.del("/api/repos/" + args[0]) })
+		err = needN(args, 1, "repo-rm <id>", func() error { return c.del("/api/v1/repos/" + args[0]) })
 	case "block":
 		err = blockCmd(c, args, "block")
 	case "unblock":
@@ -130,11 +130,11 @@ func main() {
 				body["email"] = args[2]
 				body["name"] = strings.Join(args[3:], " ")
 			}
-			return c.post("/api/users", body)
+			return c.post("/api/v1/users", body)
 		})
 	case "password-link":
 		err = needN(args, 1, "password-link <userID>", func() error {
-			return c.post("/api/users/"+args[0]+"/password-link", nil)
+			return c.post("/api/v1/users/"+args[0]+"/password-link", nil)
 		})
 	case "token-create": // admin: a token for any user (robots have no other way)
 		err = needN(args, 3, "token-create <userID> <name> <scopes> [days]", func() error {
@@ -142,31 +142,31 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.post("/api/users/"+args[0]+"/tokens", body)
+			return c.post("/api/v1/users/"+args[0]+"/tokens", body)
 		})
 	case "tokens":
-		err = c.get("/api/tokens")
+		err = c.get("/api/v1/tokens")
 	case "token-new":
 		err = needN(args, 2, "token-new <name> <scopes> [days]", func() error {
 			body, err := tokenBody(args)
 			if err != nil {
 				return err
 			}
-			return c.post("/api/tokens", body)
+			return c.post("/api/v1/tokens", body)
 		})
 	case "token-revoke":
-		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/tokens/" + args[0]) })
+		err = needN(args, 1, "token-revoke <tokenID>", func() error { return c.del("/api/v1/tokens/" + args[0]) })
 	case "refresh":
-		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/refresh", nil) })
+		err = needN(args, 1, "refresh <repoID>", func() error { return c.post("/api/v1/repos/"+args[0]+"/refresh", nil) })
 	case "triage":
 		q := ""
 		if len(args) > 0 {
 			q = "?" + strings.TrimPrefix(args[0], "?")
 		}
-		err = c.get("/api/triage" + q)
+		err = c.get("/api/v1/triage" + q)
 	case "triage-decide":
 		err = needN(args, 2, "triage-decide <triageID> <accept|dismiss|quarantine> [note...]", func() error {
-			return c.post("/api/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
+			return c.post("/api/v1/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
 		})
 	case "triage-bulk":
 		err = needN(args, 1, "triage-bulk <waive|confirm|accept|dismiss|quarantine> [reason...] < items.json", func() error {
@@ -174,49 +174,49 @@ func main() {
 			if err := json.NewDecoder(os.Stdin).Decode(&items); err != nil {
 				return fmt.Errorf("items on stdin: a JSON array like [{\"kind\":\"secret\",\"repo_id\":1,\"leak_id\":\"…\"},{\"kind\":\"cve\",\"id\":7}]: %w", err)
 			}
-			return c.post("/api/triage/bulk", map[string]any{"decision": args[0], "reason": strings.Join(args[1:], " "), "items": items})
+			return c.post("/api/v1/triage/bulk", map[string]any{"decision": args[0], "reason": strings.Join(args[1:], " "), "items": items})
 		})
 	case "confirm":
 		err = needN(args, 3, "confirm <repoID> <leak_id|fingerprint> <reason...>", func() error {
-			return c.post("/api/repos/"+args[0]+"/acks", findingTarget(args[1], map[string]any{"reason": strings.Join(args[2:], " ")}))
+			return c.post("/api/v1/repos/"+args[0]+"/acks", findingTarget(args[1], map[string]any{"reason": strings.Join(args[2:], " ")}))
 		})
 	case "confirm-undo":
-		err = needN(args, 2, "confirm-undo <repoID> <ackID>", func() error { return c.del("/api/repos/" + args[0] + "/acks/" + args[1]) })
+		err = needN(args, 2, "confirm-undo <repoID> <ackID>", func() error { return c.del("/api/v1/repos/" + args[0] + "/acks/" + args[1]) })
 	case "overrides":
-		err = needN(args, 1, "overrides <repoID>", func() error { return c.get("/api/repos/" + args[0] + "/overrides") })
+		err = needN(args, 1, "overrides <repoID>", func() error { return c.get("/api/v1/repos/" + args[0] + "/overrides") })
 	case "override-rm":
-		err = needN(args, 2, "override-rm <repoID> <overrideID>", func() error { return c.del("/api/repos/" + args[0] + "/overrides/" + args[1]) })
+		err = needN(args, 2, "override-rm <repoID> <overrideID>", func() error { return c.del("/api/v1/repos/" + args[0] + "/overrides/" + args[1]) })
 	case "rescan":
-		err = needN(args, 1, "rescan <repoID>", func() error { return c.post("/api/repos/"+args[0]+"/rescan", nil) })
+		err = needN(args, 1, "rescan <repoID>", func() error { return c.post("/api/v1/repos/"+args[0]+"/rescan", nil) })
 	case "update-approve", "update-reject", "update-promote-now":
 		err = updateCmd(c, args, strings.TrimPrefix(os.Args[1], "update-"))
 	case "cooldown":
 		err = needN(args, 2, "cooldown <repoID> <duration|default>", func() error {
-			return c.do(http.MethodPut, "/api/repos/"+args[0]+"/cooldown", map[string]any{"cooldown": args[1]})
+			return c.do(http.MethodPut, "/api/v1/repos/"+args[0]+"/cooldown", map[string]any{"cooldown": args[1]})
 		})
 	case "settings":
-		err = c.get("/api/settings")
+		err = c.get("/api/v1/settings")
 	case "setting":
-		err = needN(args, 1, "setting <key>", func() error { return c.get("/api/settings/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "setting <key>", func() error { return c.get("/api/v1/settings/" + url.PathEscape(args[0])) })
 	case "setting-set":
 		if len(args) < 2 {
 			err = fmt.Errorf("setting-set <key> <value...>")
 			break
 		}
-		err = c.do(http.MethodPut, "/api/settings/"+url.PathEscape(args[0]), map[string]any{"value": settingValue(args[1:])})
+		err = c.do(http.MethodPut, "/api/v1/settings/"+url.PathEscape(args[0]), map[string]any{"value": settingValue(args[1:])})
 	case "setting-reset":
-		err = needN(args, 1, "setting-reset <key>", func() error { return c.del("/api/settings/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "setting-reset <key>", func() error { return c.del("/api/v1/settings/" + url.PathEscape(args[0])) })
 	case "oidc-providers":
-		err = c.get("/api/oidc-providers")
+		err = c.get("/api/v1/oidc-providers")
 	case "oidc-provider":
-		err = needN(args, 1, "oidc-provider <id>", func() error { return c.get("/api/oidc-providers/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "oidc-provider <id>", func() error { return c.get("/api/v1/oidc-providers/" + url.PathEscape(args[0])) })
 	case "oidc-provider-create":
 		err = needN(args, 1, "oidc-provider-create <file.json|->", func() error {
 			body, err := readJSONArg(args[0])
 			if err != nil {
 				return err
 			}
-			return c.post("/api/oidc-providers", body)
+			return c.post("/api/v1/oidc-providers", body)
 		})
 	case "oidc-provider-set":
 		err = needN(args, 2, "oidc-provider-set <id> <file.json|->", func() error {
@@ -224,7 +224,7 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.do(http.MethodPut, "/api/oidc-providers/"+url.PathEscape(args[0]), body)
+			return c.do(http.MethodPut, "/api/v1/oidc-providers/"+url.PathEscape(args[0]), body)
 		})
 	case "sso-link":
 		err = needN(args, 2, "sso-link <user-id> <provider-id>", func() error {
@@ -232,27 +232,27 @@ func main() {
 			if err != nil {
 				return fmt.Errorf("provider id: %w", err)
 			}
-			return c.do(http.MethodPut, "/api/users/"+url.PathEscape(args[0])+"/sso-link", map[string]int64{"provider_id": pid})
+			return c.do(http.MethodPut, "/api/v1/users/"+url.PathEscape(args[0])+"/sso-link", map[string]int64{"provider_id": pid})
 		})
 	case "sso-link-show":
-		err = needN(args, 1, "sso-link-show <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
+		err = needN(args, 1, "sso-link-show <user-id>", func() error { return c.get("/api/v1/users/" + url.PathEscape(args[0]) + "/sso-link") })
 	case "sso-link-rm":
-		err = needN(args, 1, "sso-link-rm <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/sso-link") })
+		err = needN(args, 1, "sso-link-rm <user-id>", func() error { return c.del("/api/v1/users/" + url.PathEscape(args[0]) + "/sso-link") })
 	case "totp":
-		err = needN(args, 1, "totp <user-id>", func() error { return c.get("/api/users/" + url.PathEscape(args[0]) + "/totp") })
+		err = needN(args, 1, "totp <user-id>", func() error { return c.get("/api/v1/users/" + url.PathEscape(args[0]) + "/totp") })
 	case "totp-reset":
-		err = needN(args, 1, "totp-reset <user-id>", func() error { return c.del("/api/users/" + url.PathEscape(args[0]) + "/totp") })
+		err = needN(args, 1, "totp-reset <user-id>", func() error { return c.del("/api/v1/users/" + url.PathEscape(args[0]) + "/totp") })
 	case "ai-reviewers":
-		err = c.get("/api/ai-reviewers")
+		err = c.get("/api/v1/ai-reviewers")
 	case "ai-reviewer":
-		err = needN(args, 1, "ai-reviewer <id>", func() error { return c.get("/api/ai-reviewers/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "ai-reviewer <id>", func() error { return c.get("/api/v1/ai-reviewers/" + url.PathEscape(args[0])) })
 	case "ai-reviewer-create":
 		err = needN(args, 1, "ai-reviewer-create <file.json|->", func() error {
 			body, err := readJSONArg(args[0])
 			if err != nil {
 				return err
 			}
-			return c.post("/api/ai-reviewers", body)
+			return c.post("/api/v1/ai-reviewers", body)
 		})
 	case "ai-reviewer-set":
 		err = needN(args, 2, "ai-reviewer-set <id> <file.json|->", func() error {
@@ -260,17 +260,17 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.do(http.MethodPut, "/api/ai-reviewers/"+url.PathEscape(args[0]), body)
+			return c.do(http.MethodPut, "/api/v1/ai-reviewers/"+url.PathEscape(args[0]), body)
 		})
 	case "ai-reviewer-rm":
-		err = needN(args, 1, "ai-reviewer-rm <id>", func() error { return c.del("/api/ai-reviewers/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "ai-reviewer-rm <id>", func() error { return c.del("/api/v1/ai-reviewers/" + url.PathEscape(args[0])) })
 	case "ai-reviewer-test":
-		err = needN(args, 1, "ai-reviewer-test <id>", func() error { return c.post("/api/ai-reviewers/"+url.PathEscape(args[0])+"/test", nil) })
+		err = needN(args, 1, "ai-reviewer-test <id>", func() error { return c.post("/api/v1/ai-reviewers/"+url.PathEscape(args[0])+"/test", nil) })
 	case "ai-reviews":
-		err = needN(args, 1, "ai-reviews <repoID>", func() error { return c.get("/api/repos/" + url.PathEscape(args[0]) + "/ai-reviews") })
+		err = needN(args, 1, "ai-reviews <repoID>", func() error { return c.get("/api/v1/repos/" + url.PathEscape(args[0]) + "/ai-reviews") })
 	case "ai-review":
 		err = needN(args, 2, "ai-review <repoID> <leak_id|fingerprint>", func() error {
-			return c.post("/api/repos/"+url.PathEscape(args[0])+"/ai-reviews", findingTarget(args[1], map[string]any{}))
+			return c.post("/api/v1/repos/"+url.PathEscape(args[0])+"/ai-reviews", findingTarget(args[1], map[string]any{}))
 		})
 	case "ai-summary":
 		var items []map[string]any
@@ -278,20 +278,20 @@ func main() {
 			err = fmt.Errorf("items on stdin: a JSON array like [{\"kind\":\"secret\",\"repo_id\":1,\"leak_id\":\"…\"}]: %w", err)
 			break
 		}
-		err = c.post("/api/triage/ai-summary", map[string]any{"items": items})
+		err = c.post("/api/v1/triage/ai-summary", map[string]any{"items": items})
 	case "ai-waive":
 		err = needN(args, 1, "ai-waive <reason...> < summary.json", func() error { return aiWaive(c, strings.Join(args, " ")) })
 	case "ai-waive-rules":
-		err = c.get("/api/ai-waive-rules")
+		err = c.get("/api/v1/ai-waive-rules")
 	case "ai-waive-rule":
-		err = needN(args, 1, "ai-waive-rule <id>", func() error { return c.get("/api/ai-waive-rules/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "ai-waive-rule <id>", func() error { return c.get("/api/v1/ai-waive-rules/" + url.PathEscape(args[0])) })
 	case "ai-waive-rule-create":
 		err = needN(args, 1, "ai-waive-rule-create <file.json|->", func() error {
 			body, err := readJSONArg(args[0])
 			if err != nil {
 				return err
 			}
-			return c.post("/api/ai-waive-rules", body)
+			return c.post("/api/v1/ai-waive-rules", body)
 		})
 	case "ai-waive-rule-set":
 		err = needN(args, 2, "ai-waive-rule-set <id> <file.json|->", func() error {
@@ -299,18 +299,18 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.do(http.MethodPut, "/api/ai-waive-rules/"+url.PathEscape(args[0]), body)
+			return c.do(http.MethodPut, "/api/v1/ai-waive-rules/"+url.PathEscape(args[0]), body)
 		})
 	case "ai-waive-rule-rm":
-		err = needN(args, 1, "ai-waive-rule-rm <id>", func() error { return c.del("/api/ai-waive-rules/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "ai-waive-rule-rm <id>", func() error { return c.del("/api/v1/ai-waive-rules/" + url.PathEscape(args[0])) })
 	case "ai-auto-waivers":
 		q := ""
 		if len(args) > 0 {
 			q = "?repo=" + url.QueryEscape(args[0])
 		}
-		err = c.get("/api/ai-auto-waivers" + q)
+		err = c.get("/api/v1/ai-auto-waivers" + q)
 	case "robots":
-		err = c.get("/api/robots")
+		err = c.get("/api/v1/robots")
 	case "robot":
 		err = needN(args, 1, "robot <id>", func() error { return c.get(robotPath(args[0])) })
 	case "robot-create":
@@ -319,7 +319,7 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.post("/api/robots", body)
+			return c.post("/api/v1/robots", body)
 		})
 	case "robot-set":
 		err = needN(args, 2, "robot-set <id> <file.json|->", func() error {
@@ -382,7 +382,7 @@ func main() {
 			return c.del(robotPath(args[0]) + "/keys/" + url.PathEscape(args[1]))
 		})
 	case "teams":
-		err = c.get("/api/teams")
+		err = c.get("/api/v1/teams")
 	case "team":
 		err = needN(args, 1, "team <id>", func() error { return c.get(teamPath(args[0])) })
 	case "team-create":
@@ -391,7 +391,7 @@ func main() {
 			if err != nil {
 				return err
 			}
-			return c.post("/api/teams", body)
+			return c.post("/api/v1/teams", body)
 		})
 	case "team-set":
 		err = needN(args, 2, "team-set <id> <file.json|->", func() error {
@@ -408,14 +408,14 @@ func main() {
 		if len(args) > 0 {
 			q = "?team=" + url.QueryEscape(args[0])
 		}
-		err = c.get("/api/repo-rules" + q)
+		err = c.get("/api/v1/repo-rules" + q)
 	case "repo-rule-create":
 		err = needN(args, 3, "repo-rule-create <team-id> <pattern> <reviewer|watcher>", func() error {
 			team, err := strconv.ParseInt(args[0], 10, 64)
 			if err != nil {
 				return fmt.Errorf("team id: %w", err)
 			}
-			return c.post("/api/repo-rules", map[string]any{"team_id": team, "pattern": args[1], "role": args[2]})
+			return c.post("/api/v1/repo-rules", map[string]any{"team_id": team, "pattern": args[1], "role": args[2]})
 		})
 	case "repo-rule-set":
 		err = needN(args, 4, "repo-rule-set <id> <team-id> <pattern> <reviewer|watcher>", func() error {
@@ -423,12 +423,12 @@ func main() {
 			if err != nil {
 				return fmt.Errorf("team id: %w", err)
 			}
-			return c.do(http.MethodPut, "/api/repo-rules/"+url.PathEscape(args[0]), map[string]any{"team_id": team, "pattern": args[2], "role": args[3]})
+			return c.do(http.MethodPut, "/api/v1/repo-rules/"+url.PathEscape(args[0]), map[string]any{"team_id": team, "pattern": args[2], "role": args[3]})
 		})
 	case "repo-rule-rm":
-		err = needN(args, 1, "repo-rule-rm <id>", func() error { return c.del("/api/repo-rules/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "repo-rule-rm <id>", func() error { return c.del("/api/v1/repo-rules/" + url.PathEscape(args[0])) })
 	case "oidc-provider-rm":
-		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/oidc-providers/" + url.PathEscape(args[0])) })
+		err = needN(args, 1, "oidc-provider-rm <id>", func() error { return c.del("/api/v1/oidc-providers/" + url.PathEscape(args[0])) })
 	default:
 		usage()
 		os.Exit(2)
@@ -458,12 +458,12 @@ func aiWaive(c *client, reason string) error {
 	if len(sum.Ref) == 0 {
 		return fmt.Errorf("summary on stdin has no ai_summary")
 	}
-	return c.post("/api/triage/bulk", map[string]any{"decision": "waive", "reason": reason, "items": sum.Items, "ai_summary": sum.Ref})
+	return c.post("/api/v1/triage/bulk", map[string]any{"decision": "waive", "reason": reason, "items": sum.Items, "ai_summary": sum.Ref})
 }
 
-func robotPath(id string) string { return "/api/robots/" + url.PathEscape(id) }
+func robotPath(id string) string { return "/api/v1/robots/" + url.PathEscape(id) }
 
-func teamPath(id string) string { return "/api/teams/" + url.PathEscape(id) }
+func teamPath(id string) string { return "/api/v1/teams/" + url.PathEscape(id) }
 
 func readJSONArg(path string) (json.RawMessage, error) {
 	var b []byte
@@ -503,7 +503,7 @@ func blockCmd(c *client, args []string, verb string) error {
 	if len(args) < 3 {
 		return fmt.Errorf("%s <repoID> <ref|-> <reason...>", verb)
 	}
-	return c.post(fmt.Sprintf("/api/repos/%s/%s", args[0], verb), map[string]any{
+	return c.post(fmt.Sprintf("/api/v1/repos/%s/%s", args[0], verb), map[string]any{
 		"ref":    refArg(args[1]),
 		"reason": strings.Join(args[2:], " "),
 	})
@@ -513,7 +513,7 @@ func overrideCmd(c *client, args []string) error {
 	if len(args) < 4 {
 		return fmt.Errorf("override <repoID> <ref|-> <fingerprint|leak_id> <reason...>")
 	}
-	return c.post(fmt.Sprintf("/api/repos/%s/overrides", args[0]), findingTarget(args[2], map[string]any{
+	return c.post(fmt.Sprintf("/api/v1/repos/%s/overrides", args[0]), findingTarget(args[2], map[string]any{
 		"ref":    refArg(args[1]),
 		"reason": strings.Join(args[3:], " "),
 	}))
@@ -539,7 +539,7 @@ func updateCmd(c *client, args []string, action string) error {
 	if len(args) < 3 {
 		return fmt.Errorf("update-%s <repoID> <updateID> <reason...>", action)
 	}
-	return c.post(fmt.Sprintf("/api/repos/%s/updates/%s/%s", args[0], args[1], action), map[string]any{
+	return c.post(fmt.Sprintf("/api/v1/repos/%s/updates/%s/%s", args[0], args[1], action), map[string]any{
 		"reason": strings.Join(args[2:], " "),
 	})
 }
@@ -564,24 +564,62 @@ type client struct {
 	token string
 }
 
-func (c *client) get(path string) error { return c.do(http.MethodGet, path, nil) }
+// get prints a GET response. For a paged list it follows next_cursor and
+// prints all items as one list.
+func (c *client) get(path string) error {
+	var all []json.RawMessage
+	for page := path; ; {
+		raw, err := c.call(http.MethodGet, page, nil)
+		if err != nil {
+			fmt.Println(pretty(raw))
+			return err
+		}
+		var l struct {
+			Items      []json.RawMessage `json:"items"`
+			NextCursor *string           `json:"next_cursor"`
+		}
+		if json.Unmarshal(raw, &l) != nil || l.Items == nil || (l.NextCursor == nil && all == nil) {
+			fmt.Println(pretty(raw)) // not a paged list, or a single page
+			return nil
+		}
+		all = append(all, l.Items...)
+		if l.NextCursor == nil {
+			out, _ := json.Marshal(map[string]any{"items": all, "next_cursor": nil})
+			fmt.Println(pretty(out))
+			return nil
+		}
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		page = path + sep + "cursor=" + url.QueryEscape(*l.NextCursor)
+	}
+}
 func (c *client) post(path string, body any) error {
 	return c.do(http.MethodPost, path, body)
 }
 func (c *client) del(path string) error { return c.do(http.MethodDelete, path, nil) }
 
 func (c *client) do(method, path string, body any) error {
+	raw, err := c.call(method, path, body)
+	fmt.Println(pretty(raw))
+	return err
+}
+
+// call sends one request and returns the body; an error status is an error
+// (the body then holds the problem+json details).
+func (c *client) call(method, path string, body any) ([]byte, error) {
 	var buf io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		buf = bytes.NewReader(b)
 	}
 	req, err := http.NewRequest(method, c.base+path, buf)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
@@ -591,15 +629,14 @@ func (c *client) do(method, path string, body any) error {
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
-	fmt.Println(pretty(raw))
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("server returned %s", resp.Status)
+		return raw, fmt.Errorf("server returned %s", resp.Status)
 	}
-	return nil
+	return raw, nil
 }
 
 // pretty re-indents a JSON response for the terminal, or returns it verbatim.
