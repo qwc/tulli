@@ -701,6 +701,19 @@ func (q *Queries) DeleteAIWaiveRule(ctx context.Context, id int64) (int64, error
 	return result.RowsAffected(), nil
 }
 
+const deleteAccessEventsBefore = `-- name: DeleteAccessEventsBefore :execrows
+DELETE FROM access_events WHERE ts < $1
+`
+
+// The retention sweep (spec §5.9): access events older than fetch_retention.
+func (q *Queries) DeleteAccessEventsBefore(ctx context.Context, ts pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteAccessEventsBefore, ts)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteAck = `-- name: DeleteAck :execrows
 DELETE FROM secret_acks WHERE repo_id = $1 AND id = $2
 `

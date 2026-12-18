@@ -397,3 +397,23 @@ func TestAdmit_UpstreamHostAllowlist(t *testing.T) {
 		t.Fatalf("listed host: admission = %+v, err %v, want allowed", adm, err)
 	}
 }
+
+// fetch_records = off (spec §5.9): the access event keeps the repo, status
+// and size, but neither the person nor the source IP; notify keeps both.
+func TestFinishAudit_FetchRecordsOff(t *testing.T) {
+	mode := "off"
+	fs := &fakeStore{}
+	g := New(&fakeMirror{}, fs, nil, discardLogger()).WithFetchRecords(func() string { return mode })
+	g.FinishAudit(context.Background(), Access{RepoID: 7, UserID: 3, SourceIP: "1.2.3.4", Status: 200, Bytes: 42})
+	mode = "notify"
+	g.FinishAudit(context.Background(), Access{RepoID: 7, UserID: 3, SourceIP: "1.2.3.4", Status: 200, Bytes: 42})
+	if len(fs.events) != 2 {
+		t.Fatalf("events = %+v", fs.events)
+	}
+	if e := fs.events[0]; e.UserID != 0 || e.SourceIP != "" || e.RepoID != 7 || e.Bytes != 42 {
+		t.Errorf("off kept %+v", e)
+	}
+	if e := fs.events[1]; e.UserID != 3 || e.SourceIP != "1.2.3.4" {
+		t.Errorf("notify dropped the person: %+v", e)
+	}
+}

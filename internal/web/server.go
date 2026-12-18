@@ -37,6 +37,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/logging"
 	"codeberg.org/qwc/tulli/internal/mail"
 	"codeberg.org/qwc/tulli/internal/oidc"
+	"codeberg.org/qwc/tulli/internal/retention"
 	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/totp"
@@ -111,7 +112,8 @@ type Store interface {
 
 type Server struct {
 	store         Store
-	routes        []string // the patterns Handler registered (the OpenAPI route test)
+	routes        []string                                            // the patterns Handler registered (the OpenAPI route test)
+	fetchPurge    func(ctx context.Context) (retention.Result, error) // nil = POST /api/v1/fetches/purge unavailable
 	authr         auth.Authenticator
 	adminToken    string // bootstrap admin bearer token (empty = no bootstrap admin)
 	sessions      *sessions
@@ -230,6 +232,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/triage/bulk", s.guardTriage(s.apiTriageBulk))
 	mux.HandleFunc("POST /api/v1/repos/{id}/updates/{uid}/{action}", s.guardRepo(s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/v1/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
+	mux.HandleFunc("POST /api/v1/fetches/purge", s.guard(auth.RoleAdmin, s.apiFetchPurge))
 	mux.HandleFunc("POST /api/v1/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("GET /api/v1/users", s.guard(auth.RoleAdmin, s.apiUsersList))
 	mux.HandleFunc("GET /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserGet))

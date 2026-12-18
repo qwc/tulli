@@ -15,6 +15,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/notify"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
@@ -347,5 +348,37 @@ func TestReconcile_NotifiesOwners(t *testing.T) {
 	}
 	if len(n.Owners) != 1 || n.Owners[0].UserID != bob || n.Owners[0].Teams[0] != "owners" {
 		t.Errorf("owners = %+v, want bob only", n.Owners)
+	}
+}
+
+// fetch_records = off (spec §5.9): fetch records are not used, so nobody is
+// told as a fetcher; owners still are, including one who fetched.
+func TestReconcile_FetchRecordsOffTellsOwnersOnly(t *testing.T) {
+	repo := makeBareRepo(t)
+	st := store.NewMem()
+	ctx := context.Background()
+	id, _ := st.UpsertRepo(ctx, "https://h.example/o/r", repo)
+	alice, _ := st.CreateUser(ctx, auth.NewUser{Email: "alice@x.example", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	bob, _ := st.CreateUser(ctx, auth.NewUser{Email: "bob@x.example", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	_ = st.InsertAccessEvent(ctx, core.Access{RepoID: id, UserID: alice, Status: 200}) // recorded before off
+	tm, _ := st.CreateTeam(ctx, access.Team{Name: "owners", Members: []int64{alice, bob}})
+	_, _ = st.CreateRepoRule(ctx, access.Rule{TeamID: tm.ID, Pattern: "h.example/o/*", Role: access.RoleWatcher})
+
+	cap := &captureNotifier{}
+	r := NewReconciler(st, discardLogger()).WithNotifier(cap).WithOwners(notify.NewOwners(st)).
+		WithFetchRecords(func() string { return settings.FetchRecordsOff })
+	st.SetVerdict(id, "refs/heads/evil", verdict.DecisionQuarantined, "secret")
+	if err := r.ReconcileRepo(ctx, id, repo); err != nil {
+		t.Fatal(err)
+	}
+	if len(cap.notices) != 1 {
+		t.Fatalf("%d notices", len(cap.notices))
+	}
+	n := cap.notices[0]
+	if len(n.Recipients) != 0 {
+		t.Errorf("fetchers told with fetch_records = off: %+v", n.Recipients)
+	}
+	if len(n.Owners) != 2 {
+		t.Errorf("owners = %+v, want alice and bob", n.Owners)
 	}
 }

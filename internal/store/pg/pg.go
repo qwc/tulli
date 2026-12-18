@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -504,6 +505,12 @@ func (s *Store) ListUsers(ctx context.Context) ([]auth.Identity, error) {
 		out[i] = auth.Identity{UserID: r.ID, Login: auth.DisplayName(r.Name, str(r.Email)), Email: str(r.Email), Role: auth.Role(r.Role), Kind: auth.Kind(r.Kind)}
 	}
 	return out, nil
+}
+
+// DeleteAccessEventsBefore deletes access events older than t (the retention
+// sweep, spec §5.9).
+func (s *Store) DeleteAccessEventsBefore(ctx context.Context, t time.Time) (int64, error) {
+	return s.q.DeleteAccessEventsBefore(ctx, pgTime(t))
 }
 
 func (s *Store) InsertAccessEvent(ctx context.Context, a core.Access) error {

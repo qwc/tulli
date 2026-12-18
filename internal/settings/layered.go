@@ -40,6 +40,23 @@ const (
 	// Anonymous HTTP fetching (spec §5.9, #19).
 	KeyAnonymousFetch           = "anonymous_fetch"
 	KeyAnonymousFetchRefuseFrom = "anonymous_fetch_refuse_from"
+	// Fetch records: what tulli keeps about who fetched (spec §5.9, #4).
+	KeyFetchRecords   = "fetch_records"
+	KeyFetchRetention = "fetch_retention"
+)
+
+// Values of fetch_records (spec §5.9).
+const (
+	FetchRecordsOff         = "off"
+	FetchRecordsNotify      = "notify"
+	FetchRecordsInvestigate = "investigate"
+)
+
+// Bounds of fetch_retention, in days (spec §5.9).
+const (
+	DefaultFetchRetention = 365
+	MinFetchRetention     = 30
+	MaxFetchRetention     = 3650
 )
 
 // Values of anonymous_fetch (spec §5.9).
@@ -218,6 +235,15 @@ var registry = []def{
 	timeDef(KeyAnonymousFetchRefuseFrom, "TULLI_ANONYMOUS_FETCH_REFUSE_FROM",
 		"With anonymous_fetch = warn: when anonymous fetching stops (a date such as 2027-01-31, midnight UTC, "+
 			"or a time such as 2027-01-31T08:00:00+01:00). The warning names it. none = no date."),
+	enumDef(KeyFetchRecords, "TULLI_FETCH_RECORDS",
+		"What tulli keeps about who fetched (personal data; settle it with your works council): off (nothing about "+
+			"people: no user or IP with a fetch, owners alone are told of a quarantine), notify (used only to tell people "+
+			"who fetched a quarantined repo; nobody can read it) or investigate (also looked up by admins and security "+
+			"officers, with a reason). Lowering it keeps what is stored until fetch_retention removes it.",
+		FetchRecordsNotify, FetchRecordsOff, FetchRecordsNotify, FetchRecordsInvestigate),
+	intDef(KeyFetchRetention, "TULLI_FETCH_RETENTION",
+		"How many days fetch records (with user and IP) are kept; older ones are deleted daily.",
+		DefaultFetchRetention, MinFetchRetention, MaxFetchRetention),
 }
 
 // DefaultSecretPlaceholders are the words that mark a secret as a
@@ -765,6 +791,14 @@ func (l *Layered) AnonymousFetch() string { return l.snap.Load().vals[KeyAnonymo
 // AnonymousFetchRefuseFrom is when warn turns into refuse (§5.9); zero = never.
 func (l *Layered) AnonymousFetchRefuseFrom() time.Time {
 	return l.snap.Load().vals[KeyAnonymousFetchRefuseFrom].(time.Time)
+}
+
+// FetchRecords is fetch_records (§5.9): off, notify or investigate.
+func (l *Layered) FetchRecords() string { return l.snap.Load().vals[KeyFetchRecords].(string) }
+
+// FetchRetention is how long fetch records are kept (§5.9).
+func (l *Layered) FetchRetention() time.Duration {
+	return time.Duration(l.snap.Load().vals[KeyFetchRetention].(int)) * 24 * time.Hour
 }
 
 // DependencyCVETriage is which dependency CVEs reach the triage queue

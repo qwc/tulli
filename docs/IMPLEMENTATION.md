@@ -1674,3 +1674,21 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   `internal/e2e/anonymous_e2e_test.go` with real git (warn line in a clone
   that `fsck`s clean; refuse fails a clone without a token,
   `could not read Username`; a token clones).
+
+**Fetch records under works-council rules (spec §5.9, #4a-1).**
+- Settings `fetch_records` (`off` | `notify` | `investigate`, default
+  `notify`) and `fetch_retention` (days, 30–3650, default 365).
+- `off`: `Gatekeeper.WithFetchRecords` drops user and source IP from the
+  access event (repo, status and size stay); `Reconciler.WithFetchRecords`
+  tells no one as a fetcher, owners still are.
+- `internal/retention`: a daily sweep deletes `access_events` older than
+  `fetch_retention` (migration 00034 indexes `ts`); `POST
+  /api/v1/fetches/purge` (admin, audited `fetches.purge`) runs it at once.
+- The `quarantine` webhook event carries `recipient_count`, never who.
+- The SSH `serve` log line names neither user nor IP at `info` (both at
+  `debug`); the HTTP one never did.
+- `notify` and `investigate` behave the same until the lookup (#4b).
+- Tests: gate and reconciler under `off`, the sweep, the purge endpoint
+  (admin only, OpenAPI-checked), Postgres `TestPG_DeleteAccessEventsBefore`,
+  webhook payloads without names or ids.
+

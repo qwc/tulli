@@ -14,6 +14,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/notify"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -46,6 +47,15 @@ type Reconciler struct {
 	remover  Remover         // nil = repo pruning disabled (#24)
 	owners   OwnerDirectory  // nil = no owner routing (§5.7)
 	log      *slog.Logger
+	// fetchRecords is the fetch_records setting (§5.9); nil = notify.
+	fetchRecords func() string
+}
+
+// WithFetchRecords: with fetch_records = off (§5.9) fetch records are not
+// used, so only owners are told of a quarantine.
+func (r *Reconciler) WithFetchRecords(f func() string) *Reconciler {
+	r.fetchRecords = f
+	return r
 }
 
 // OwnerDirectory resolves the members of a repo's owning teams
@@ -109,10 +119,13 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 	if r.notifier == nil || (!v.RepoBlocked && len(servedRefs(v.HiddenRefs)) == 0) {
 		return
 	}
-	recipients, err := r.store.RecipientsForRepo(ctx, repoID)
-	if err != nil {
-		r.log.Error("notify: recipient lookup failed", "repo_id", repoID, "err", err)
-		return
+	var recipients []core.Recipient
+	if r.fetchRecords == nil || r.fetchRecords() != settings.FetchRecordsOff {
+		var err error
+		if recipients, err = r.store.RecipientsForRepo(ctx, repoID); err != nil {
+			r.log.Error("notify: recipient lookup failed", "repo_id", repoID, "err", err)
+			return
+		}
 	}
 	ids := make([]int64, len(recipients))
 	fetched := map[int64]bool{}

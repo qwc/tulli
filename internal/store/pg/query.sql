@@ -8,6 +8,10 @@ RETURNING id;
 INSERT INTO access_events (repo_id, user_id, source_ip, http_status, bytes)
 VALUES ($1, sqlc.narg('user_id'), sqlc.narg('source_ip')::inet, $2, $3);
 
+-- name: DeleteAccessEventsBefore :execrows
+-- The retention sweep (spec §5.9): access events older than fetch_retention.
+DELETE FROM access_events WHERE ts < $1;
+
 -- name: ListRepos :many
 -- Tombstoned repos (#24, removal requested) are hidden from the list immediately.
 SELECT id, upstream_url, mirror_path FROM repos WHERE deleted_at IS NULL ORDER BY id;

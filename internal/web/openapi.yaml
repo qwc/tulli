@@ -42,6 +42,7 @@ tags:
   - name: robots
   - name: teams
   - name: settings
+  - name: fetches
   - name: sign-in
   - name: ai
   - name: webhooks
@@ -833,6 +834,25 @@ paths:
 
   # --- settings ---
 
+  /api/v1/fetches/purge:
+    post:
+      tags: [fetches]
+      summary: Delete fetch records past fetch_retention now (admin)
+      description: >-
+        Runs the daily retention sweep at once (spec §5.9), for example after lowering
+        fetch_retention or fetch_records. Audited as fetches.purge.
+      responses:
+        "200":
+          description: What was deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [access_events]
+                properties:
+                  access_events: {type: integer, description: Access log rows deleted.}
+        default: {$ref: '#/components/responses/Problem'}
   /api/v1/settings:
     get:
       tags: [settings]

@@ -122,8 +122,9 @@ func TestDispatcher_JSONQuarantineSignedAndDelivered(t *testing.T) {
 	if !strings.Contains(body, `"repo":"github.com/acme/lib"`) {
 		t.Errorf("repo not named by its upstream: %s", body)
 	}
-	if strings.Contains(body, "ann@corp.example") {
-		t.Errorf("email address in the webhook payload: %s", body)
+	// Who fetched stays in tulli (spec §5.9): a count, no name, id or address.
+	if strings.Contains(body, "ann") || strings.Contains(body, `"user_id"`) || !strings.Contains(body, `"recipient_count":1`) {
+		t.Errorf("fetchers named in the webhook payload: %s", body)
 	}
 	if dl := only(t, mem, h.ID); dl.State != webhook.StateDelivered || dl.Attempts != 1 || dl.LastStatus != 200 {
 		t.Errorf("delivery = %+v", dl)

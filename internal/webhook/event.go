@@ -31,19 +31,16 @@ type Event struct {
 
 // Recipient is a person who fetched a quarantined repo. No email address: a
 // webhook hands data to another system, and the people are mailed anyway.
-type Recipient struct {
-	UserID int64  `json:"user_id"`
-	Login  string `json:"login"`
-}
-
 // QuarantineData is the data of a quarantine event.
 type QuarantineData struct {
-	RepoID     int64       `json:"repo_id"`
-	Repo       string      `json:"repo"`
-	RepoWide   bool        `json:"repo_wide"`
-	Refs       []string    `json:"refs"`
-	Reason     string      `json:"reason"`
-	Recipients []Recipient `json:"recipients"`
+	RepoID   int64    `json:"repo_id"`
+	Repo     string   `json:"repo"`
+	RepoWide bool     `json:"repo_wide"`
+	Refs     []string `json:"refs"`
+	Reason   string   `json:"reason"`
+	// RecipientCount is how many people who fetched were told by mail. Who
+	// they are is not handed to another system (spec §5.9).
+	RecipientCount int `json:"recipient_count"`
 }
 
 // Triage kinds.
@@ -120,9 +117,6 @@ func QuarantineEvent(id string, d QuarantineData, webBase string, now time.Time)
 	if d.Refs == nil {
 		d.Refs = []string{}
 	}
-	if d.Recipients == nil {
-		d.Recipients = []Recipient{}
-	}
 	ev := newEvent(id, TypeQuarantine, now, d)
 	what := "the whole repository"
 	if !d.RepoWide {
@@ -133,7 +127,7 @@ func QuarantineEvent(id string, d QuarantineData, webBase string, now time.Time)
 	if d.Reason != "" {
 		text += " Reason: " + d.Reason + "."
 	}
-	switch n := len(d.Recipients); n {
+	switch n := d.RecipientCount; n {
 	case 0:
 		text += " Nobody fetched it through tulli."
 	case 1:

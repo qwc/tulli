@@ -250,7 +250,9 @@ func (s *Server) runGit(ctx context.Context, ch ssh.Channel, command, gitProtoco
 		return
 	}
 
-	s.log.Info("serve", "ref", ref.String(), "verb", verb, "src", srcIP, "user", id.Login)
+	// Who fetched is personal data (spec §5.9): named only at debug level.
+	s.log.Info("serve", "ref", ref.String(), "verb", verb)
+	s.log.Debug("serve by", "ref", ref.String(), "src", srcIP, "user", id.Login)
 	if s.notices != nil && !id.IsAnonymous() {
 		// Before upload-pack starts: git shows remote stderr, and the
 		// protocol stream on stdout is untouched.

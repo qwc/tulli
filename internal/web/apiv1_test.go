@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/retention"
 	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/store"
 	"codeberg.org/qwc/tulli/internal/web"
@@ -237,7 +238,8 @@ func newFullAPI(t *testing.T) (*httptest.Server, *store.Mem) {
 		t.Fatal(err)
 	}
 	srv := web.New(mem, auth.NewDBProvider(mem), adminTok, []byte("test-secret"), false, discardLogger()).
-		WithSettings(l).WithAIReview(mem, nil).WithAIAutoWaive(mem)
+		WithSettings(l).WithAIReview(mem, nil).WithAIAutoWaive(mem).
+		WithFetchPurge(retention.New(mem, l.FetchRetention, discardLogger()).Sweep)
 	ts := httptest.NewServer(srv.Handler())
 	t.Cleanup(ts.Close)
 	return ts, mem

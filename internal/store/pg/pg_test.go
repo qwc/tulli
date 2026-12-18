@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"testing"
+	"time"
 
 	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 
@@ -626,5 +627,28 @@ func TestPG_OwnCVEChecks(t *testing.T) {
 	}
 	if never, _ := s.ReposWithoutOwnCheck(ctx); len(never) != 1 || never[0] != b {
 		t.Fatalf("never checked = %v, want only %d", never, b)
+	}
+}
+
+// The retention sweep's delete on real Postgres (spec §5.9).
+func TestPG_DeleteAccessEventsBefore(t *testing.T) {
+	dsn := startPG(t)
+	ctx := context.Background()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	repo, _ := s.UpsertRepo(ctx, "https://github.com/o/r", "/m/r.git")
+	for range 3 {
+		if err := s.InsertAccessEvent(ctx, core.Access{RepoID: repo, SourceIP: "192.0.2.1", Status: 200}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.DeleteAccessEventsBefore(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Fatalf("deleted %d fresh events, %v", n, err)
+	}
+	if n, err := s.DeleteAccessEventsBefore(ctx, time.Now().Add(time.Hour)); err != nil || n != 3 {
+		t.Fatalf("deleted %d, %v; want 3", n, err)
 	}
 }

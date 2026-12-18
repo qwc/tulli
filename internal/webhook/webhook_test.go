@@ -101,7 +101,7 @@ func TestSign_StandardWebhooksVector(t *testing.T) {
 func hostileQuarantine() Event {
 	return QuarantineEvent("6f1c2e1a-0000-4000-8000-000000000001", QuarantineData{
 		RepoID: 7, Repo: "github.com/acme/lib", Refs: []string{"refs/heads/<script>alert(1)</script>\nX-Evil: 1"},
-		Reason: "secret found", Recipients: []Recipient{{UserID: 1, Login: "ann"}},
+		Reason: "secret found", RecipientCount: 1,
 	}, "https://tulli.example", time.Unix(1700000000, 0))
 }
 
@@ -129,7 +129,7 @@ func TestBuildRequest_JSON(t *testing.T) {
 	if err := json.Unmarshal(body, &env); err != nil {
 		t.Fatal(err)
 	}
-	if env.Type != TypeQuarantine || env.ID != ev.ID || env.Data.RepoID != 7 || env.Data.Recipients[0].Login != "ann" || env.Title != nil {
+	if env.Type != TypeQuarantine || env.ID != ev.ID || env.Data.RepoID != 7 || env.Data.RecipientCount != 1 || strings.Contains(string(body), "ann") || env.Title != nil {
 		t.Errorf("envelope = %+v (title must not leak into the envelope)", env)
 	}
 	// Unsigned without a secret.

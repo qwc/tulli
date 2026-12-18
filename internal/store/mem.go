@@ -32,6 +32,7 @@ type Mem struct {
 	nextScan  int64
 	scans     []memScan // completed scans, oldest first (#37 backfill)
 	events    []core.Access
+	eventAt   []time.Time                // when each of events was recorded
 	verdicts  map[int64][]memVerdict     // repo_id -> verdicts, newest last
 	findings  map[int64][]memFinding     // repo_id -> findings
 	overrides map[int64][]core.Override  // repo_id -> overrides (one per ref+key)
@@ -193,6 +194,7 @@ func (m *Mem) InsertAccessEvent(_ context.Context, a core.Access) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.events = append(m.events, a)
+	m.eventAt = append(m.eventAt, time.Now())
 	if _, ok := m.paths[a.RepoID]; ok {
 		m.refreshOf(a.RepoID).lastPulled = time.Now()
 	}
@@ -845,6 +847,24 @@ func (m *Mem) RecordNotificationForLatestVerdict(_ context.Context, repoID int64
 	}
 	m.notified[vid] = true
 	return true, nil
+}
+
+// DeleteAccessEventsBefore deletes access events recorded before t (the
+// retention sweep, spec §5.9).
+func (m *Mem) DeleteAccessEventsBefore(_ context.Context, t time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	keep, keepAt := m.events[:0], m.eventAt[:0]
+	for i, e := range m.events {
+		if m.eventAt[i].Before(t) {
+			n++
+			continue
+		}
+		keep, keepAt = append(keep, e), append(keepAt, m.eventAt[i])
+	}
+	m.events, m.eventAt = keep, keepAt
+	return n, nil
 }
 
 // Events returns a copy of the recorded access events (for tests/inspection).

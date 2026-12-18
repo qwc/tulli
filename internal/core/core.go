@@ -237,6 +237,15 @@ type Gatekeeper struct {
 	enqueuer Enqueuer // may be nil (scanning disabled)
 	settings settings.Provider
 	log      *slog.Logger
+	// fetchRecords is the fetch_records setting (§5.9); nil = notify.
+	fetchRecords func() string
+}
+
+// WithFetchRecords sets what the audit keeps about the person who fetched
+// (spec §5.9): with "off", neither user nor source IP.
+func (g *Gatekeeper) WithFetchRecords(f func() string) *Gatekeeper {
+	g.fetchRecords = f
+	return g
 }
 
 func New(m Mirror, s Store, enq Enqueuer, log *slog.Logger) *Gatekeeper {
@@ -359,6 +368,10 @@ func (g *Gatekeeper) FinishAudit(ctx context.Context, a Access) {
 	}
 	if a.RepoID == 0 {
 		return // repo wasn't recorded; nothing to attribute the event to
+	}
+	// fetch_records = off (§5.9): nothing about the person is kept.
+	if g.fetchRecords != nil && g.fetchRecords() == settings.FetchRecordsOff {
+		a.UserID, a.SourceIP = 0, ""
 	}
 	if err := g.store.InsertAccessEvent(ctx, a); err != nil {
 		g.log.Error("audit insert failed", "repo_id", a.RepoID, "err", err)

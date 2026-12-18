@@ -200,17 +200,13 @@ func (d *Dispatcher) repoName(ctx context.Context, id int64, fallback string) st
 // Deliver implements notify.Notifier: a quarantine notice becomes a
 // quarantine event, with the event ID the notifications row records.
 func (d *Dispatcher) Deliver(ctx context.Context, n notify.Notice) error {
-	rec := make([]Recipient, len(n.Recipients))
-	for i, r := range n.Recipients {
-		rec[i] = Recipient{UserID: r.UserID, Login: r.Login}
-	}
 	refs := n.Refs
 	if n.RepoWide {
 		refs = nil
 	}
 	ev := QuarantineEvent(n.EventID, QuarantineData{
 		RepoID: n.RepoID, Repo: d.repoName(ctx, n.RepoID, n.Repo), RepoWide: n.RepoWide,
-		Refs: refs, Reason: n.Reason, Recipients: rec,
+		Refs: refs, Reason: n.Reason, RecipientCount: len(n.Recipients),
 	}, d.base(), d.now())
 	_, err := d.emitRepo(ctx, ev, n.RepoID)
 	return err

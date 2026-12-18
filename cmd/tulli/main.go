@@ -37,6 +37,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/notify"
 	"codeberg.org/qwc/tulli/internal/oidc"
 	"codeberg.org/qwc/tulli/internal/ownpkg"
+	"codeberg.org/qwc/tulli/internal/retention"
 	"codeberg.org/qwc/tulli/internal/scan"
 	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
@@ -58,6 +59,7 @@ type backend interface {
 	scan.Store
 	scan.DeepStore
 	scan.OwnStore
+	retention.Store
 	scan.BackfillStore
 	mirror.Store
 	mirror.RefreshStore
@@ -214,6 +216,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 		settings.KeyOwnCVETags:               os.Getenv("TULLI_OWN_CVE_TAGS"),
 		settings.KeyAnonymousFetch:           os.Getenv("TULLI_ANONYMOUS_FETCH"),
 		settings.KeyAnonymousFetchRefuseFrom: os.Getenv("TULLI_ANONYMOUS_FETCH_REFUSE_FROM"),
+		settings.KeyFetchRecords:             os.Getenv("TULLI_FETCH_RECORDS"),
+		settings.KeyFetchRetention:           os.Getenv("TULLI_FETCH_RETENTION"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
@@ -310,7 +314,11 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// Audit records also become audit webhook events (opt-in per webhook).
 	// Everything built from here on logs through this logger.
 	log = logging.WithAuditSink(log, hooks)
-	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m).WithOwners(owners)
+	reconciler := mirror.NewReconciler(st, log).WithNotifier(notifier).WithRemover(m).WithOwners(owners).
+		WithFetchRecords(opSettings.FetchRecords)
+	// Fetch records are kept no longer than fetch_retention (spec §5.9).
+	sweeper := retention.New(st, opSettings.FetchRetention, log)
+	go sweeper.Run(ctx, 24*time.Hour)
 	// Leak IDs (spec §6.6): keyed hashes of secrets; the key is generated on
 	// first start and must survive restarts (it lives in the data volume).
 	leakKeyFile := envOr("TULLI_LEAK_KEY_FILE", filepath.Join(cfg.data, "leak.key"))
@@ -420,7 +428,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 	}
 
 	// First fetch triggers both lanes.
-	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log).WithSettings(opSettings)
+	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log).WithSettings(opSettings).
+		WithFetchRecords(opSettings.FetchRecords)
 
 	// Identity provider (stage 6a): the local database is the first provider;
 	// LDAP/OIDC slot in behind auth.Authenticator later.
@@ -460,6 +469,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithOIDCSecrets(envOr("TULLI_OIDC_SECRETS_DIR", secretref.DefaultDir)).
 			WithProduction(production).
 			WithRescanner(worker).
+			WithFetchPurge(sweeper.Sweep).
 			WithDefaultBranch(func(ctx context.Context, mirrorPath string) (string, error) {
 				ref, _, err := git.DefaultBranch(ctx, mirrorPath)
 				return ref, err
