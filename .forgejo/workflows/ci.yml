@@ -52,8 +52,12 @@ jobs:
 
       # embedded-postgres downloads a real PG into $HOME on first run, so the
       # store/pg and realstack tests exercise Postgres for real.
+      # -timeout: go test's default is 10m per package, and store/pg (one
+      # embedded Postgres per test, under -race) takes about 7.5m on a fast
+      # machine, more on the runners.
       - name: test (race, real Postgres + gitleaks)
-        run: go test -race ./...
+        timeout-minutes: 45
+        run: go test -race -timeout 30m ./...
 
   # Validate the Dockerfile actually builds (no push). PR-only: main and tags
   # build+push in release.yml, so the image is never built twice for the same
