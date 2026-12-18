@@ -390,6 +390,7 @@ type repoPageView struct {
 	Vulns         []vulnView
 	Packages      []vulnPackage
 	Summary       []severityCount
+	Advisories    int // advisories on the page, for the jump bar
 	Refresh       refreshView
 	Error         string
 	CanEdit       bool // reviewer+ sees the action forms
@@ -452,6 +453,7 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		Vulns:         detail.Vulns,
 		Packages:      detail.VulnPackages,
 		Summary:       detail.VulnSummary,
+		Advisories:    countAdvisories(detail.VulnSummary),
 		Refresh:       detail.Refresh,
 		Error:         formErr,
 		CanEdit:       canDecide,
@@ -602,3 +604,12 @@ func (s *Server) usersAddKey(w http.ResponseWriter, r *http.Request, me auth.Ide
 // --- small helpers ---
 
 func repoPath(id int64) string { return "/repos/" + strconv.FormatInt(id, 10) }
+
+// countAdvisories sums the per-severity counts of the vulnerability summary.
+func countAdvisories(sum []severityCount) int {
+	n := 0
+	for _, c := range sum {
+		n += c.Count
+	}
+	return n
+}
