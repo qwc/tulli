@@ -115,4 +115,28 @@
   </form>
 </fieldset>
 {{end}}
+{{with .Data.Privacy}}
+<fieldset id="own-fetches">
+  <legend>Your fetches</legend>
+  {{template "fetchprivacy" .}}
+  {{if $.Data.Fetches}}
+  {{if $.Data.MoreFetches}}<p class="muted">The newest {{len $.Data.Fetches}} are shown; <code>GET /api/v1/account/fetches</code> lists all.</p>{{end}}
+  <table>
+    <thead><tr><th>Repo</th><th>Ref</th><th>Commit</th><th>First</th><th>Last</th><th>Times</th></tr></thead>
+    <tbody>
+    {{range $.Data.Fetches}}
+      <tr>
+        <td><a href="/repos/{{.RepoID}}">{{.Repo}}</a></td>
+        <td><code>{{if .Ref}}{{.Ref}}{{else}}(by commit id){{end}}</code></td>
+        <td class="mono">{{.Commit}}</td>
+        <td>{{when .FirstAt}}</td>
+        <td>{{when .LastAt}}</td>
+        <td>{{.Count}}</td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{else}}<p class="muted">tulli has no fetch records of your account.</p>{{end}}
+</fieldset>
+{{end}}
 {{end}}

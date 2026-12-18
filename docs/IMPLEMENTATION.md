@@ -1764,3 +1764,17 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   before the flag; 422s; by person; `contains` on a real graph; paging;
   audit; mail without results), `TestFetchLookup_Page`, `TestPG_FetchedCommits`.
 
+**Own fetches and transparency (spec §5.9, #4b-2).**
+- `GET /api/v1/account/fetches` and the "Your fetches" section on
+  `/account` (`ownFetches`): the caller's own rows, never anyone else's,
+  not audited, in every mode. The bootstrap admin (no account) gets an
+  empty list; `lookUpFetches` refuses a query without person or repo, so a
+  missing user id can never mean "everyone".
+- The `fetchprivacy` partial (base.html) states, from the current
+  settings, what tulli records, why, for how long and who may read it
+  (number of `fetch_read_notify` addresses, not the addresses): on
+  `/setup` and `/account`. `FetchLookup.Retention` feeds the days.
+- `tullictl my-fetches`.
+- Tests: `TestOwnFetches` (all three modes, no one else's rows, no audit,
+  empty for the bootstrap admin, page text), `TestFetchPrivacy_SetupText`.
+

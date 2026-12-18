@@ -854,6 +854,20 @@ paths:
       responses:
         "200": {description: Fetch records, oldest first., content: {application/json: {schema: {$ref: '#/components/schemas/FetchList'}}}}
         default: {$ref: '#/components/responses/Problem'}
+  /api/v1/account/fetches:
+    get:
+      tags: [fetches]
+      summary: Your own fetch records (any signed-in caller)
+      description: >-
+        What tulli keeps about your own fetches (spec §5.9, the GDPR right of access): never
+        anyone else's, not audited as a lookup, shown whatever fetch_records is now until
+        fetch_retention removes it. Empty for the bootstrap admin.
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+      responses:
+        "200": {description: Your fetch records, oldest first., content: {application/json: {schema: {$ref: '#/components/schemas/FetchList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /api/v1/fetches/purge:
     post:
       tags: [fetches]

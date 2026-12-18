@@ -42,6 +42,7 @@ type setupView struct {
 	BaseMissing  bool // the needed public URL is not configured; Config uses a placeholder
 	IsAdmin      bool
 	ExampleClone string
+	Privacy      *privacyNote // what tulli keeps about fetches (§5.9)
 }
 
 // buildSetup computes the page and the download from the request's query:
@@ -202,7 +203,9 @@ func (s *Server) setupToken(w http.ResponseWriter, r *http.Request, me auth.Iden
 }
 
 func (s *Server) setupPage(w http.ResponseWriter, r *http.Request, me auth.Identity) {
-	s.render(w, r, http.StatusOK, "setup", me, "Setup", s.buildSetup(r, me))
+	v := s.buildSetup(r, me)
+	v.Privacy = s.fetchPrivacy()
+	s.render(w, r, http.StatusOK, "setup", me, "Setup", v)
 }
 
 // setupDownload serves the fragment as a file to save as

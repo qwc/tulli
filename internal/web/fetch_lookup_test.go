@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
@@ -67,8 +68,9 @@ func newLookupEnv(t *testing.T) *lookupEnv {
 	srv := web.New(e.mem, auth.NewDBProvider(e.mem), adminTok, []byte("test-secret"), false, log).
 		WithMailer(e.mb).
 		WithFetchLookup(web.FetchLookup{
-			Records: func() string { return e.records.Load().(string) },
-			Notify:  func() []string { return []string{"works-council@corp.example"} },
+			Records:   func() string { return e.records.Load().(string) },
+			Notify:    func() []string { return []string{"works-council@corp.example"} },
+			Retention: func() time.Duration { return 365 * 24 * time.Hour },
 		})
 	e.ts = httptest.NewServer(srv.Handler())
 	t.Cleanup(e.ts.Close)
@@ -264,5 +266,66 @@ func TestFetchLookup_Page(t *testing.T) {
 	_, _ = io.Copy(&b, resp.Body)
 	if resp.StatusCode != http.StatusOK || !strings.Contains(b.String(), sha) || !strings.Contains(b.String(), "1 fetch record") {
 		t.Errorf("lookup page = %d\n%s", resp.StatusCode, b.String())
+	}
+}
+
+// Own fetches (spec §5.9, GDPR access right): each person sees theirs, in
+// every mode, never anyone else's, without an audit record; the bootstrap
+// admin (no account) sees none, not everyone's.
+func TestOwnFetches(t *testing.T) {
+	e := newLookupEnv(t)
+	ts, ctx := e.ts, context.Background()
+	repo, _ := e.mem.UpsertRepo(ctx, "https://h/o/r", "/nonexistent")
+	ann, annTok := mkUser(t, ts, "ann", "viewer", "human")
+	bob, _ := mkUser(t, ts, "bob", "viewer", "human")
+	annSHA, bobSHA := strings.Repeat("a1", 20), strings.Repeat("b2", 20)
+	for uid, sha := range map[int64]string{ann: annSHA, bob: bobSHA} {
+		_ = e.mem.RecordFetch(ctx, core.Fetch{RepoID: repo, UserID: uid, Items: []core.FetchedItem{{Ref: "refs/heads/main", Commit: sha}}})
+	}
+	_ = e.mem.RecordFetch(ctx, core.Fetch{RepoID: repo, SourceIP: "192.0.2.7", Items: []core.FetchedItem{{Ref: "refs/heads/main", Commit: bobSHA}}})
+
+	for _, mode := range []string{"off", "notify", "investigate"} {
+		e.records.Store(mode)
+		code, raw := req(t, ts, "GET", "/api/v1/account/fetches", annTok, nil)
+		if code != http.StatusOK || !strings.Contains(string(raw), annSHA) || strings.Contains(string(raw), bobSHA) ||
+			strings.Contains(string(raw), "192.0.2.7") {
+			t.Errorf("%s: ann's own = %d %s", mode, code, raw)
+		}
+	}
+	if code, raw := req(t, ts, "GET", "/api/v1/account/fetches", adminTok, nil); code != http.StatusOK || string(raw) != `{"items":[],"next_cursor":null}`+"\n" &&
+		string(raw) != `{"items":[],"next_cursor":null}` {
+		t.Errorf("bootstrap admin = %d %q, want an empty list", code, raw)
+	}
+	if strings.Contains(e.log.String(), "fetches.read") {
+		t.Error("reading your own fetches was audited as a lookup")
+	}
+
+	// The account page lists them under the transparency text.
+	e.records.Store("investigate")
+	_, body := getBody(t, browserLogin(t, ts, annTok), ts.URL+"/account")
+	for _, want := range []string{`id="own-fetches"`, annSHA, "deleted 365 days after", "security officers", "reported by mail to 1 address"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("account page lacks %q", want)
+		}
+	}
+	if strings.Contains(body, bobSHA) {
+		t.Error("account page shows someone else's fetch")
+	}
+}
+
+// The setup page states what tulli keeps, from the current settings.
+func TestFetchPrivacy_SetupText(t *testing.T) {
+	e := newLookupEnv(t)
+	_, annTok := mkUser(t, e.ts, "ann", "viewer", "human")
+	c := browserLogin(t, e.ts, annTok)
+	for mode, want := range map[string]string{
+		"off":         "does not keep who fetched what",
+		"notify":      "Nobody can read it, admins included.",
+		"investigate": "Admins and security officers can also look it up",
+	} {
+		e.records.Store(mode)
+		if _, body := getBody(t, c, e.ts.URL+"/setup"); !strings.Contains(body, want) {
+			t.Errorf("%s: setup lacks %q", mode, want)
+		}
 	}
 }

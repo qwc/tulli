@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -55,6 +56,10 @@ type accountView struct {
 	Bootstrap      bool
 	TOTP           *totpAccountView // nil = not offered (no password, or TOTP not configured)
 	Sessions       []sessionRow     // live browser sessions, newest first (§5.1)
+	// Fetch records (§5.9): what tulli keeps, and the person's own.
+	Privacy     *privacyNote
+	Fetches     []fetchJSON
+	MoreFetches bool
 }
 
 func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.Identity, status int, v accountView) {
@@ -67,6 +72,16 @@ func (s *Server) renderAccount(w http.ResponseWriter, r *http.Request, me auth.I
 		var err error
 		if v.Sessions, err = s.sessionRows(r, a.UserID); err != nil {
 			s.log.Error("list sessions failed", "user.id", a.UserID, "err", err)
+		}
+		if v.Privacy = s.fetchPrivacy(); v.Privacy != nil {
+			if v.Fetches, err = s.ownFetches(r.Context(), me); err != nil {
+				s.log.Error("own fetches failed", "user.id", a.UserID, "err", err)
+			}
+			// Newest first on the page; the API lists oldest first.
+			slices.Reverse(v.Fetches)
+			if len(v.Fetches) > maxLookupRows {
+				v.Fetches, v.MoreFetches = v.Fetches[:maxLookupRows], true
+			}
 		}
 	}
 	s.render(w, r, status, "account", me, "Account", v)

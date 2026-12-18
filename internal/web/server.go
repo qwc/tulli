@@ -240,6 +240,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/fetches/purge", s.guard(auth.RoleAdmin, s.apiFetchPurge))
 	// Admins and security officers, checked inside (spec §5.9).
 	mux.HandleFunc("GET /api/v1/fetches", s.guard(auth.RoleViewer, s.apiFetches))
+	mux.HandleFunc("GET /api/v1/account/fetches", s.guard(auth.RoleViewer, s.apiAccountFetches))
 	mux.HandleFunc("POST /api/v1/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("GET /api/v1/users", s.guard(auth.RoleAdmin, s.apiUsersList))
 	mux.HandleFunc("GET /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserGet))

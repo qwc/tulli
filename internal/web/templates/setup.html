@@ -91,6 +91,8 @@ EOF</pre>
   <button type="button" data-copy="check">Copy</button>
 </fieldset>
 {{end}}
+{{with .Privacy}}<h2>What tulli records about your fetches</h2>
+{{template "fetchprivacy" .}}{{end}}
 {{end}}
 
 <style>

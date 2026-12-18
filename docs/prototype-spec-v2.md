@@ -1635,8 +1635,9 @@ Rules for everything that is stored:
   settings, what tulli records about fetches, why, for how long and who may
   read it. Every person sees **their own** fetches on `/account` (and
   `GET /api/v1/account/fetches`), the GDPR right of access; it shows nothing
-  about anyone else and is not audited as a lookup. Own fetches are shown in
-  every mode that stores them (`notify` and `investigate`).
+  about anyone else and is not audited as a lookup. Own fetches are shown
+  whatever the mode: after a switch to `off`, what is still stored shows until
+  `fetch_retention` removes it.
 - **Retention:** setting `fetch_retention` (days, default 365, 30–3650),
   the value the works agreement sets. `fetched_commits` rows whose last fetch
   is older, and `access_events` rows older than that, are deleted by a daily

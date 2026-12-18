@@ -205,6 +205,8 @@ func main() {
 			q.Set("reason", strings.Join(args[1:], " "))
 			return c.get("/api/v1/fetches?" + q.Encode())
 		})
+	case "my-fetches":
+		err = c.get("/api/v1/account/fetches")
 	case "fetches-purge":
 		err = c.post("/api/v1/fetches/purge", nil)
 	case "triage-decide":
@@ -730,6 +732,7 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   fetches       <user_id=N&repo_id=N&contains=SHA> <reason...>   (who fetched what; admin or security officer,
                                                  fetch_records = investigate; audited and mailed to fetch_read_notify)
   fetches-purge                                  (admin: delete fetch records past fetch_retention now)
+  my-fetches                                     (what tulli keeps about your own fetches)
   override-rm   <repoID> <overrideID>            (remove a waiver: the findings block again)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>

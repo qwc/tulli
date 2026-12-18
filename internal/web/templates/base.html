@@ -129,5 +129,17 @@
 </main>
 </body>
 </html>
+{{define "fetchprivacy"}}<p class="muted" id="fetch-privacy">
+{{if eq .Records "off"}}tulli does not keep who fetched what: fetches are recorded without your account or IP address,
+  and when a repository is quarantined only its owners are told.
+{{else}}When you fetch, tulli records your account (without a token: your IP address), the repository, the refs and
+  commits you received, and when. It uses this to tell you if something you fetched is quarantined later.
+  {{if eq .Records "investigate"}}Admins and security officers can also look it up for a specific case, naming a reason;
+  every lookup is written to the audit log{{if .Notified}} and reported by mail to {{.Notified}} address{{if ne .Notified 1}}es{{end}}
+  (such as the works council){{end}}. No one can see overviews or statistics of it.
+  {{else}}Nobody can read it, admins included.{{end}}
+  It is deleted {{.RetentionDays}} days after your last fetch. You see your own records on your
+  <a href="/account#own-fetches">account page</a>.
+{{end}}</p>{{end}}
 {{define "windowrule"}}{{if not .Soon}}<p class="muted">Your access through {{.Provider}} lasts until {{.EndDate}}.
   Sign in before then; your git tokens and SSH keys stop working after it.</p>{{end}}{{end}}

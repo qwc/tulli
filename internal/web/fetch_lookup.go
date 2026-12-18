@@ -26,8 +26,53 @@ import (
 
 // FetchLookup configures the lookup: both read the stored settings.
 type FetchLookup struct {
-	Records func() string   // fetch_records
-	Notify  func() []string // fetch_read_notify
+	Records   func() string        // fetch_records
+	Notify    func() []string      // fetch_read_notify
+	Retention func() time.Duration // fetch_retention; nil = not stated
+}
+
+// privacyNote is what the setup and account pages say about fetch records
+// (spec §5.9 transparency), from the current settings.
+type privacyNote struct {
+	Records       string
+	RetentionDays int
+	Notified      int // addresses told of each lookup
+}
+
+func (s *Server) fetchPrivacy() *privacyNote {
+	if s.fetchLookup == nil {
+		return nil
+	}
+	n := &privacyNote{Records: s.fetchLookup.Records(), Notified: len(s.fetchLookup.Notify())}
+	if s.fetchLookup.Retention != nil {
+		n.RetentionDays = int(s.fetchLookup.Retention() / (24 * time.Hour))
+	}
+	return n
+}
+
+// ownFetches are the caller's own fetch records (spec §5.9, GDPR access
+// right): never anyone else's, not audited as a lookup. Shown whatever
+// fetch_records is now: what is stored is shown until retention removes it.
+func (s *Server) ownFetches(ctx context.Context, me auth.Identity) ([]fetchJSON, error) {
+	if me.UserID == 0 {
+		return []fetchJSON{}, nil // the bootstrap admin, or anonymous: no records; never "all"
+	}
+	return s.lookUpFetches(ctx, fetchQuery{UserID: me.UserID})
+}
+
+// apiAccountFetches is GET /api/v1/account/fetches.
+func (s *Server) apiAccountFetches(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	p, ok := parsePage(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.ownFetches(r.Context(), me)
+	if err != nil {
+		s.log.Error("own fetches failed", "err", err)
+		writeErr(w, http.StatusInternalServerError, "reading your fetch records failed")
+		return
+	}
+	writePage(w, p, items, func(f fetchJSON) int64 { return f.ID }, false)
 }
 
 // WithFetchLookup enables /fetches and GET /api/v1/fetches.
@@ -147,6 +192,9 @@ func isCommitID(s string) bool {
 // lookUpFetches runs the query: rows by person and/or repo, and with
 // contains only fetches of a commit that contains it.
 func (s *Server) lookUpFetches(ctx context.Context, q fetchQuery) ([]fetchJSON, error) {
+	if q.UserID == 0 && q.RepoID == 0 {
+		return nil, errors.New("a fetch lookup needs a person or a repo")
+	}
 	rows, err := s.store.LookupFetches(ctx, core.FetchQuery{RepoID: q.RepoID, UserID: q.UserID})
 	if err != nil {
 		return nil, err
