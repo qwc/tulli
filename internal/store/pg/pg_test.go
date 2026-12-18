@@ -2,38 +2,14 @@ package pg
 
 import (
 	"context"
-	"fmt"
 	"net/netip"
 	"testing"
 	"time"
-
-	embeddedpostgres "github.com/fergusstrange/embedded-postgres"
 
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
-
-// startPG boots a real embedded Postgres for integration testing. Skipped in
-// -short; skipped (not failed) if the binary can't be fetched/started.
-func startPG(t *testing.T) string {
-	t.Helper()
-	if testing.Short() {
-		t.Skip("skipping postgres integration test in -short")
-	}
-	// embedded-postgres caches its download under $HOME; point it at a writable dir.
-	t.Setenv("HOME", "/tmp/epghome")
-	const port = 54330
-	db := embeddedpostgres.NewDatabase(embeddedpostgres.DefaultConfig().
-		Port(port).
-		RuntimePath(t.TempDir()).
-		DataPath(t.TempDir()))
-	if err := db.Start(); err != nil {
-		t.Skipf("embedded postgres unavailable: %v", err)
-	}
-	t.Cleanup(func() { _ = db.Stop() })
-	return fmt.Sprintf("postgres://postgres:postgres@localhost:%d/postgres?sslmode=disable", port)
-}
 
 func TestPG_MigrateUpsertAndAudit(t *testing.T) {
 	dsn := startPG(t)

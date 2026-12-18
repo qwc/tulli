@@ -38,9 +38,12 @@ go test -short ./...     # fast: skip Postgres and the real-GitHub e2e test
 - **Integration (`internal/e2e`):** wires the real git/core/httpsrv stack behind
   an `httptest` server and runs real `git clone` — against a local `file://`
   upstream (deterministic) and, unless `-short`, a real GitHub clone.
-- **Postgres (`internal/store/pg`):** boots embedded-postgres, applies the
-  schema, and runs the store's queries against a real PG. Needs a writable
-  `$HOME` (download cache) and network access on the first run.
+- **Postgres (`internal/store/pg`):** boots one embedded-postgres for the
+  package (`TestMain`, port 54330) and gives each test its own empty database
+  (`startPG`), which `Open` migrates; the store's queries then run against a
+  real PG. Starting the server is the slow part (about 27s under `-race`), so
+  a new test costs well under a second. Needs a writable `$HOME` (download
+  cache) and network access on the first run.
 
 Dependencies are vendored (`vendor/`), so `go build` and `go test` work without
 a writable module cache.
