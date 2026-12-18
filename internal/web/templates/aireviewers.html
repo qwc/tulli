@@ -14,7 +14,7 @@
   <tbody>
   {{range .Reviewers}}
     <tr>
-      <td><a href="/ai-reviewers/{{.ID}}">{{.Name}}</a></td>
+      <td><a href="/ai-reviewers/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "ai_reviewer" .ID)}}</td>
       <td><code>{{.Label}}</code>{{if .BaseURL}} <span class="muted">{{.BaseURL}}</span>{{end}}</td>
       <td><code>{{.PromptVersion}}</code></td>
       <td>{{.DailyBudget}}</td>

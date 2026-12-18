@@ -12,7 +12,7 @@
   {{range .Robots}}
     <tr>
       <td>{{.ID}}</td>
-      <td><a href="/robots/{{.ID}}">{{.Name}}</a></td>
+      <td><a href="/robots/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "user" .ID)}}</td>
       <td><span class="badge role">{{.Role}}</span>{{if eq (printf "%s" .Role) "admin"}} <span class="badge bad" title="This robot can change everything an admin can">admin robot</span>{{end}}</td>
       <td>{{.Description}}</td>
       <td>{{if .LastUsedAt.IsZero}}never{{else}}{{when .LastUsedAt}}{{end}}</td>

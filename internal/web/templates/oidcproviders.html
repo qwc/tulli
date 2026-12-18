@@ -11,7 +11,7 @@
   <tbody>
   {{range .Providers}}
     <tr>
-      <td><a href="/oidc-providers/{{.ID}}">{{.Name}}</a> <span class="muted">({{.Slug}})</span></td>
+      <td><a href="/oidc-providers/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "oidc_provider" .ID)}} <span class="muted">({{.Slug}})</span></td>
       <td>{{.Type}}</td>
       <td><code>{{.Issuer}}</code></td>
       <td>{{if eq .SecretStatus "ok"}}<span class="badge clean">ok</span>{{else}}<span class="badge bad">missing</span>{{end}}</td>

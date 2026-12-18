@@ -15,13 +15,15 @@
   <thead><tr><th>#</th><th>User</th><th>Role</th><th>Sign-in</th><th>Credentials</th></tr></thead>
   <tbody>
   {{range .Data.Users}}
+    {{$m := $.Managed.By "user" .UserID}}
     <tr>
       <td>{{.UserID}}</td>
-      <td>
+      <td>{{template "managedbadge" $m}}
         {{if eq (printf "%s" .Kind) "robot"}}
         <a href="/robots/{{.UserID}}">{{.Name}}</a> <span class="muted">robot, managed on its robot page</span>
         {{else}}
-        <form method="post" action="/users/{{.UserID}}/profile"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+        {{if $m}}{{template "managed" ($.Managed.Banner "user" .UserID)}}{{end}}
+        <form method="post" action="/users/{{.UserID}}/profile"><input type="hidden" name="csrf" value="{{$.CSRF}}"><fieldset class="bare" {{if $m}}disabled{{end}}>
           <input type="text" name="name" value="{{.Name}}" placeholder="display name" aria-label="display name">
           {{if eq (printf "%s" .Kind) "human"}}<input type="text" name="email" value="{{.Email}}" placeholder="email" aria-label="email">{{end}}
           <select name="role" aria-label="role">
@@ -30,7 +32,7 @@
             <option value="admin" {{if eq (printf "%s" .Role) "admin"}}selected{{end}}>admin</option>
           </select>
           <button type="submit">Save</button>
-        </form>
+        </fieldset></form>
         {{end}}
       </td>
       <td><span class="badge role">{{.Role}}</span></td>
@@ -55,23 +57,23 @@
       <td>
         {{if .Disabled}}
         <form method="post" action="/users/{{.UserID}}/enable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button type="submit">Enable</button>
+          <button type="submit" {{if $m}}disabled{{end}}>Enable</button>
         </form>
         {{else if not .Self}}
         <form method="post" action="/users/{{.UserID}}/disable"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger" type="submit" title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
+          <button class="danger" type="submit" {{if $m}}disabled{{end}} title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
         </form>
         {{end}}
         {{if eq (printf "%s" .Kind) "human"}}
         <form method="post" action="/users/{{.UserID}}/security-officer"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           {{if .SecurityOfficer}}<span class="badge">security officer</span>
-          <input type="hidden" name="on" value="0"><button type="submit">Not security officer</button>
-          {{else}}<input type="hidden" name="on" value="1"><button type="submit" title="May look up who fetched what when fetch_records is investigate, with a reason; every lookup is audited">Make security officer</button>{{end}}
+          <input type="hidden" name="on" value="0"><button type="submit" {{if $m}}disabled{{end}}>Not security officer</button>
+          {{else}}<input type="hidden" name="on" value="1"><button type="submit" {{if $m}}disabled{{end}} title="May look up who fetched what when fetch_records is investigate, with a reason; every lookup is audited">Make security officer</button>{{end}}
         </form>
         {{end}}
         {{if and (eq (printf "%s" .Kind) "human") (not .Self)}}
         <form method="post" action="/users/{{.UserID}}/delete" onsubmit="return confirm('Delete this person? Their tokens, SSH keys, sessions, TOTP and team memberships go; past decisions keep their name. The email can be used again.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger" type="submit" title="Removes the account; history keeps their name">Delete</button>
+          <button class="danger" type="submit" {{if $m}}disabled{{end}} title="Removes the account; history keeps their name">Delete</button>
         </form>
         {{end}}
         {{if .Sessions}}

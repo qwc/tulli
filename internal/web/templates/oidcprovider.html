@@ -1,10 +1,12 @@
 {{define "content"}}
 {{with .Data}}
+{{$m := $.Managed.By "oidc_provider" .Provider.ID}}
 <p><a href="/oidc-providers">← Sign-in providers</a></p>
-<h1>{{.Provider.Name}}</h1>
+<h1>{{.Provider.Name}} {{template "managedbadge" $m}}</h1>
 
 {{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
+{{template "managed" ($.Managed.Banner "oidc_provider" .Provider.ID)}}
 
 <p>Register this redirect URI with the provider:</p>
 <pre class="snippet">{{.Provider.CallbackURL}}</pre>
@@ -14,7 +16,7 @@
    · Created {{when .Provider.CreatedAt}}, updated {{when .Provider.UpdatedAt}}</p>
 <p class="muted">Sign-in through this provider arrives in the next tulli release (spec §5.4); this page prepares it.</p>
 
-<fieldset>
+<fieldset {{if $m}}disabled{{end}}>
   <legend>Edit</legend>
   <form method="post" action="/oidc-providers/{{.Provider.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     {{template "oidcfields" (dict "Form" .Form "Types" .Types)}}
@@ -22,7 +24,7 @@
   </form>
 </fieldset>
 
-<fieldset>
+<fieldset {{if $m}}disabled{{end}}>
   <legend>Delete</legend>
   {{if .Provider.LinkedAccounts}}
   <p class="muted">{{.Provider.LinkedAccounts}} account(s) are linked to this provider, so it cannot be deleted. Disable it instead:

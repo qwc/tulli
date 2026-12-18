@@ -1,12 +1,14 @@
 {{define "content"}}
 {{with .Data}}
-<h1>Team {{.Team.Name}}</h1>
+{{$m := $.Managed.By "team" .Team.ID}}
+<h1>Team {{.Team.Name}} {{template "managedbadge" $m}}</h1>
 <p class="muted"><a href="/teams">All teams</a> · created {{when .Team.CreatedAt}} · changed {{when .Team.UpdatedAt}}</p>
 
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
 {{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{template "managed" ($.Managed.Banner "team" .Team.ID)}}
 
-<fieldset>
+<fieldset {{if $m}}disabled{{end}}>
   <legend>Team</legend>
   <form method="post" action="/teams/{{.Team.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     <div class="grid2">
@@ -35,11 +37,12 @@
   <tbody>
   {{range .Team.Rules}}
     <tr>
-      <td><code>{{.Pattern}}</code></td>
+      {{$rm := $.Managed.By "repo_rule" .ID}}
+      <td><code>{{.Pattern}}</code> {{template "managedbadge" $rm}}</td>
       <td><span class="badge role">{{.Role}}</span></td>
       <td>{{when .CreatedAt}}</td>
       <td><form method="post" action="/teams/{{$.Data.Team.ID}}/rules/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-        <button class="danger" type="submit">Remove</button></form></td>
+        <button class="danger" type="submit" {{if $rm}}disabled title="Managed by {{$rm}}"{{end}}>Remove</button></form></td>
     </tr>
   {{else}}
     <tr><td colspan="4" class="muted">No rules: this team owns no repos yet.</td></tr>
@@ -58,7 +61,7 @@
 
 <h2>Delete</h2>
 <form method="post" action="/teams/{{.Team.ID}}/delete" onsubmit="return confirm('Delete this team and its repo rules?');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <button class="danger" type="submit">Delete this team</button>
+  <button class="danger" type="submit" {{if $m}}disabled{{end}}>Delete this team</button>
   <span class="muted">Its repo rules go with it; nobody's account changes.</span>
 </form>
 {{end}}

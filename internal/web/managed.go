@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -224,4 +225,46 @@ func (s *Server) htmlRelease(w http.ResponseWriter, r *http.Request, me auth.Ide
 func isFieldErr(err error) bool {
 	_, ok := fielderr.Field(err)
 	return ok
+}
+
+// --- UI ---
+
+// managedMarks answers templates: which objects a tool manages. It reads
+// each kind once per page.
+type managedMarks struct {
+	ctx   context.Context
+	st    ManagedStore
+	csrf  string
+	path  string // the page, where a release returns to
+	admin bool
+	cache map[string]map[string]string
+}
+
+// By is the tool managing the object, "" when none; key is an id or a
+// setting's key.
+func (m *managedMarks) By(kind string, key any) (string, error) {
+	if m.cache == nil {
+		m.cache = map[string]map[string]string{}
+	}
+	all, ok := m.cache[kind]
+	if !ok {
+		var err error
+		if all, err = m.st.ManagedOfKind(m.ctx, kind); err != nil {
+			return "", err
+		}
+		m.cache[kind] = all
+	}
+	return all[fmt.Sprint(key)], nil
+}
+
+// managedBanner is what the "managed" partial shows on an object's page.
+type managedBanner struct {
+	By, Kind, Key, CSRF, Return string
+	Admin                       bool // may release
+}
+
+// Banner is the banner for one object; its By is "" when nobody manages it.
+func (m *managedMarks) Banner(kind string, key any) (managedBanner, error) {
+	by, err := m.By(kind, key)
+	return managedBanner{By: by, Kind: kind, Key: fmt.Sprint(key), CSRF: m.csrf, Return: m.path, Admin: m.admin}, err
 }

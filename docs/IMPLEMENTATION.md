@@ -1818,3 +1818,11 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   `TestManaged_UIRefused` (all 27 guarded routes refused and nothing changed;
   token revoke still allowed; API writes), `TestManaged_Release`,
   `TestManaged_DeleteClears`, `TestPG_ManagedObjects`.
+- UI (PR 3b): `page.Managed` (`managedMarks`, one read per kind per page)
+  for templates: `$.Managed.By kind id` gives the label (partial
+  `managedbadge`) and the `disabled` fieldsets and buttons;
+  `$.Managed.Banner kind id` gives the "managed" partial (the notice and,
+  for admins, the release form that returns to the page). On team, webhook,
+  sign-in provider, AI reviewer, AI waive rule and robot pages, their list
+  rows, the users list, settings and the repo page's waivers. Test:
+  `TestManaged_UIShows`.

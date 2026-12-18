@@ -81,12 +81,12 @@
     <tr>
       <td class="mono">{{if .Ref}}{{.Ref}}{{else}}all refs{{end}}</td>
       <td class="mono">{{if .LeakID}}secret <span title="leak {{.LeakID}}">{{short .LeakID}}</span>{{else}}{{.Fingerprint}}{{end}}</td>
-      <td>{{.Reason}}</td>
+      <td>{{.Reason}} {{template "managedbadge" .ManagedBy}}</td>
       <td class="muted">{{if .AI}}<span class="badge hint" title="waived automatically under an auto-waive rule">AI</span> {{end}}{{.Actor}}, {{when .CreatedAt}}</td>
       {{if $edit}}<td>
         <form method="post" action="/repos/{{$.Data.ID}}/overrides/{{.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-          <button class="danger" type="submit" title="the findings it covers block again at the next sweep; the AI never waives them again">Remove waiver</button>
-        </form></td>{{end}}
+          <button class="danger" type="submit" {{if .ManagedBy}}disabled{{end}} title="the findings it covers block again at the next sweep; the AI never waives them again">Remove waiver</button>
+        </form>{{if .ManagedBy}}{{template "managed" ($.Managed.Banner "override" .ID)}}{{end}}</td>{{end}}
     </tr>
   {{end}}
   </tbody>

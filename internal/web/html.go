@@ -130,6 +130,9 @@ type page struct {
 	// Admin is the active admin sidebar entry, "" outside the admin area
 	// (no sidebar). Both come from the request path.
 	Nav, Admin string
+	// Managed reads which objects a tool manages (spec §5.10), for labels,
+	// disabled forms and the release banner.
+	Managed *managedMarks
 }
 
 // navSection is the top-bar entry a URL path belongs to.
@@ -182,7 +185,8 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name
 	// than a half-written 200.
 	var buf bytes.Buffer
 	if err := t.ExecuteTemplate(&buf, "base.html", page{Me: me, Title: title, Data: data, CSRF: s.csrfToken(r), NoHosts: s.hostsUnset(), Window: s.windowView(r, me), Triage: me.UserID != 0 && s.mayTriage(r.Context(), me) || isGlobalReviewer(me),
-		Nav: navSection(r.URL.Path), Admin: adminSectionFor(me, r.URL.Path)}); err != nil {
+		Nav: navSection(r.URL.Path), Admin: adminSectionFor(me, r.URL.Path),
+		Managed: &managedMarks{ctx: r.Context(), st: s.store, csrf: s.csrfToken(r), path: r.URL.Path, admin: me.Role == auth.RoleAdmin}}); err != nil {
 		s.log.Error("template render failed", "name", name, "err", err)
 		http.Error(w, "template error", http.StatusInternalServerError)
 		return

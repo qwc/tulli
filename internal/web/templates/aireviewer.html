@@ -1,11 +1,13 @@
 {{define "content"}}
 {{with .Data}}
-<h1>AI reviewer {{.Reviewer.Name}}</h1>
+{{$m := $.Managed.By "ai_reviewer" .Reviewer.ID}}
+<h1>AI reviewer {{.Reviewer.Name}} {{template "managedbadge" $m}}</h1>
 <p class="muted"><a href="/ai-reviewers">All AI reviewers</a> · <code>{{.Reviewer.Label}}</code> · prompt <code>{{.Reviewer.PromptVersion}}</code>
   · created {{when .Reviewer.CreatedAt}} · changed {{when .Reviewer.UpdatedAt}}</p>
 
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
 {{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{template "managed" ($.Managed.Banner "ai_reviewer" .Reviewer.ID)}}
 {{with .Test}}<div class="banner ok">Test answer for a sample finding (a placeholder key in a README):
   <strong>{{.Suggestion}}</strong> {{printf "%.2f" .Confidence}} &mdash; {{.Rationale}}</div>{{end}}
 
@@ -13,7 +15,7 @@
   <button type="submit" title="reviews a built-in sample finding; counts as one call to the provider, not against the daily budget">Test with a sample finding</button>
 </form>
 
-<fieldset>
+<fieldset {{if $m}}disabled{{end}}>
   <legend>Settings</legend>
   <form method="post" action="/ai-reviewers/{{.Reviewer.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     {{template "aireviewerfields" (dict "R" .Reviewer "Providers" .Providers "Default" .Default)}}
@@ -22,7 +24,7 @@
 </fieldset>
 
 <form method="post" action="/ai-reviewers/{{.Reviewer.ID}}/delete" onsubmit="return confirm('Delete this AI reviewer? Its past suggestions stay.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <button class="danger" type="submit">Delete this AI reviewer</button>
+  <button class="danger" type="submit" {{if $m}}disabled{{end}}>Delete this AI reviewer</button>
 </form>
 {{end}}
 {{end}}

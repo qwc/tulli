@@ -46,6 +46,12 @@
   .badge.clean { background: #e7f7ee; color: #0a6; }
   .badge.bad { background: #fde8e8; color: var(--bad); }
   .badge.role { background: #eef; color: #338; }
+  button:disabled, fieldset:disabled button { opacity: .4; cursor: not-allowed; }
+  fieldset:disabled input, fieldset:disabled textarea, fieldset:disabled select { cursor: not-allowed; }
+  fieldset.bare { border: 0; padding: 0; margin: 0; display: inline; }
+  .badge.managed { background: #f1ecfb; color: #5b3d99; }
+  .banner.managed { background: #f1ecfb; color: #3d2870; }
+  .banner.managed details { margin-top: .4rem; }
   .badge.hint { background: #fff4d6; color: #7a5a00; font-weight: 500; }
   .badge.ref { background: #f0f0f0; color: #444; font-weight: 500; }
   .sev { display: inline-block; padding: .1rem .5rem; border-radius: 999px; font-size: .75rem; font-weight: 600; background: #f1f1f1; color: #555; }
@@ -129,6 +135,17 @@
 </main>
 </body>
 </html>
+{{define "managed"}}{{if .By}}<div class="banner managed" id="managed">
+  <strong>Managed by {{.By}}.</strong> Change it there: tulli shows it read-only here and refuses changes made in the UI.
+  {{if .Admin}}<details><summary>Release it from {{.By}}</summary>
+    <form method="post" action="/managed/{{.Kind}}/{{.Key}}/release"><input type="hidden" name="csrf" value="{{.CSRF}}">
+      <input type="hidden" name="return" value="{{.Return}}">
+      <p class="muted">For an incident that cannot wait for {{.By}}. The release is audited; {{.By}}'s next run shows the drift and takes the object back.</p>
+      <label>Reason</label><input type="text" name="reason" minlength="3" maxlength="500" required placeholder="e.g. incident 42: robot token leaked">
+      <p><button class="danger" type="submit">Release</button></p>
+    </form></details>{{end}}
+</div>{{end}}{{end}}
+{{define "managedbadge"}}{{if .}}<span class="badge managed" title="Managed by {{.}}; read-only here">{{.}}</span>{{end}}{{end}}
 {{define "fetchprivacy"}}<p class="muted" id="fetch-privacy">
 {{if eq .Records "off"}}tulli does not keep who fetched what: fetches are recorded without your account or IP address,
   and when a repository is quarantined only its owners are told.

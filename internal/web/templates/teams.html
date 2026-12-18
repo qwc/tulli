@@ -13,9 +13,9 @@
   <tbody>
   {{range .Teams}}
     <tr>
-      <td><a href="/teams/{{.ID}}">{{.Name}}</a>{{if .Description}}<div class="muted">{{.Description}}</div>{{end}}</td>
+      <td><a href="/teams/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "team" .ID)}}{{if .Description}}<div class="muted">{{.Description}}</div>{{end}}</td>
       <td>{{len .MemberNames}}{{if .SyncedNames}} + {{len .SyncedNames}} synced{{end}}</td>
-      <td>{{range .Rules}}<div><code>{{.Pattern}}</code> <span class="badge role">{{.Role}}</span></div>{{else}}<span class="muted">none</span>{{end}}</td>
+      <td>{{range .Rules}}<div><code>{{.Pattern}}</code> <span class="badge role">{{.Role}}</span> {{template "managedbadge" ($.Managed.By "repo_rule" .ID)}}</div>{{else}}<span class="muted">none</span>{{end}}</td>
     </tr>
   {{else}}
     <tr><td colspan="3" class="muted">No teams yet.</td></tr>

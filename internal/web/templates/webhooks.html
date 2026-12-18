@@ -11,7 +11,7 @@
   <tbody>
   {{range .Hooks}}
     <tr>
-      <td><a href="/webhooks/{{.ID}}">{{.Name}}</a></td>
+      <td><a href="/webhooks/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "webhook" .ID)}}</td>
       <td>{{.Format}}</td>
       <td>{{if .URL}}<code>{{.URL}}</code>{{else}}<span class="muted">URL in <code>{{.SecretRef}}</code></span>{{end}}{{if .Target}} → <code>{{.Target}}</code>{{end}}</td>
       <td>{{range $i, $e := .Events}}{{if $i}}, {{end}}<code>{{$e}}</code>{{end}}</td>

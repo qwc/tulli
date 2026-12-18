@@ -1,16 +1,18 @@
 {{define "content"}}
 {{with .Data}}
-<h1>Webhook {{.Hook.Name}}</h1>
+{{$m := $.Managed.By "webhook" .Hook.ID}}
+<h1>Webhook {{.Hook.Name}} {{template "managedbadge" $m}}</h1>
 <p class="muted"><a href="/webhooks">All webhooks</a> · created {{when .Hook.CreatedAt}} · changed {{when .Hook.UpdatedAt}}</p>
 
 {{if .Error}}<div class="banner err">{{.Error}}</div>{{end}}
 {{if .Message}}<div class="banner ok">{{.Message}}</div>{{end}}
+{{template "managed" ($.Managed.Banner "webhook" .Hook.ID)}}
 
 <form class="inline" method="post" action="/webhooks/{{.Hook.ID}}/test"><input type="hidden" name="csrf" value="{{$.CSRF}}">
   <button type="submit">Send a test event</button>
 </form>
 
-<fieldset>
+<fieldset {{if $m}}disabled{{end}}>
   <legend>Settings</legend>
   <form method="post" action="/webhooks/{{.Hook.ID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
     {{template "webhookfields" (dict "Hook" .Hook "Formats" .Formats "Events" .Events "Teams" .Teams)}}
@@ -41,7 +43,7 @@
 </table>
 
 <form method="post" action="/webhooks/{{.Hook.ID}}/delete"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-  <button class="danger" type="submit">Delete this webhook</button>
+  <button class="danger" type="submit" {{if $m}}disabled{{end}}>Delete this webhook</button>
 </form>
 {{end}}
 {{end}}

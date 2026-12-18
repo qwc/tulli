@@ -442,3 +442,109 @@ func TestManaged_DeleteClears(t *testing.T) {
 		t.Errorf("person's mark left behind: %q", by)
 	}
 }
+
+// The UI shows what a tool manages: a label on the object and its list row,
+// read-only forms, and for admins the release form that returns to the
+// page. Unmanaged objects show none of it.
+func TestManaged_UIShows(t *testing.T) {
+	e := newManagedEnv(t)
+	mk := func(path string, body map[string]any, managed bool) int64 {
+		t.Helper()
+		if managed {
+			body = with(body, "managed_by", "terraform")
+		}
+		code, o, raw := e.call(t, "POST", path, body)
+		if code != http.StatusCreated && code != http.StatusAccepted {
+			t.Fatalf("create %s: %d %s", path, code, raw)
+		}
+		return o.ID
+	}
+	oidc := func(slug string) map[string]any {
+		return map[string]any{"slug": slug, "name": slug, "type": "entra",
+			"tenant_id": "11111111-2222-3333-4444-555555555555", "client_id": "app-1", "secret_ref": "file:contoso"}
+	}
+	type pair struct{ list, page, kind string }
+	var pages []struct {
+		pair
+		managed, free int64
+	}
+	add := func(p pair, api string, body func(n string) map[string]any) {
+		pages = append(pages, struct {
+			pair
+			managed, free int64
+		}{p, mk(api, body("tf"), true), mk(api, body("free"), false)})
+	}
+	add(pair{"/teams", "/teams/%d", "team"}, "/api/v1/teams", func(n string) map[string]any { return map[string]any{"name": n} })
+	add(pair{"/webhooks", "/webhooks/%d", "webhook"}, "/api/v1/webhooks", func(n string) map[string]any {
+		return map[string]any{"name": n, "format": "json", "url": "https://hooks.example/" + n, "events": []string{"quarantine"}}
+	})
+	add(pair{"/robots", "/robots/%d", "user"}, "/api/v1/robots", func(n string) map[string]any { return map[string]any{"name": "robot-" + n} })
+	add(pair{"/oidc-providers", "/oidc-providers/%d", "oidc_provider"}, "/api/v1/oidc-providers", func(n string) map[string]any { return oidc("p-" + n) })
+	add(pair{"/ai-reviewers", "/ai-reviewers/%d", "ai_reviewer"}, "/api/v1/ai-reviewers", func(n string) map[string]any { return with(localReviewer, "name", n) })
+	add(pair{"/ai-waive-rules", "/ai-waive-rules/%d", "ai_waive_rule"}, "/api/v1/ai-waive-rules", func(n string) map[string]any { return with(fixturesRule, "name", n) })
+
+	c := browserLogin(t, e.ts, adminTok)
+	for _, p := range pages {
+		managed := fmt.Sprintf(p.page, p.managed)
+		_, body := getBody(t, c, e.ts.URL+managed)
+		for _, want := range []string{
+			`class="badge managed"`, `id="managed"`, "Managed by terraform.",
+			fmt.Sprintf(`action="/managed/%s/%d/release"`, p.kind, p.managed),
+			fmt.Sprintf(`name="return" value="%s"`, managed),
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("%s: missing %s", managed, want)
+			}
+		}
+		offManaged := strings.Count(body, "<fieldset disabled>") + strings.Count(body, `type="submit" disabled`)
+		free := fmt.Sprintf(p.page, p.free)
+		_, body = getBody(t, c, e.ts.URL+free)
+		if strings.Contains(body, "badge managed") || strings.Contains(body, "/release\"") || strings.Contains(body, "<fieldset disabled>") {
+			t.Errorf("%s: an unmanaged object looks managed", free)
+		}
+		if offFree := strings.Count(body, `type="submit" disabled`); offManaged == 0 || offManaged <= offFree {
+			t.Errorf("%s: %d disabled controls, unmanaged twin %d", managed, offManaged, offFree)
+		}
+		_, body = getBody(t, c, e.ts.URL+p.list)
+		if n := strings.Count(body, `class="badge managed"`); n != 1 {
+			t.Errorf("%s: %d managed labels, want 1", p.list, n)
+		}
+	}
+
+	// People: the row carries the label, read-only forms and the release form.
+	person := mk("/api/v1/users", map[string]any{"email": "pia@test.example", "role": "viewer", "kind": "human"}, true)
+	_, body := getBody(t, c, e.ts.URL+"/users")
+	if !strings.Contains(body, fmt.Sprintf(`action="/managed/user/%d/release"`, person)) || !strings.Contains(body, `<fieldset class="bare" disabled>`) {
+		t.Errorf("/users: no label, release form or read-only profile for the managed person")
+	}
+
+	// Settings: the managed one is read-only, the others are not.
+	if code, _, raw := e.call(t, "PUT", "/api/v1/settings/refresh_cooldown", map[string]any{"value": "48h", "managed_by": "terraform"}); code != http.StatusOK {
+		t.Fatalf("setting: %d %s", code, raw)
+	}
+	_, body = getBody(t, c, e.ts.URL+"/settings")
+	if !strings.Contains(body, `<fieldset id="refresh_cooldown" disabled>`) || !strings.Contains(body, `action="/managed/setting/refresh_cooldown/release"`) {
+		t.Errorf("/settings: refresh_cooldown is not shown as managed")
+	}
+	if strings.Count(body, " disabled>") != 1 {
+		t.Errorf("/settings: %d disabled fieldsets, want only the managed one", strings.Count(body, " disabled>"))
+	}
+
+	// A waiver on the repo page: a reviewer sees the label and a disabled
+	// remove button, but no release form (admins only).
+	repo, _ := e.mem.UpsertRepo(t.Context(), "https://example.org/w.git", "/m/w.git")
+	mk(fmt.Sprintf("/api/v1/repos/%d/overrides", repo), map[string]any{"fingerprint": "abc:c.yml:generic-api-key:3", "reason": "fixture"}, true)
+	_, revTok := mkUser(t, e.ts, "rita", "reviewer", "human")
+	rc := browserLogin(t, e.ts, revTok)
+	_, body = getBody(t, rc, fmt.Sprintf("%s/repos/%d", e.ts.URL, repo))
+	if !strings.Contains(body, `class="badge managed"`) || !strings.Contains(body, "Managed by terraform.") {
+		t.Errorf("repo page: the managed waiver is not labelled")
+	}
+	if strings.Contains(body, "/release\"") {
+		t.Errorf("repo page: a reviewer is offered the release form")
+	}
+	_, body = getBody(t, c, fmt.Sprintf("%s/repos/%d", e.ts.URL, repo))
+	if !strings.Contains(body, "/release\"") {
+		t.Errorf("repo page: an admin is not offered the release form")
+	}
+}

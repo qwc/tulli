@@ -15,7 +15,7 @@
   <tbody>
   {{range .Rules}}
     <tr>
-      <td><a href="/ai-waive-rules/{{.ID}}">{{.Name}}</a></td>
+      <td><a href="/ai-waive-rules/{{.ID}}">{{.Name}}</a> {{template "managedbadge" ($.Managed.By "ai_waive_rule" .ID)}}</td>
       <td>{{range $i, $r := .RuleIDs}}{{if $i}}, {{end}}<code>{{$r}}</code>{{end}}</td>
       <td>{{range $i, $c := .PathClasses}}{{if $i}}, {{end}}{{if eq $c "code"}}<strong>{{$c}}</strong>{{else}}{{$c}}{{end}}{{end}}</td>
       <td>{{printf "%.2f" .MinConfidence}}</td>

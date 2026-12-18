@@ -23,9 +23,11 @@
 {{end}}
 
 {{range .Rows}}
-<fieldset id="{{.Key}}">
+{{$m := $.Managed.By "setting" .Key}}
+{{if $m}}{{template "managed" ($.Managed.Banner "setting" .Key)}}{{end}}
+<fieldset id="{{.Key}}" {{if $m}}disabled{{end}}>
   <legend><code>{{.Key}}</code>
-    <span class="badge role">{{.Source}}</span>{{if .Invalid}} <span class="badge bad">invalid</span>{{end}}</legend>
+    <span class="badge role">{{.Source}}</span> {{template "managedbadge" $m}}{{if .Invalid}} <span class="badge bad">invalid</span>{{end}}</legend>
   <p class="muted">{{.Help}}</p>
   {{if .Invalid}}<div class="banner err">The stored value no longer validates and is ignored: {{.Invalid}}</div>{{end}}
   <form method="post" action="/settings/{{.Key}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
