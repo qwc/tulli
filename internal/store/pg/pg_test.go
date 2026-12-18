@@ -588,3 +588,43 @@ func TestPG_ComponentScopes(t *testing.T) {
 		t.Fatalf("still owed after settling: %v", owed)
 	}
 }
+
+// Own-CVE checks on real Postgres (§8.10): replaced per run, kept in order,
+// and a repo counts as checked once it has any.
+func TestPG_OwnCVEChecks(t *testing.T) {
+	dsn := startPG(t)
+	ctx := context.Background()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	a, _ := s.UpsertRepo(ctx, "https://github.com/o/a", "/m/a.git")
+	b, _ := s.UpsertRepo(ctx, "https://github.com/o/b", "/m/b.git")
+	if never, err := s.ReposWithoutOwnCheck(ctx); err != nil || len(never) != 2 {
+		t.Fatalf("never checked = %v, %v; want both", never, err)
+	}
+	first := []core.OwnCheck{
+		{Ref: "refs/heads/main", Tip: "t0", Manifest: "go.mod", Note: "no version"},
+		{Ref: "refs/tags/v1.1.0", Tip: "t2", Manifest: "go.mod", PURL: "pkg:golang/x@v1.1.0", VersionFrom: "tag"},
+		{Ref: "refs/tags/v1.0.0", Tip: "t1", Manifest: "go.mod", PURL: "pkg:golang/x@v1.0.0", VersionFrom: "tag"},
+	}
+	if err := s.ReplaceOwnCVEChecks(ctx, a, first); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.OwnCVEChecks(ctx, a)
+	if err != nil || len(got) != 3 || got[1].Ref != "refs/tags/v1.1.0" || got[1].PURL != "pkg:golang/x@v1.1.0" ||
+		got[2].Tip != "t1" || got[0].Note != "no version" || got[0].CheckedAt.IsZero() {
+		t.Fatalf("checks = %+v, %v", got, err)
+	}
+	if err := s.ReplaceOwnCVEChecks(ctx, a, first[:1]); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.OwnCVEChecks(ctx, a); len(got) != 1 {
+		t.Fatalf("after replace: %+v", got)
+	}
+	if never, _ := s.ReposWithoutOwnCheck(ctx); len(never) != 1 || never[0] != b {
+		t.Fatalf("never checked = %v, want only %d", never, b)
+	}
+}

@@ -59,6 +59,9 @@ type DeepWorker struct {
 	// depTriage is the dependency_cve_triage setting (§8.10): which new
 	// matches the notifier hears about. nil = all of them.
 	depTriage func() string
+	// after is told about every finished scan: the own-CVE check (§8.10)
+	// follows the default branch. nil = nobody.
+	after core.Enqueuer
 
 	mu sync.Mutex
 	// busy marks repos with a deep scan queued or running. Every deep scan
@@ -86,6 +89,13 @@ func (w *DeepWorker) WithTriageNotifier(n TriageNotifier) *DeepWorker {
 // announced, as the queue does not list it (§8.10).
 func (w *DeepWorker) WithDependencyTriage(setting func() string) *DeepWorker {
 	w.depTriage = setting
+	return w
+}
+
+// WithAfterScan sets who runs after every finished deep scan of a repo
+// (the own-CVE check, §8.10).
+func (w *DeepWorker) WithAfterScan(e core.Enqueuer) *DeepWorker {
+	w.after = e
 	return w
 }
 
@@ -199,6 +209,9 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 		}
 	}
 	w.log.Info("deep scan complete", "repo_id", req.RepoID, "ref", ref, "matches", len(res.Matches))
+	if w.after != nil {
+		w.after.Enqueue(req)
+	}
 	return nil
 }
 

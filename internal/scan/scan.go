@@ -92,6 +92,8 @@ type Package struct {
 	Version string
 	// Scope is whose package it is (core.ScopeOwn, ScopeDirect, …; §8.10).
 	Scope string
+	// bomRef is the SBOM component trivy matched (ScanPackages only).
+	bomRef string
 }
 
 // Match is a Vulnerability affecting a Package, as reported by the deep scanner

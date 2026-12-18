@@ -1,11 +1,14 @@
 package scan
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +25,8 @@ type Trivy struct {
 	// runFn executes trivy over a worktree and returns its JSON report.
 	// Injectable so the parser and worker are tested without the binary.
 	runFn func(ctx context.Context, worktree string) ([]byte, error)
+	// sbomFn runs `trivy sbom` over a CycloneDX file (own CVEs, §8.10).
+	sbomFn func(ctx context.Context, sbomPath string) ([]byte, error)
 	// dbFn downloads a fresh vulnerability DB into the cache (RefreshDB).
 	dbFn func(ctx context.Context) error
 
@@ -29,9 +34,20 @@ type Trivy struct {
 	// refresh replaces that DB. Scans share the read lock, a refresh takes the
 	// write lock, so no scan ever sees a half-written DB.
 	dbMu sync.RWMutex
+	// afterDB runs after every successful DB refresh: new advisories may
+	// hit packages already known (the own-CVE re-check, §8.10).
+	afterDB func(ctx context.Context)
 }
 
-func NewTrivy() *Trivy { return &Trivy{runFn: runTrivy, dbFn: runTrivyDBDownload} }
+// OnDBRefreshed sets what runs after every successful DB refresh.
+func (t *Trivy) OnDBRefreshed(f func(ctx context.Context)) *Trivy {
+	t.afterDB = f
+	return t
+}
+
+func NewTrivy() *Trivy {
+	return &Trivy{runFn: runTrivy, sbomFn: runTrivySBOM, dbFn: runTrivyDBDownload}
+}
 
 func (t *Trivy) Name() string { return "trivy" }
 
@@ -74,6 +90,9 @@ func (t *Trivy) RunDBRefresh(ctx context.Context, interval time.Duration, log *s
 			return
 		}
 		log.Info("trivy DB refreshed", "dur", time.Since(start).Round(time.Second).String())
+		if t.afterDB != nil {
+			t.afterDB(ctx)
+		}
 	}
 	refresh()
 	tick := time.NewTicker(interval)
@@ -121,8 +140,9 @@ type trivyReport struct {
 			References    []string `json:"References"`
 			PkgID         string   `json:"PkgID"`
 			PkgIdentifier struct {
-				PURL string `json:"PURL"`
-				UID  string `json:"UID"`
+				PURL   string `json:"PURL"`
+				UID    string `json:"UID"`
+				BOMRef string `json:"BOMRef"` // set when the input was an SBOM
 			} `json:"PkgIdentifier"`
 		} `json:"Vulnerabilities"`
 		// Packages is the full package list (--list-all-pkgs); it carries the
@@ -168,7 +188,8 @@ func parseTrivy(data []byte) (DeepResult, error) {
 				purl = "pkg:generic/" + v.PkgName + "@" + v.InstalledVersion
 			}
 			out.Matches = append(out.Matches, Match{
-				Package: Package{PURL: purl, Name: v.PkgName, Version: v.InstalledVersion, Scope: trivyScope(relation)},
+				Package: Package{PURL: purl, Name: v.PkgName, Version: v.InstalledVersion, Scope: trivyScope(relation),
+					bomRef: v.PkgIdentifier.BOMRef},
 				Vuln: Vulnerability{
 					Source:     trivySource(v.VulnerabilityID),
 					SourceID:   v.VulnerabilityID,
@@ -253,6 +274,92 @@ func runTrivy(ctx context.Context, worktree string) ([]byte, error) {
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("trivy fs: %w", err)
+	}
+	return out, nil
+}
+
+// ScanPackages matches the given packages against the vulnerability DB
+// (own CVEs, spec §8.10): it writes them into a CycloneDX SBOM and runs
+// `trivy sbom` on it, offline like every scan. Each match carries the
+// package as given (PURL and scope), whatever form trivy reports it in.
+func (t *Trivy) ScanPackages(ctx context.Context, pkgs []Package) (DeepResult, error) {
+	if len(pkgs) == 0 {
+		return DeepResult{}, nil
+	}
+	type component struct {
+		Type    string `json:"type"`
+		BOMRef  string `json:"bom-ref"`
+		Group   string `json:"group,omitempty"`
+		Name    string `json:"name"`
+		Version string `json:"version,omitempty"`
+		PURL    string `json:"purl"`
+	}
+	byRef := map[string]Package{}
+	comps := make([]component, 0, len(pkgs))
+	for i, p := range pkgs {
+		ref := "c" + strconv.Itoa(i)
+		byRef[ref] = p
+		// trivy matches on the name (checked with 0.72.0: a Go package
+		// named by its PURL matches nothing); Maven keeps group apart.
+		c := component{Type: "library", BOMRef: ref, Name: cmp.Or(p.Name, p.PURL), Version: p.Version, PURL: p.PURL}
+		if group, artifact, ok := strings.Cut(c.Name, ":"); ok && strings.HasPrefix(p.PURL, "pkg:maven/") {
+			c.Group, c.Name = group, artifact
+		}
+		comps = append(comps, c)
+	}
+	doc, err := json.Marshal(map[string]any{
+		"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+		"metadata":   map[string]any{"component": map[string]any{"type": "application", "name": "tulli-own-cve-check", "bom-ref": "root"}},
+		"components": comps,
+	})
+	if err != nil {
+		return DeepResult{}, err
+	}
+	f, err := os.CreateTemp("", "tulli-own-*.cdx.json")
+	if err != nil {
+		return DeepResult{}, err
+	}
+	defer os.Remove(f.Name())
+	if _, err := f.Write(doc); err != nil {
+		f.Close()
+		return DeepResult{}, err
+	}
+	if err := f.Close(); err != nil {
+		return DeepResult{}, err
+	}
+	t.dbMu.RLock()
+	out, err := t.sbomFn(ctx, f.Name())
+	t.dbMu.RUnlock()
+	if err != nil {
+		return DeepResult{}, err
+	}
+	res, err := parseTrivy(out)
+	if err != nil {
+		return DeepResult{}, err
+	}
+	kept := res.Matches[:0]
+	for _, m := range res.Matches {
+		p, ok := byRef[m.Package.bomRef]
+		if !ok {
+			continue // not one of ours
+		}
+		m.Package = p
+		kept = append(kept, m)
+	}
+	res.Matches = kept
+	return res, nil
+}
+
+// runTrivySBOM runs `trivy sbom` over a CycloneDX file.
+func runTrivySBOM(ctx context.Context, sbomPath string) ([]byte, error) {
+	if _, err := exec.LookPath("trivy"); err != nil {
+		return nil, fmt.Errorf("trivy not installed: %w", err)
+	}
+	cmd := exec.CommandContext(ctx, "trivy", "sbom",
+		"--quiet", "--format", "json", "--scanners", "vuln", "--skip-db-update", sbomPath)
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("trivy sbom: %w", err)
 	}
 	return out, nil
 }

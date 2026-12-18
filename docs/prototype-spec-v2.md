@@ -2640,7 +2640,8 @@ and a `pyproject.toml` has two.
   never moves. The re-join for dependency CVEs stays deferred (§8.5).
 
 Every run puts each identity into the `components` list of a CycloneDX 1.5
-SBOM and runs `trivy sbom --skip-db-update` on it. That was checked with trivy
+SBOM, with its registry name (trivy matches on the name) and PURL, and runs
+`trivy sbom --skip-db-update` on it. That was checked with trivy
 0.72.0: Go, npm, PyPI, Maven and Cargo packages all match.
 
 #### Data

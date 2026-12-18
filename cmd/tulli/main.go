@@ -36,6 +36,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/mirror"
 	"codeberg.org/qwc/tulli/internal/notify"
 	"codeberg.org/qwc/tulli/internal/oidc"
+	"codeberg.org/qwc/tulli/internal/ownpkg"
 	"codeberg.org/qwc/tulli/internal/scan"
 	"codeberg.org/qwc/tulli/internal/secretref"
 	"codeberg.org/qwc/tulli/internal/settings"
@@ -56,6 +57,7 @@ type backend interface {
 	core.Store
 	scan.Store
 	scan.DeepStore
+	scan.OwnStore
 	scan.BackfillStore
 	mirror.Store
 	mirror.RefreshStore
@@ -209,6 +211,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		settings.KeySecretPlaceholders:   os.Getenv("TULLI_SECRET_PLACEHOLDERS"),
 		settings.KeySecretDowngradePaths: os.Getenv("TULLI_SECRET_DOWNGRADE_PATHS"),
 		settings.KeyDependencyCVETriage:  os.Getenv("TULLI_DEPENDENCY_CVE_TRIAGE"),
+		settings.KeyOwnCVETags:           os.Getenv("TULLI_OWN_CVE_TAGS"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
@@ -346,9 +349,40 @@ func run(log *slog.Logger, cfg runConfig) int {
 	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log).
 		WithTriageNotifier(triage).WithDependencyTriage(opSettings.DependencyCVETriage)
 	go deepWorker.Run(ctx)
+	_, trivyErr := exec.LookPath("trivy")
+
+	// Own CVEs (spec §8.10): the project's own package at the default branch
+	// and the latest release tags, matched without a tree export. It follows
+	// the deep lane, promoted tags and every DB refresh. Needs trivy.
+	var ownCheck core.Enqueuer // nil = no own-CVE check
+	if trivyErr == nil {
+		listTags := func(ctx context.Context, repoPath string) ([]ownpkg.Tag, error) {
+			tags, err := git.ListTags(ctx, repoPath)
+			out := make([]ownpkg.Tag, len(tags))
+			for i, t := range tags {
+				out[i] = ownpkg.Tag{Name: t.Name, Commit: t.Commit, Created: t.Created}
+			}
+			return out, err
+		}
+		checker := scan.NewOwnChecker(trivy, st, git.DefaultBranch, listTags, git.ReadFiles, opSettings.OwnCVETags, log).
+			WithTriageNotifier(triage)
+		go checker.Run(ctx)
+		ownCheck = checker
+		deepWorker.WithAfterScan(checker)
+		trivy.OnDBRefreshed(func(ctx context.Context) {
+			repos, err := st.ListRepos(ctx)
+			if err != nil {
+				log.Error("own CVE re-check: cannot list repos", "err", err)
+				return
+			}
+			for _, r := range repos {
+				checker.Enqueue(core.ScanRequest{RepoID: r.ID, RepoPath: r.MirrorPath})
+			}
+		})
+	}
+
 	// The image ships a DB pre-warmed at build time; a long-running instance
 	// keeps it current here (#9, #33). Scans themselves stay offline.
-	_, trivyErr := exec.LookPath("trivy")
 	if cfg.trivyDB > 0 {
 		if trivyErr == nil {
 			go trivy.RunDBRefresh(ctx, cfg.trivyDB, log)
@@ -366,7 +400,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		if trivyErr == nil {
 			deepLane = deepWorker
 		}
-		go scan.NewBackfill(st, worker, deepLane, git.DefaultBranch, log).Run(ctx, cfg.backfill)
+		go scan.NewBackfill(st, worker, deepLane, git.DefaultBranch, log).WithOwnCheck(ownCheck).Run(ctx, cfg.backfill)
 	}
 
 	// Staged refresh (spec §8.9): fetch upstream into hidden staging refs, scan
@@ -375,7 +409,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		refresher := mirror.NewRefresher(st, worker, deepWorker, reconciler, mirror.RefreshConfig{
 			Interval: cfg.refreshEvery, Cooldown: cfg.cooldown, CooldownFunc: opSettings.RefreshCooldown,
 			AgeOut: cfg.ageOut, Tick: cfg.refreshTick,
-		}, log).WithHeldNotifier(triage)
+		}, log).WithHeldNotifier(triage).WithOwnCheck(ownCheck)
 		go refresher.Run(ctx)
 		log.Info("refresh enabled", "interval", cfg.refreshEvery.String(), "cooldown", opSettings.RefreshCooldown().String(),
 			"age_out", cfg.ageOut.String())

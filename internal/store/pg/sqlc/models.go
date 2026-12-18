@@ -190,6 +190,18 @@ type Override struct {
 	AutoWaiverID *int64
 }
 
+type OwnCveCheck struct {
+	RepoID      int64
+	Pos         int32
+	Ref         string
+	TipSha      string
+	Manifest    string
+	Purl        string
+	VersionFrom string
+	Note        string
+	CheckedAt   pgtype.Timestamptz
+}
+
 type RefUpdate struct {
 	ID          int64
 	RepoID      int64

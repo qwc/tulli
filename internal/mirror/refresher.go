@@ -84,6 +84,7 @@ type Refresher struct {
 	store RefreshStore
 	scans core.Enqueuer // fast lane (gitleaks): gates promotion
 	deep  core.Enqueuer // deep lane (trivy): informational, after promotion; may be nil
+	own   core.Enqueuer // own-CVE check (§8.10): after a tag is promoted; may be nil
 	recon interface {
 		ReconcileRepo(ctx context.Context, repoID int64, repoPath string) error
 	}
@@ -119,7 +120,13 @@ type HeldNotifier interface {
 	TriageHeld(ctx context.Context, u core.RefUpdate) error
 }
 
-// WithHeldNotifier sets who hears about held tags.
+// WithOwnCheck sets the own-CVE check (§8.10) told about promoted tags.
+func (r *Refresher) WithOwnCheck(own core.Enqueuer) *Refresher {
+	r.own = own
+	return r
+}
+
+// WithHeldNotifier sets who hears about held tag moves.
 func (r *Refresher) WithHeldNotifier(n HeldNotifier) *Refresher {
 	r.held = n
 	return r
@@ -353,7 +360,7 @@ func (r *Refresher) PromoteRepo(ctx context.Context, c core.RefreshCandidate) er
 		cooldown = *c.Cooldown
 	}
 	now := r.now()
-	promoted, branches := 0, false
+	promoted, branches, tags := 0, false, false
 	for _, u := range open {
 		if !Eligible(u, v, cooldown, now) {
 			continue
@@ -376,6 +383,7 @@ func (r *Refresher) PromoteRepo(ctx context.Context, c core.RefreshCandidate) er
 		}
 		promoted++
 		branches = branches || strings.HasPrefix(u.Ref, "refs/heads/")
+		tags = tags || strings.HasPrefix(u.Ref, "refs/tags/")
 		r.log.Info("promoted", "repo_id", c.ID, "ref", u.Ref, "kind", u.Kind, "new", u.NewSHA)
 	}
 	if promoted == 0 {
@@ -391,6 +399,11 @@ func (r *Refresher) PromoteRepo(ctx context.Context, c core.RefreshCandidate) er
 	// lane never gates (§6.6), so it runs after promotion, not before.
 	if branches && r.deep != nil {
 		r.deep.Enqueue(core.ScanRequest{RepoID: c.ID, RepoPath: c.MirrorPath})
+	}
+	// A new, moved or deleted tag changes which releases the own-CVE check
+	// looks at (§8.10). A moved branch reaches it through the deep lane.
+	if tags && r.own != nil {
+		r.own.Enqueue(core.ScanRequest{RepoID: c.ID, RepoPath: c.MirrorPath})
 	}
 	return nil
 }

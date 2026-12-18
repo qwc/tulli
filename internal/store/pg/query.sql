@@ -965,3 +965,23 @@ DELETE FROM web_sessions WHERE id = $1 AND user_id = $2;
 
 -- name: DeleteWebSessions :execrows
 DELETE FROM web_sessions WHERE user_id = $1;
+
+-- name: DeleteOwnCVEChecks :exec
+-- Own-CVE checks (spec §8.10) are replaced per run.
+DELETE FROM own_cve_checks WHERE repo_id = $1;
+
+-- name: InsertOwnCVECheck :exec
+INSERT INTO own_cve_checks (repo_id, pos, ref, tip_sha, manifest, purl, version_from, note, checked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9);
+
+-- name: OwnCVEChecks :many
+SELECT ref, tip_sha, manifest, purl, version_from, note, checked_at
+FROM own_cve_checks WHERE repo_id = $1
+ORDER BY pos, manifest;
+
+-- name: ReposWithoutOwnCheck :many
+-- Live repos never checked for own CVEs (§8.10): owed one check.
+SELECT r.id FROM repos r
+WHERE r.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM own_cve_checks o WHERE o.repo_id = r.id)
+ORDER BY r.id;

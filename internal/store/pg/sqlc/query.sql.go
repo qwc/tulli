@@ -743,6 +743,16 @@ func (q *Queries) DeleteOverrideReturning(ctx context.Context, arg DeleteOverrid
 	return fingerprint, err
 }
 
+const deleteOwnCVEChecks = `-- name: DeleteOwnCVEChecks :exec
+DELETE FROM own_cve_checks WHERE repo_id = $1
+`
+
+// Own-CVE checks (spec §8.10) are replaced per run.
+func (q *Queries) DeleteOwnCVEChecks(ctx context.Context, repoID int64) error {
+	_, err := q.db.Exec(ctx, deleteOwnCVEChecks, repoID)
+	return err
+}
+
 const deleteRecoveryCodes = `-- name: DeleteRecoveryCodes :exec
 DELETE FROM totp_recovery_codes WHERE user_id = $1
 `
@@ -1773,6 +1783,38 @@ func (q *Queries) InsertOverrideIfAbsent(ctx context.Context, arg InsertOverride
 		&i.AutoWaiverID,
 	)
 	return i, err
+}
+
+const insertOwnCVECheck = `-- name: InsertOwnCVECheck :exec
+INSERT INTO own_cve_checks (repo_id, pos, ref, tip_sha, manifest, purl, version_from, note, checked_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+`
+
+type InsertOwnCVECheckParams struct {
+	RepoID      int64
+	Pos         int32
+	Ref         string
+	TipSha      string
+	Manifest    string
+	Purl        string
+	VersionFrom string
+	Note        string
+	CheckedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) InsertOwnCVECheck(ctx context.Context, arg InsertOwnCVECheckParams) error {
+	_, err := q.db.Exec(ctx, insertOwnCVECheck,
+		arg.RepoID,
+		arg.Pos,
+		arg.Ref,
+		arg.TipSha,
+		arg.Manifest,
+		arg.Purl,
+		arg.VersionFrom,
+		arg.Note,
+		arg.CheckedAt,
+	)
+	return err
 }
 
 const insertRecoveryCode = `-- name: InsertRecoveryCode :exec
@@ -3444,6 +3486,50 @@ func (q *Queries) OverridesForRepo(ctx context.Context, repoID int64) ([]Overrid
 	return items, nil
 }
 
+const ownCVEChecks = `-- name: OwnCVEChecks :many
+SELECT ref, tip_sha, manifest, purl, version_from, note, checked_at
+FROM own_cve_checks WHERE repo_id = $1
+ORDER BY pos, manifest
+`
+
+type OwnCVEChecksRow struct {
+	Ref         string
+	TipSha      string
+	Manifest    string
+	Purl        string
+	VersionFrom string
+	Note        string
+	CheckedAt   pgtype.Timestamptz
+}
+
+func (q *Queries) OwnCVEChecks(ctx context.Context, repoID int64) ([]OwnCVEChecksRow, error) {
+	rows, err := q.db.Query(ctx, ownCVEChecks, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []OwnCVEChecksRow
+	for rows.Next() {
+		var i OwnCVEChecksRow
+		if err := rows.Scan(
+			&i.Ref,
+			&i.TipSha,
+			&i.Manifest,
+			&i.Purl,
+			&i.VersionFrom,
+			&i.Note,
+			&i.CheckedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pruneAIReviewRuns = `-- name: PruneAIReviewRuns :exec
 DELETE FROM ai_review_runs WHERE at < $1
 `
@@ -3821,6 +3907,34 @@ func (q *Queries) ReposWithUnscopedComponents(ctx context.Context) ([]int64, err
 			return nil, err
 		}
 		items = append(items, repo_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reposWithoutOwnCheck = `-- name: ReposWithoutOwnCheck :many
+SELECT r.id FROM repos r
+WHERE r.deleted_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM own_cve_checks o WHERE o.repo_id = r.id)
+ORDER BY r.id
+`
+
+// Live repos never checked for own CVEs (§8.10): owed one check.
+func (q *Queries) ReposWithoutOwnCheck(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, reposWithoutOwnCheck)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

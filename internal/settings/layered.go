@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,14 @@ const (
 	KeySecretDowngradePaths = "secret_downgrade_paths"
 	// Which dependency CVEs reach the triage queue (spec §8.10).
 	KeyDependencyCVETriage = "dependency_cve_triage"
+	// How many release tags the own-CVE check looks at (spec §8.10).
+	KeyOwnCVETags = "own_cve_tags"
+)
+
+// DefaultOwnCVETags and MaxOwnCVETags bound own_cve_tags (spec §8.10).
+const (
+	DefaultOwnCVETags = 5
+	MaxOwnCVETags     = 50
 )
 
 // Values of dependency_cve_triage (spec §8.10). A dependency whose scope is
@@ -187,6 +196,10 @@ var registry = []def{
 			"also when the lockfile cannot tell) or all (transitive ones too). The repo page lists every CVE either way, "+
 			"and a change applies at once. CVEs in the project itself always reach the queue.",
 		DependencyCVETriageDirect, DependencyCVETriageOff, DependencyCVETriageDirect, DependencyCVETriageAll),
+	intDef(KeyOwnCVETags, "TULLI_OWN_CVE_TAGS",
+		"How many of the newest release tags are checked for CVEs in the project itself, besides the default branch "+
+			"(0 = the default branch only). Applies at the next check: after a deep scan, a new tag or a vulnerability DB refresh.",
+		DefaultOwnCVETags, 0, MaxOwnCVETags),
 }
 
 // DefaultSecretPlaceholders are the words that mark a secret as a
@@ -287,6 +300,41 @@ func listDef(key, env, help string, parse func([]string) ([]string, error), dflt
 		},
 		toJSON: func(v any) any { return v.([]string) },
 		dflt:   func(bool) any { return slices.Clone(dflt) },
+	}
+}
+
+// intDef is a setting holding a whole number in [lo, hi].
+func intDef(key, env, help string, dflt, lo, hi int) def {
+	check := func(n int) (any, error) {
+		if n < lo || n > hi {
+			return nil, fmt.Errorf("%d: want a number from %d to %d", n, lo, hi)
+		}
+		return n, nil
+	}
+	return def{
+		key: key, env: env, help: help,
+		parse: func(s string) (any, error) {
+			n, err := strconv.Atoi(strings.TrimSpace(s))
+			if err != nil {
+				return nil, fmt.Errorf("%q: want a number from %d to %d", s, lo, hi)
+			}
+			return check(n)
+		},
+		fromJSON: func(raw json.RawMessage) (any, error) {
+			var n int
+			if err := json.Unmarshal(raw, &n); err != nil {
+				var s string
+				if json.Unmarshal(raw, &s) != nil {
+					return nil, fmt.Errorf("want a number from %d to %d", lo, hi)
+				}
+				if n, err = strconv.Atoi(strings.TrimSpace(s)); err != nil {
+					return nil, fmt.Errorf("%q: want a number from %d to %d", s, lo, hi)
+				}
+			}
+			return check(n)
+		},
+		toJSON: func(v any) any { return v.(int) },
+		dflt:   func(bool) any { return dflt },
 	}
 }
 
@@ -646,6 +694,9 @@ func (l *Layered) RefreshCooldown() time.Duration {
 
 // TOTPRequired is who must use TOTP (§5.5): off, admins or everyone.
 func (l *Layered) TOTPRequired() string { return l.snap.Load().vals[KeyTOTPRequired].(string) }
+
+// OwnCVETags is how many release tags the own-CVE check looks at (§8.10).
+func (l *Layered) OwnCVETags() int { return l.snap.Load().vals[KeyOwnCVETags].(int) }
 
 // DependencyCVETriage is which dependency CVEs reach the triage queue
 // (§8.10): off, direct or all.

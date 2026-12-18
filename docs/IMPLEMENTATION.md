@@ -1484,6 +1484,43 @@ validates them; PR 2 (below) signs in through them.
   the Postgres scope round trip (`TestPG_ComponentScopes`). Also fixed:
   `fixed_versions` was `null` for a package with no fix.
 
+**Own and dependency CVEs (spec §8.10, PR 2a: the own-CVE check).**
+- `internal/ownpkg` (pure): `Identities` reads `go.mod`, `package.json`,
+  `pyproject.toml`, `Cargo.toml`, `pom.xml`, `composer.json` (a small TOML
+  reader for the two TOML files, no new dependency) into registry name +
+  PURL + version: a literal manifest version first, else the trailing
+  semver of the tag (Go keeps the `v`, needs a patch, and gets
+  `+incompatible` from v2 without a `/vN` path). Private npm packages and
+  Cargo workspace roots are skipped with a note. `LatestReleases` ranks
+  tags by trailing semver without pre-releases (newest by date when none
+  parses); tags with `/` are left out.
+- `internal/git/files.go`: `ListTags` (served tags peeled to commits;
+  `refs/tulli/` is not included) and `ReadFiles` (one `cat-file --batch`,
+  missing and oversized files left out).
+- `scan.OwnChecker`: default branch + `own_cve_tags` newest releases
+  (setting, default 5, `TULLI_OWN_CVE_TAGS`); one `Trivy.ScanPackages`
+  per repo, which writes a CycloneDX SBOM and maps the answer back by
+  `bom-ref`. trivy matches on the component name (a Go package named by
+  its PURL matches nothing), so the registry name goes in, and Maven's
+  group apart. Matches are `scope = own` components on every checked ref
+  with that identity, scanner `trivy-own` (so the deep backfill ignores
+  them), each with a triage item; new ones are announced per ref.
+  Migration 00033 `own_cve_checks` records each run (ref, tip, manifest,
+  PURL, version source, note), replaced per run; an empty repo or one
+  without a manifest gets a row with the reason.
+- Triggers: after every deep scan (`DeepWorker.WithAfterScan`), after a
+  promoted tag (`Refresher.WithOwnCheck`), after every trivy DB refresh
+  (`Trivy.OnDBRefreshed`, every live repo), and the backfill for repos
+  never checked. Only wired when trivy is installed.
+- Own CVEs show under "CVEs in this project" (PR 1). PR 2b adds the
+  checked refs to the page and API and hides refs that left the window.
+- Tests: manifests (each kind, placeholders, garbage), tag ranking, git
+  helpers on a real repo, the checker (branch + tags, re-check
+  idempotent, `own_cve_tags = 0`, the reasons), the triggers (deep scan,
+  promoted tag, backfill), `ScanPackages` mapping, Postgres
+  `TestPG_OwnCVEChecks`, and against a real trivy + DB when installed
+  (gin v1.9.0, log4j-core 2.14.1, @babel/traverse 7.22.0 all match).
+
 ---
 
 ## 6. Testing

@@ -18,6 +18,8 @@ type BackfillStore interface {
 	// ReposWithUnscopedComponents: repos with CVE matches from before §8.10,
 	// owed one deep scan that classifies them.
 	ReposWithUnscopedComponents(ctx context.Context) ([]int64, error)
+	// ReposWithoutOwnCheck: repos never checked for own CVEs (§8.10).
+	ReposWithoutOwnCheck(ctx context.Context) ([]int64, error)
 }
 
 // Backfill re-enqueues scans the in-memory queues lost (#37). The queues are
@@ -29,19 +31,28 @@ type BackfillStore interface {
 // It runs on boot and then periodically, which also retries failed scans:
 //   - fast lane: every live repo without a completed whole-history scan;
 //   - deep lane: every live repo whose default-branch tip is not the tip of
-//     its newest completed tree scan.
+//     its newest completed tree scan;
+//   - own-CVE check: every live repo never checked (§8.10). Later checks
+//     follow the deep lane, new tags and DB refreshes.
 //
 // The workers drop duplicates, so a sweep racing a first fetch is harmless.
 type Backfill struct {
 	store  BackfillStore
 	fast   *Worker
-	deep   *DeepWorker // nil = deep lane disabled
+	deep   *DeepWorker   // nil = deep lane disabled
+	own    core.Enqueuer // nil = no own-CVE check
 	branch DefaultBrancher
 	log    *slog.Logger
 }
 
 func NewBackfill(st BackfillStore, fast *Worker, deep *DeepWorker, branch DefaultBrancher, log *slog.Logger) *Backfill {
 	return &Backfill{store: st, fast: fast, deep: deep, branch: branch, log: log}
+}
+
+// WithOwnCheck sets the own-CVE check (§8.10) the sweep feeds.
+func (b *Backfill) WithOwnCheck(own core.Enqueuer) *Backfill {
+	b.own = own
+	return b
 }
 
 // Sweep enqueues every owed scan once and reports how many it asked for (the
@@ -54,6 +65,27 @@ func (b *Backfill) Sweep(ctx context.Context) (fast, deep int, err error) {
 	for _, r := range missing {
 		b.fast.Enqueue(core.ScanRequest{RepoID: r.ID, RepoPath: r.MirrorPath})
 		fast++
+	}
+	if b.own != nil {
+		never, err := b.store.ReposWithoutOwnCheck(ctx)
+		if err != nil {
+			return fast, 0, err
+		}
+		paths := map[int64]string{}
+		if len(never) > 0 {
+			repos, err := b.store.ListRepos(ctx)
+			if err != nil {
+				return fast, 0, err
+			}
+			for _, r := range repos {
+				paths[r.ID] = r.MirrorPath
+			}
+		}
+		for _, id := range never {
+			if p, ok := paths[id]; ok {
+				b.own.Enqueue(core.ScanRequest{RepoID: id, RepoPath: p})
+			}
+		}
 	}
 	if b.deep == nil {
 		return fast, 0, nil

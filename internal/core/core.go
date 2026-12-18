@@ -78,6 +78,20 @@ func InTriage(scope, depTriage string) bool {
 	}
 }
 
+// OwnCheck is one row of a repo's last own-CVE check (spec §8.10): a ref
+// checked, a root manifest found there, and the package identity checked
+// (PURL with version), or why none was (Note). Manifest "" with a Note: the
+// ref has no manifest at the root, or could not be read.
+type OwnCheck struct {
+	Ref         string
+	Tip         string
+	Manifest    string
+	PURL        string
+	VersionFrom string // manifest, tag; "" when not checked
+	Note        string
+	CheckedAt   time.Time
+}
+
 // VulnMatch is the read model for a CVE match on a repo (spec §8.5): a package
 // (PURL) affected by an advisory, with its current triage status. Purely
 // informational — CVE matches never gate (§6.6). TriageID is the triage row to

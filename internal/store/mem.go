@@ -7,6 +7,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,7 @@ import (
 
 // Mem is a thread-safe, non-persistent core.Store. Audit data is lost on restart.
 type Mem struct {
+	ownChecks map[int64][]core.OwnCheck // own-CVE checks by repo (§8.10)
 	mu        sync.Mutex
 	repos     map[string]int64 // upstream_url -> id
 	paths     map[int64]string // repo_id -> mirror_path
@@ -867,3 +869,44 @@ func (m *Mem) RepoCount() int {
 
 // Ping always succeeds: the in-memory store has nothing to reach.
 func (m *Mem) Ping(context.Context) error { return nil }
+
+// ReplaceOwnCVEChecks stores the repo's last own-CVE check (§8.10).
+func (m *Mem) ReplaceOwnCVEChecks(_ context.Context, repoID int64, checks []core.OwnCheck) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.ownChecks == nil {
+		m.ownChecks = map[int64][]core.OwnCheck{}
+	}
+	now := time.Now()
+	out := make([]core.OwnCheck, len(checks))
+	for i, c := range checks {
+		if c.CheckedAt.IsZero() {
+			c.CheckedAt = now
+		}
+		out[i] = c
+	}
+	m.ownChecks[repoID] = out
+	return nil
+}
+
+// OwnCVEChecks is the repo's last own-CVE check, in display order.
+func (m *Mem) OwnCVEChecks(_ context.Context, repoID int64) ([]core.OwnCheck, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.ownChecks[repoID]), nil
+}
+
+// ReposWithoutOwnCheck are live repos never checked for own CVEs.
+func (m *Mem) ReposWithoutOwnCheck(ctx context.Context) ([]int64, error) {
+	repos, _ := m.ListRepos(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []int64
+	for _, r := range repos {
+		if len(m.ownChecks[r.ID]) == 0 {
+			out = append(out, r.ID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
+}
