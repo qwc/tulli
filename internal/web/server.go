@@ -25,6 +25,7 @@ import (
 	"html/template"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -274,10 +275,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("DELETE /api/v1/robots/{id}", s.guard(auth.RoleAdmin, s.apiRobotDelete))
 	mux.HandleFunc("GET /api/v1/robots/{id}/tokens", s.guard(auth.RoleAdmin, s.apiRobotTokens))
 	mux.HandleFunc("POST /api/v1/robots/{id}/tokens", s.guard(auth.RoleAdmin, s.apiRobotTokenCreate))
+	mux.HandleFunc("GET /api/v1/robots/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiRobotTokenGet))
 	mux.HandleFunc("DELETE /api/v1/robots/{id}/tokens/{tid}", s.guard(auth.RoleAdmin, s.apiRobotTokenRevoke))
 	mux.HandleFunc("POST /api/v1/robots/{id}/tokens/{tid}/rotate", s.guard(auth.RoleAdmin, s.apiRobotTokenRotate))
 	mux.HandleFunc("GET /api/v1/robots/{id}/keys", s.guard(auth.RoleAdmin, s.apiRobotKeys))
 	mux.HandleFunc("POST /api/v1/robots/{id}/keys", s.guard(auth.RoleAdmin, s.apiRobotKeyAdd))
+	mux.HandleFunc("GET /api/v1/robots/{id}/keys/{kid}", s.guard(auth.RoleAdmin, s.apiRobotKeyGet))
 	mux.HandleFunc("DELETE /api/v1/robots/{id}/keys/{kid}", s.guard(auth.RoleAdmin, s.apiRobotKeyDelete))
 	mux.HandleFunc("POST /api/v1/users/{id}/password-link", s.guard(auth.RoleAdmin, s.apiPasswordLink))
 	mux.HandleFunc("POST /api/v1/users/{id}/disable", s.guard(auth.RoleAdmin, s.apiSetDisabled(true)))
@@ -554,6 +557,11 @@ func (s *Server) listRepos(w http.ResponseWriter, r *http.Request, _ auth.Identi
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "list repos failed")
 		return
+	}
+	// ?upstream_url= is an exact match, as upstream_url shows it (a lookup for
+	// the Terraform data source, spec §5.10).
+	if u := r.URL.Query().Get("upstream_url"); u != "" {
+		repos = slices.DeleteFunc(repos, func(rp core.RepoInfo) bool { return rp.UpstreamURL != u })
 	}
 	// Page first, so only this page's verdicts are resolved.
 	repos, next := pageOf(repos, func(rp core.RepoInfo) int64 { return rp.ID }, false, p)

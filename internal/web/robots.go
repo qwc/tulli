@@ -345,6 +345,26 @@ func (s *Server) apiRobotTokens(w http.ResponseWriter, r *http.Request, _ auth.I
 	writeList(w, out)
 }
 
+// apiRobotTokenGet reads one of the robot's tokens; another account's token
+// id is 404.
+func (s *Server) apiRobotTokenGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
+	owner, ok := s.apiRobotOwner(w, r)
+	if !ok {
+		return
+	}
+	tid, err := strconv.ParseInt(r.PathValue("tid"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no such token")
+		return
+	}
+	t, found := s.tokenOf(r, owner.UserID, tid)
+	if !found {
+		writeErr(w, http.StatusNotFound, "no such token")
+		return
+	}
+	writeJSON(w, http.StatusOK, t)
+}
+
 func (s *Server) apiRobotTokenCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	owner, ok := s.apiRobotOwner(w, r)
 	if !ok {
@@ -440,6 +460,32 @@ func (s *Server) apiRobotKeys(w http.ResponseWriter, r *http.Request, _ auth.Ide
 		out[i] = sshKeyJSON{ID: k.ID, Fingerprint: k.Fingerprint, PublicKey: k.PublicKey, AddedAt: k.AddedAt.UTC()}
 	}
 	writeList(w, out)
+}
+
+// apiRobotKeyGet reads one of the robot's SSH keys; another account's key id
+// is 404.
+func (s *Server) apiRobotKeyGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
+	owner, ok := s.apiRobotOwner(w, r)
+	if !ok {
+		return
+	}
+	kid, err := strconv.ParseInt(r.PathValue("kid"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusNotFound, "no such key")
+		return
+	}
+	list, err := s.store.ListSSHKeys(r.Context(), owner.UserID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "list keys failed")
+		return
+	}
+	for _, k := range list {
+		if k.ID == kid {
+			writeJSON(w, http.StatusOK, sshKeyJSON{ID: k.ID, Fingerprint: k.Fingerprint, PublicKey: k.PublicKey, AddedAt: k.AddedAt.UTC()})
+			return
+		}
+	}
+	writeErr(w, http.StatusNotFound, "no such key")
 }
 
 func (s *Server) apiRobotKeyAdd(w http.ResponseWriter, r *http.Request, me auth.Identity) {

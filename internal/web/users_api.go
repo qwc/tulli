@@ -44,9 +44,12 @@ func (s *Server) apiUsersList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 		writeErr(w, http.StatusInternalServerError, "list users failed")
 		return
 	}
+	// ?email= is an exact match, case ignored as the database compares it (a
+	// lookup for the Terraform data source, spec §5.10).
+	email := strings.TrimSpace(r.URL.Query().Get("email"))
 	people := ids[:0:0]
 	for _, id := range ids {
-		if id.Kind == auth.KindHuman {
+		if id.Kind == auth.KindHuman && (email == "" || strings.EqualFold(id.Email, email)) {
 			people = append(people, id)
 		}
 	}

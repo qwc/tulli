@@ -67,7 +67,10 @@ paths:
     get:
       tags: [repos]
       summary: List mirrored repos
-      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: upstream_url, in: query, schema: {type: string}, description: 'Only the repo with exactly this upstream_url.'}
       responses:
         "200": {description: One page of repos., content: {application/json: {schema: {$ref: '#/components/schemas/RepoList'}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -361,7 +364,10 @@ paths:
     get:
       tags: [people]
       summary: List people (admin); robots are under /robots
-      parameters: [{$ref: '#/components/parameters/limit'}, {$ref: '#/components/parameters/cursor'}]
+      parameters:
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+        - {name: email, in: query, schema: {type: string}, description: 'Only the person with this email (case ignored).'}
       responses:
         "200": {description: One page of people., content: {application/json: {schema: {$ref: '#/components/schemas/UserList'}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -701,6 +707,12 @@ paths:
         default: {$ref: '#/components/responses/Problem'}
   /api/v1/robots/{id}/tokens/{tid}:
     parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/tid'}]
+    get:
+      tags: [robots]
+      summary: A robot's token (admin); never its secret
+      responses:
+        "200": {description: The token., content: {application/json: {schema: {$ref: '#/components/schemas/Token'}}}}
+        default: {$ref: '#/components/responses/Problem'}
     delete:
       tags: [robots]
       summary: Revoke a robot token (admin)
@@ -753,6 +765,12 @@ paths:
         default: {$ref: '#/components/responses/Problem'}
   /api/v1/robots/{id}/keys/{kid}:
     parameters: [{$ref: '#/components/parameters/id'}, {$ref: '#/components/parameters/kid'}]
+    get:
+      tags: [robots]
+      summary: A robot's SSH key (admin)
+      responses:
+        "200": {description: The key., content: {application/json: {schema: {$ref: '#/components/schemas/SSHKey'}}}}
+        default: {$ref: '#/components/responses/Problem'}
     delete:
       tags: [robots]
       summary: Delete a robot's SSH key (admin)

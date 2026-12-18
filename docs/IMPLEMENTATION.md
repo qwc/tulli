@@ -1791,3 +1791,11 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
 - Tests: `TestAdmit_HeldBackNotice`, `TestE2E_HTTP_HeldBackNotice` (v2
   line, v0 untouched, no ref named), `TestE2E_SSH_HeldBackNotice`.
 
+**Provider reads and lookups (spec §5.10, #50).**
+- `GET /api/v1/robots/{id}/tokens/{tid}` (never the secret; a revoked token
+  stays readable with `revoked_at`) and `GET /api/v1/robots/{id}/keys/{kid}`.
+  Another account's id is 404.
+- `GET /api/v1/repos?upstream_url=` (exact) and `GET /api/v1/users?email=`
+  (case ignored), filtered before paging; no match is an empty list.
+- Tests: `TestAPI_RobotTokenAndKeyByID`, `TestAPI_LookupFilters`.
+
