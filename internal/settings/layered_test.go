@@ -292,3 +292,24 @@ func TestLayered_SecretNoiseRules(t *testing.T) {
 		t.Error("201 placeholder words accepted")
 	}
 }
+
+// anonymous_fetch_refuse_from takes a date (midnight UTC), an RFC 3339 time
+// or none (spec §5.9).
+func TestParseOptionalTime(t *testing.T) {
+	for in, want := range map[string]time.Time{
+		"":                          {},
+		"none":                      {},
+		"2027-01-31":                time.Date(2027, 1, 31, 0, 0, 0, 0, time.UTC),
+		"2027-01-31T08:00:00+01:00": time.Date(2027, 1, 31, 7, 0, 0, 0, time.UTC),
+	} {
+		got, err := settings.ParseOptionalTime(in)
+		if err != nil || !got.Equal(want) {
+			t.Errorf("%q = %v, %v; want %v", in, got, err, want)
+		}
+	}
+	for _, bad := range []string{"tomorrow", "31.01.2027", "2027-13-01"} {
+		if _, err := settings.ParseOptionalTime(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}

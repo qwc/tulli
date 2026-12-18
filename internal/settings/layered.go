@@ -37,6 +37,16 @@ const (
 	KeyDependencyCVETriage = "dependency_cve_triage"
 	// How many release tags the own-CVE check looks at (spec §8.10).
 	KeyOwnCVETags = "own_cve_tags"
+	// Anonymous HTTP fetching (spec §5.9, #19).
+	KeyAnonymousFetch           = "anonymous_fetch"
+	KeyAnonymousFetchRefuseFrom = "anonymous_fetch_refuse_from"
+)
+
+// Values of anonymous_fetch (spec §5.9).
+const (
+	AnonymousFetchOpen   = "open"
+	AnonymousFetchWarn   = "warn"
+	AnonymousFetchRefuse = "refuse"
 )
 
 // DefaultOwnCVETags and MaxOwnCVETags bound own_cve_tags (spec §8.10).
@@ -200,6 +210,14 @@ var registry = []def{
 		"How many of the newest release tags are checked for CVEs in the project itself, besides the default branch "+
 			"(0 = the default branch only). Applies at the next check: after a deep scan, a new tag or a vulnerability DB refresh.",
 		DefaultOwnCVETags, 0, MaxOwnCVETags),
+	enumDef(KeyAnonymousFetch, "TULLI_ANONYMOUS_FETCH",
+		"Fetching over HTTP without a token: open (allowed), warn (allowed, git shows a line asking for a token; "+
+			"from anonymous_fetch_refuse_from on, refused) or refuse (401, git then asks its credential helper). "+
+			"git shows no text with a 401, so announce the switch with warn first. SSH is never anonymous.",
+		AnonymousFetchOpen, AnonymousFetchOpen, AnonymousFetchWarn, AnonymousFetchRefuse),
+	timeDef(KeyAnonymousFetchRefuseFrom, "TULLI_ANONYMOUS_FETCH_REFUSE_FROM",
+		"With anonymous_fetch = warn: when anonymous fetching stops (a date such as 2027-01-31, midnight UTC, "+
+			"or a time such as 2027-01-31T08:00:00+01:00). The warning names it. none = no date."),
 }
 
 // DefaultSecretPlaceholders are the words that mark a secret as a
@@ -336,6 +354,49 @@ func intDef(key, env, help string, dflt, lo, hi int) def {
 		toJSON: func(v any) any { return v.(int) },
 		dflt:   func(bool) any { return dflt },
 	}
+}
+
+// timeDef is an optional point in time: a date (midnight UTC) or an RFC 3339
+// time; "" or "none" = not set (the zero time).
+func timeDef(key, env, help string) def {
+	return def{
+		key: key, env: env, help: help,
+		parse: func(s string) (any, error) { return ParseOptionalTime(s) },
+		fromJSON: func(raw json.RawMessage) (any, error) {
+			var s *string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, errors.New(`want a date such as "2027-01-31", a time in RFC 3339, or ""`)
+			}
+			if s == nil {
+				return time.Time{}, nil
+			}
+			return ParseOptionalTime(*s)
+		},
+		toJSON: func(v any) any {
+			if t := v.(time.Time); !t.IsZero() {
+				return t.UTC().Format(time.RFC3339)
+			}
+			return ""
+		},
+		dflt: func(bool) any { return time.Time{} },
+	}
+}
+
+// ParseOptionalTime reads a date (2027-01-31, midnight UTC) or an RFC 3339
+// time; "" and "none" are the zero time.
+func ParseOptionalTime(s string) (time.Time, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || strings.EqualFold(s, "none") {
+		return time.Time{}, nil
+	}
+	if t, err := time.Parse(time.DateOnly, s); err == nil {
+		return t, nil
+	}
+	t, err := time.Parse(time.RFC3339, s)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("%q: want a date such as 2027-01-31, a time such as 2027-01-31T08:00:00+01:00, or none", s)
+	}
+	return t.UTC(), nil
 }
 
 // enumDef is a setting holding one of a fixed set of words.
@@ -697,6 +758,14 @@ func (l *Layered) TOTPRequired() string { return l.snap.Load().vals[KeyTOTPRequi
 
 // OwnCVETags is how many release tags the own-CVE check looks at (§8.10).
 func (l *Layered) OwnCVETags() int { return l.snap.Load().vals[KeyOwnCVETags].(int) }
+
+// AnonymousFetch is anonymous_fetch (§5.9): open, warn or refuse.
+func (l *Layered) AnonymousFetch() string { return l.snap.Load().vals[KeyAnonymousFetch].(string) }
+
+// AnonymousFetchRefuseFrom is when warn turns into refuse (§5.9); zero = never.
+func (l *Layered) AnonymousFetchRefuseFrom() time.Time {
+	return l.snap.Load().vals[KeyAnonymousFetchRefuseFrom].(time.Time)
+}
 
 // DependencyCVETriage is which dependency CVEs reach the triage queue
 // (§8.10): off, direct or all.

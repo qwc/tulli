@@ -1657,3 +1657,20 @@ Optional `go-source` meta tag adds pkg.go.dev source links. Public module →
 
 To adopt: pick the domain, set `module qwc.example/tulli`, `sed` the import
 prefix, add the nginx block. One afternoon, whenever the instance lands.
+
+**Anonymous HTTP fetch (spec §5.9, #19).**
+- Settings `anonymous_fetch` (`open` | `warn` | `refuse`, default `open`)
+  and `anonymous_fetch_refuse_from` (optional; a date or RFC 3339 time,
+  `timeDef` / `settings.ParseOptionalTime`). `warn` with a date in the past
+  acts as `refuse`.
+- `httpsrv.Server.WithAnonymousPolicy` (satisfied by `*settings.Layered`):
+  `refuse` answers `401` + `WWW-Authenticate: Basic` to every anonymous
+  repo request (info/refs and the POST) before the gate; `/healthz` is
+  untouched. `warn` puts one line into the band-2 packet of a protocol v2
+  fetch (the same `git.NoticeWriter` as the sign-in window warning), naming
+  the date and `<public_web_url>/setup`.
+- Tests: `internal/httpsrv/anonymous_test.go` (modes, date turnover, tokens
+  unaffected, gate never reached when refused), `TestParseOptionalTime`, and
+  `internal/e2e/anonymous_e2e_test.go` with real git (warn line in a clone
+  that `fsck`s clean; refuse fails a clone without a token,
+  `could not read Username`; a token clones).

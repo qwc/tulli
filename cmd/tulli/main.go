@@ -203,15 +203,17 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// value an admin stores through the API wins. Bad start values still stop
 	// tulli here, as before.
 	start := settings.Start{
-		settings.KeyUpstreamHosts:        cfg.upstreamHosts,
-		settings.KeyPublicGitURL:         os.Getenv("TULLI_PUBLIC_GIT_URL"),
-		settings.KeyPublicSSH:            os.Getenv("TULLI_PUBLIC_SSH"),
-		settings.KeyPublicWebURL:         os.Getenv("TULLI_PUBLIC_WEB_URL"),
-		settings.KeyTOTPRequired:         os.Getenv("TULLI_TOTP_REQUIRED"),
-		settings.KeySecretPlaceholders:   os.Getenv("TULLI_SECRET_PLACEHOLDERS"),
-		settings.KeySecretDowngradePaths: os.Getenv("TULLI_SECRET_DOWNGRADE_PATHS"),
-		settings.KeyDependencyCVETriage:  os.Getenv("TULLI_DEPENDENCY_CVE_TRIAGE"),
-		settings.KeyOwnCVETags:           os.Getenv("TULLI_OWN_CVE_TAGS"),
+		settings.KeyUpstreamHosts:            cfg.upstreamHosts,
+		settings.KeyPublicGitURL:             os.Getenv("TULLI_PUBLIC_GIT_URL"),
+		settings.KeyPublicSSH:                os.Getenv("TULLI_PUBLIC_SSH"),
+		settings.KeyPublicWebURL:             os.Getenv("TULLI_PUBLIC_WEB_URL"),
+		settings.KeyTOTPRequired:             os.Getenv("TULLI_TOTP_REQUIRED"),
+		settings.KeySecretPlaceholders:       os.Getenv("TULLI_SECRET_PLACEHOLDERS"),
+		settings.KeySecretDowngradePaths:     os.Getenv("TULLI_SECRET_DOWNGRADE_PATHS"),
+		settings.KeyDependencyCVETriage:      os.Getenv("TULLI_DEPENDENCY_CVE_TRIAGE"),
+		settings.KeyOwnCVETags:               os.Getenv("TULLI_OWN_CVE_TAGS"),
+		settings.KeyAnonymousFetch:           os.Getenv("TULLI_ANONYMOUS_FETCH"),
+		settings.KeyAnonymousFetchRefuseFrom: os.Getenv("TULLI_ANONYMOUS_FETCH_REFUSE_FROM"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
@@ -531,7 +533,8 @@ func run(log *slog.Logger, cfg runConfig) int {
 		}()
 	}
 
-	srv := httpsrv.New(gate, authr, httpBackend, log).WithHealth(st.Ping).WithNotices(windowNotices)
+	srv := httpsrv.New(gate, authr, httpBackend, log).WithHealth(st.Ping).WithNotices(windowNotices).
+		WithAnonymousPolicy(opSettings)
 	gitSrv := &http.Server{Addr: cfg.addr, Handler: srv.Handler(), ReadHeaderTimeout: 30 * time.Second}
 	log.Info("tulli listening", "addr", cfg.addr, "mirrors", mirrorRoot, "upstreamBase", cfg.upstreamBase, "store", storeKind)
 	go serveHTTP(gitSrv, "git", log, fatal)

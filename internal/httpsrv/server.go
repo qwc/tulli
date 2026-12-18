@@ -17,6 +17,7 @@ import (
 	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
+	"codeberg.org/qwc/tulli/internal/settings"
 )
 
 // Gate is the hallway seam (implemented by *core.Gatekeeper).
@@ -42,6 +43,14 @@ type Notices interface {
 	GitWarning(ctx context.Context, userID int64) []string
 }
 
+// AnonymousPolicy is how anonymous HTTP fetching is treated (spec §5.9;
+// implemented by *settings.Layered).
+type AnonymousPolicy interface {
+	AnonymousFetch() string              // open, warn or refuse
+	AnonymousFetchRefuseFrom() time.Time // when warn turns into refuse; zero = never
+	PublicWebURL() string                // where the warning sends people
+}
+
 type Server struct {
 	gate    Gate
 	authr   auth.Authenticator
@@ -49,6 +58,43 @@ type Server struct {
 	log     *slog.Logger
 	health  func(ctx context.Context) error // optional readiness check (WithHealth)
 	notices Notices                         // nil = none
+	anon    AnonymousPolicy                 // nil = open
+	now     func() time.Time
+}
+
+// WithAnonymousPolicy sets how anonymous fetching is treated (spec §5.9).
+func (s *Server) WithAnonymousPolicy(p AnonymousPolicy) *Server {
+	s.anon = p
+	return s
+}
+
+// anonymous is the effective mode for an anonymous request: warn turns into
+// refuse at anonymous_fetch_refuse_from.
+func (s *Server) anonymous() (mode string, refuseFrom time.Time) {
+	if s.anon == nil {
+		return settings.AnonymousFetchOpen, time.Time{}
+	}
+	mode, refuseFrom = s.anon.AnonymousFetch(), s.anon.AnonymousFetchRefuseFrom()
+	if mode == settings.AnonymousFetchWarn && !refuseFrom.IsZero() && !s.now().Before(refuseFrom) {
+		mode = settings.AnonymousFetchRefuse
+	}
+	return mode, refuseFrom
+}
+
+// anonymousWarning is the line git shows on an anonymous fetch in warn mode.
+func (s *Server) anonymousWarning(refuseFrom time.Time) string {
+	msg := "tulli: please fetch with a token; anonymous fetching will stop."
+	if !refuseFrom.IsZero() {
+		when := refuseFrom.UTC().Format("2006-01-02 15:04 UTC")
+		if refuseFrom.UTC().Equal(refuseFrom.UTC().Truncate(24 * time.Hour)) {
+			when = refuseFrom.UTC().Format(time.DateOnly)
+		}
+		msg = "tulli: anonymous fetching stops on " + when + "."
+	}
+	if base := s.anon.PublicWebURL(); base != "" {
+		return msg + " Get a git token: " + strings.TrimRight(base, "/") + "/setup"
+	}
+	return msg + " Get a git token on tulli's setup page."
 }
 
 // WithNotices adds the sign-in window explanation (spec §5.4).
@@ -63,7 +109,7 @@ type staleError struct{ msg string }
 func (e staleError) Error() string { return e.msg }
 
 func New(gate Gate, authr auth.Authenticator, backend Handoff, log *slog.Logger) *Server {
-	return &Server{gate: gate, authr: authr, backend: backend, log: log}
+	return &Server{gate: gate, authr: authr, backend: backend, log: log, now: time.Now}
 }
 
 // WithHealth adds a readiness check to GET /healthz (e.g. a database ping).
@@ -139,6 +185,15 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid credentials", http.StatusUnauthorized)
 		return
 	}
+	// Anonymous fetching may be refused (spec §5.9). A 401 is what makes git
+	// send credentials or ask its helper; git shows none of this text.
+	if id.IsAnonymous() {
+		if mode, _ := s.anonymous(); mode == settings.AnonymousFetchRefuse {
+			w.Header().Set("WWW-Authenticate", `Basic realm="tulli"`)
+			http.Error(w, "tulli: anonymous fetching is off; fetch with a git token from the tulli setup page", http.StatusUnauthorized)
+			return
+		}
+	}
 	// A token must carry the git scope (spec §5.1): an API token leaked into
 	// a build log is not also a fetch credential, and vice versa.
 	if !id.Allows(auth.ScopeGit) {
@@ -181,12 +236,22 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// gitWarning is the sign-in window warning for this request, if it can
-// carry one: only a protocol v2 upload-pack POST by a person has a response
-// with side-band (git.NoticeWriter). Checked first so other requests cost no
-// lookup.
+// gitWarning is the lines git shows with this fetch, if it can carry them:
+// only a protocol v2 upload-pack POST has a response with side-band
+// (git.NoticeWriter). A person may get the sign-in window warning (§5.4),
+// an anonymous fetch the anonymous-fetch warning (§5.9). Checked first so
+// other requests cost no lookup.
 func (s *Server) gitWarning(r *http.Request, verb string, id auth.Identity) []string {
-	if s.notices == nil || id.IsAnonymous() || verb != git.VerbUploadPack || !git.IsV2UploadPack(r) {
+	if verb != git.VerbUploadPack || !git.IsV2UploadPack(r) {
+		return nil
+	}
+	if id.IsAnonymous() {
+		if mode, from := s.anonymous(); mode == settings.AnonymousFetchWarn {
+			return []string{s.anonymousWarning(from)}
+		}
+		return nil
+	}
+	if s.notices == nil {
 		return nil
 	}
 	return s.notices.GitWarning(r.Context(), id.UserID)
