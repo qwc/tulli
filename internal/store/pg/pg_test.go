@@ -696,6 +696,29 @@ func TestPG_FetchedCommits(t *testing.T) {
 	if n, err := s.DeleteFetchedCommitsBefore(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
 		t.Fatalf("deleted %d fresh rows, %v", n, err)
 	}
+
+	// Lookup (spec §5.9) by person, by repo, by both.
+	if got, err := s.LookupFetches(ctx, core.FetchQuery{UserID: uid}); err != nil || len(got) != 3 || got[0].RepoID != repo || got[0].ID == 0 {
+		t.Errorf("by person = %+v, %v", got, err)
+	}
+	if got, _ := s.LookupFetches(ctx, core.FetchQuery{RepoID: repo}); len(got) != 4 {
+		t.Errorf("by repo = %+v", got)
+	}
+	if got, _ := s.LookupFetches(ctx, core.FetchQuery{RepoID: repo + 1, UserID: uid}); len(got) != 0 {
+		t.Errorf("other repo = %+v", got)
+	}
+
+	// Security officer flag: people only; a deleted person loses it.
+	if ok, err := s.SetSecurityOfficer(ctx, uid, true); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if a, _, _ := s.AccountByID(ctx, uid); !a.SecurityOfficer {
+		t.Error("flag not stored")
+	}
+	bot, _ := s.CreateUser(ctx, auth.NewUser{Name: "bot", Role: auth.RoleViewer, Kind: auth.KindRobot})
+	if ok, _ := s.SetSecurityOfficer(ctx, bot, true); ok {
+		t.Error("a robot became security officer")
+	}
 	if ok, err := s.DeleteUser(ctx, uid, time.Now()); err != nil || !ok {
 		t.Fatal(ok, err)
 	}

@@ -82,7 +82,7 @@ func parseTemplates() map[string]*template.Template {
 			return s
 		},
 	}
-	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot", "teams", "team", "admin"}
+	pages := []string{"login", "repos", "repo", "account", "setup", "setpassword", "tokens", "users", "triage", "webhooks", "webhook", "settings", "oidcproviders", "oidcprovider", "forbidden", "totp", "totpsetup", "totpcodes", "aireviewers", "aireviewer", "aiwaiverules", "aiwaiverule", "robots", "robot", "teams", "team", "admin", "fetches"}
 	out := make(map[string]*template.Template, len(pages))
 	for _, p := range pages {
 		files := []string{"templates/base.html", "templates/" + p + ".html"}

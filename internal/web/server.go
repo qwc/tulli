@@ -76,6 +76,10 @@ type Store interface {
 	InsertSSHKey(ctx context.Context, userID int64, fingerprint, pubkey string) error
 	// UserByID re-resolves the session principal each request (revocation).
 	UserByID(ctx context.Context, userID int64) (auth.Identity, bool, error)
+	// SetSecurityOfficer sets the flag that allows fetch lookups (§5.9).
+	SetSecurityOfficer(ctx context.Context, userID int64, on bool) (bool, error)
+	// LookupFetches reads fetch records by repo and/or person (§5.9).
+	LookupFetches(ctx context.Context, q core.FetchQuery) ([]core.FetchedCommit, error)
 	// ListUsers backs the admin users view.
 	ListUsers(ctx context.Context) ([]auth.Identity, error)
 	// VulnMatchesForRepo backs the CVE section of the repo page.
@@ -114,6 +118,7 @@ type Server struct {
 	store         Store
 	routes        []string                                            // the patterns Handler registered (the OpenAPI route test)
 	fetchPurge    func(ctx context.Context) (retention.Result, error) // nil = POST /api/v1/fetches/purge unavailable
+	fetchLookup   *FetchLookup                                        // nil = no lookup (spec §5.9)
 	authr         auth.Authenticator
 	adminToken    string // bootstrap admin bearer token (empty = no bootstrap admin)
 	sessions      *sessions
@@ -233,6 +238,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/repos/{id}/updates/{uid}/{action}", s.guardRepo(s.apiUpdateDecision))
 	mux.HandleFunc("PUT /api/v1/repos/{id}/cooldown", s.guard(auth.RoleAdmin, s.apiCooldown))
 	mux.HandleFunc("POST /api/v1/fetches/purge", s.guard(auth.RoleAdmin, s.apiFetchPurge))
+	// Admins and security officers, checked inside (spec §5.9).
+	mux.HandleFunc("GET /api/v1/fetches", s.guard(auth.RoleViewer, s.apiFetches))
 	mux.HandleFunc("POST /api/v1/users", s.guard(auth.RoleAdmin, s.createUser))
 	mux.HandleFunc("GET /api/v1/users", s.guard(auth.RoleAdmin, s.apiUsersList))
 	mux.HandleFunc("GET /api/v1/users/{id}", s.guard(auth.RoleAdmin, s.apiUserGet))
@@ -360,6 +367,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /triage/{id}", s.guardTriageHTML(s.triageDecide))
 	mux.HandleFunc("POST /triage/bulk", s.guardTriageHTML(s.htmlTriageBulk))
 	mux.HandleFunc("GET /admin", s.guardHTML(auth.RoleAdmin, s.adminPage))
+	mux.HandleFunc("GET /fetches", s.guardHTML(auth.RoleViewer, s.fetchesPage))
+	mux.HandleFunc("POST /fetches", s.guardHTML(auth.RoleViewer, s.fetchesLookup))
 	mux.HandleFunc("GET /users", s.guardHTML(auth.RoleAdmin, s.usersPage))
 	mux.HandleFunc("POST /users", s.guardHTML(auth.RoleAdmin, s.usersCreate))
 	mux.HandleFunc("GET /users/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.tokensPage(true)))
@@ -373,6 +382,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
 	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
 	mux.HandleFunc("POST /users/{id}/delete", s.guardHTML(auth.RoleAdmin, s.usersDelete))
+	mux.HandleFunc("POST /users/{id}/security-officer", s.guardHTML(auth.RoleAdmin, s.usersSecurityOfficer))
 	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))

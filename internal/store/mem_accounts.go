@@ -321,3 +321,17 @@ func (m *Mem) DeleteUser(_ context.Context, userID int64, _ time.Time) (bool, er
 	}
 	return true, nil
 }
+
+// SetSecurityOfficer sets or clears the security officer flag (spec §5.9);
+// false when there is no such person.
+func (m *Mem) SetSecurityOfficer(_ context.Context, userID int64, on bool) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.users[userID]
+	if !ok || a.Kind != auth.KindHuman {
+		return false, nil
+	}
+	a.SecurityOfficer = on
+	m.users[userID] = a
+	return true, nil
+}

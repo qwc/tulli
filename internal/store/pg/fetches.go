@@ -43,14 +43,39 @@ func (s *Store) FetchedCommitsForRepo(ctx context.Context, repoID int64) ([]core
 	}
 	out := make([]core.FetchedCommit, 0, len(rows))
 	for _, r := range rows {
-		fc := core.FetchedCommit{Ref: r.Ref, Commit: r.CommitSha, FirstAt: r.FirstAt.Time, LastAt: r.LastAt.Time, Count: r.Count}
-		if r.UserID != nil {
-			fc.UserID = *r.UserID
-		}
-		if r.SourceIp != nil {
-			fc.SourceIP = r.SourceIp.String()
-		}
-		out = append(out, fc)
+		out = append(out, fetchedCommit(r.ID, r.RepoID, r.UserID, r.SourceIp, r.Ref, r.CommitSha, r.FirstAt.Time, r.LastAt.Time, r.Count))
 	}
 	return out, nil
+}
+
+// LookupFetches lists rows by repo and/or person, oldest first (spec §5.9).
+// A zero filter field matches all; the caller insists on one.
+func (s *Store) LookupFetches(ctx context.Context, q core.FetchQuery) ([]core.FetchedCommit, error) {
+	var p sqlc.LookupFetchedCommitsParams
+	if q.RepoID != 0 {
+		p.RepoID = &q.RepoID
+	}
+	if q.UserID != 0 {
+		p.UserID = &q.UserID
+	}
+	rows, err := s.q.LookupFetchedCommits(ctx, p)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]core.FetchedCommit, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, fetchedCommit(r.ID, r.RepoID, r.UserID, r.SourceIp, r.Ref, r.CommitSha, r.FirstAt.Time, r.LastAt.Time, r.Count))
+	}
+	return out, nil
+}
+
+func fetchedCommit(id, repoID int64, userID *int64, ip *netip.Addr, ref, commit string, first, last time.Time, count int64) core.FetchedCommit {
+	fc := core.FetchedCommit{ID: id, RepoID: repoID, Ref: ref, Commit: commit, FirstAt: first, LastAt: last, Count: count}
+	if userID != nil {
+		fc.UserID = *userID
+	}
+	if ip != nil {
+		fc.SourceIP = ip.String()
+	}
+	return fc
 }

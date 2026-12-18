@@ -1742,3 +1742,25 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   before the secret are not; manual block by ref; repo-wide; may-have;
   anonymous; no rework once notified), mail wording, log notifier.
 
+**Fetch lookup (spec §5.9, #4b-1).**
+- `users.security_officer` (migration 00036; people only by CHECK; cleared
+  when a person is deleted): `auth.Account.SecurityOfficer`, set by admins
+  in `PUT /api/v1/users/{id}` (required field) and the users page
+  (`POST /users/{id}/security-officer`), audited `user.security_officer`.
+- `GET /api/v1/fetches` and `/fetches` (`internal/web/fetch_lookup.go`,
+  `WithFetchLookup`): only with `fetch_records = investigate`; admins
+  (bootstrap included) and security officers, never robots; `reason` 10–500
+  characters and `user_id` or `repo_id` required (422 naming the field);
+  `contains` needs `repo_id` and keeps fetches of a commit containing it
+  (`git.IsAncestor`, once per distinct commit). Store: `LookupFetches`
+  (`core.FetchQuery`), `core.FetchedCommit` gained `ID` and `RepoID`.
+- Every request is audited `fetches.read` (reason in `event.reason`, filter
+  in `tulli.fetches.filter`, never the data); the first page mails
+  `fetch_read_notify` (new list setting) who, when, reason and filter. A
+  failed mail is logged; the lookup goes on. The page posts its form, so
+  the reason stays out of URLs; it shows up to 500 rows.
+- `tullictl fetches <filter> <reason...>`, `tullictl fetches-purge`.
+- Tests: `TestFetchLookup` (403 under notify, for viewers, robots and
+  before the flag; 422s; by person; `contains` on a real graph; paging;
+  audit; mail without results), `TestFetchLookup_Page`, `TestPG_FetchedCommits`.
+

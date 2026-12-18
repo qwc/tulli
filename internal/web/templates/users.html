@@ -62,6 +62,13 @@
           <button class="danger" type="submit" title="Ends their sessions; their tokens and SSH keys stop working">Disable</button>
         </form>
         {{end}}
+        {{if eq (printf "%s" .Kind) "human"}}
+        <form method="post" action="/users/{{.UserID}}/security-officer"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+          {{if .SecurityOfficer}}<span class="badge">security officer</span>
+          <input type="hidden" name="on" value="0"><button type="submit">Not security officer</button>
+          {{else}}<input type="hidden" name="on" value="1"><button type="submit" title="May look up who fetched what when fetch_records is investigate, with a reason; every lookup is audited">Make security officer</button>{{end}}
+        </form>
+        {{end}}
         {{if and (eq (printf "%s" .Kind) "human") (not .Self)}}
         <form method="post" action="/users/{{.UserID}}/delete" onsubmit="return confirm('Delete this person? Their tokens, SSH keys, sessions, TOTP and team memberships go; past decisions keep their name. The email can be used again.');"><input type="hidden" name="csrf" value="{{$.CSRF}}">
           <button class="danger" type="submit" title="Removes the account; history keeps their name">Delete</button>

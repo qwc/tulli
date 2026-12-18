@@ -24,7 +24,7 @@ type userOut struct {
 }
 
 func putUser(name, email, role string, disabled bool) map[string]any {
-	return map[string]any{"name": name, "email": email, "role": role, "disabled": disabled}
+	return map[string]any{"name": name, "email": email, "role": role, "disabled": disabled, "security_officer": false}
 }
 
 func TestUsersAPI_CRUD(t *testing.T) {
@@ -156,7 +156,7 @@ func TestUsersAPI_SourceOwnedFields(t *testing.T) {
 	oid, _ := mem.CreateUser(ctx, auth.NewUser{Name: "Oda", Email: "oda@corp.example", Role: auth.RoleViewer, Kind: auth.KindHuman, Source: auth.SourceOIDC})
 
 	lp := fmt.Sprintf("/api/v1/users/%d", lid)
-	_, ct, raw := rawReq(t, ts.URL, "PUT", lp, adminTok, `{"name":"Lee","email":"other@corp.example","role":"admin","disabled":false}`)
+	_, ct, raw := rawReq(t, ts.URL, "PUT", lp, adminTok, `{"name":"Lee","email":"other@corp.example","role":"admin","disabled":false,"security_officer":false}`)
 	p := mustProblem(t, ct, raw, http.StatusConflict)
 	if len(p.Errors) != 2 || p.Errors[0].Field != "email" || p.Errors[1].Field != "role" {
 		t.Errorf("LDAP fields = %+v", p.Errors)

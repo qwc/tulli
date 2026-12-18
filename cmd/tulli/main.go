@@ -471,6 +471,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 			WithProduction(production).
 			WithRescanner(worker).
 			WithFetchPurge(sweeper.Sweep).
+			WithFetchLookup(web.FetchLookup{Records: opSettings.FetchRecords, Notify: opSettings.FetchReadNotify}).
 			WithDefaultBranch(func(ctx context.Context, mirrorPath string) (string, error) {
 				ref, _, err := git.DefaultBranch(ctx, mirrorPath)
 				return ref, err

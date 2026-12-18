@@ -41,6 +41,9 @@ var adminNav = []adminGroup{
 		{"AI reviewers", "/ai-reviewers"},
 		{"Auto-waive rules", "/ai-waive-rules"},
 	}},
+	{"Privacy", []adminLink{
+		{"Fetch lookup", "/fetches"},
+	}},
 	{"Notifications", []adminLink{
 		{"Webhooks", "/webhooks"},
 	}},

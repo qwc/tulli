@@ -611,3 +611,31 @@ func (s *Server) accountTestMail(w http.ResponseWriter, r *http.Request, me auth
 	}
 	s.renderAccount(w, r, me, http.StatusOK, accountView{Message: "Test mail sent to " + me.Email + "."})
 }
+
+// setSecurityOfficer sets or clears the flag that allows fetch lookups
+// (spec §5.9) and audits it as user.security_officer.
+func (s *Server) setSecurityOfficer(r *http.Request, me auth.Identity, uid int64, on bool) error {
+	ok, err := s.store.SetSecurityOfficer(r.Context(), uid, on)
+	if err != nil {
+		s.audit(r, "user.security_officer", "failure", me.Login, me.UserID, "target.user.id", uid, "security_officer", on)
+		return err
+	}
+	if !ok {
+		return accountErr("no such person")
+	}
+	s.audit(r, "user.security_officer", "success", me.Login, me.UserID, "target.user.id", uid, "security_officer", on)
+	return nil
+}
+
+func (s *Server) usersSecurityOfficer(w http.ResponseWriter, r *http.Request, me auth.Identity) {
+	uid, ok := pathIDVal(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.setSecurityOfficer(r, me, uid, r.FormValue("on") == "1"); err != nil {
+		s.renderUsers(w, r, me, usersView{Error: "Not changed: " + err.Error()})
+		return
+	}
+	http.Redirect(w, r, "/users", http.StatusSeeOther)
+}

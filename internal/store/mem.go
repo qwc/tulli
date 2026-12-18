@@ -35,6 +35,7 @@ type Mem struct {
 	eventAt    []time.Time // when each of events was recorded
 	fetched    map[memFetchKey]*core.FetchedCommit
 	fetchOrder []memFetchKey
+	fetchSeq   int64
 	verdicts   map[int64][]memVerdict     // repo_id -> verdicts, newest last
 	findings   map[int64][]memFinding     // repo_id -> findings
 	overrides  map[int64][]core.Override  // repo_id -> overrides (one per ref+key)

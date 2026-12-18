@@ -76,12 +76,16 @@ type Fetch struct {
 
 // FetchedCommit is one row of fetched_commits (spec §5.9).
 type FetchedCommit struct {
+	ID, RepoID      int64
 	UserID          int64  // 0 = anonymous
 	SourceIP        string // only when anonymous
 	Ref, Commit     string
 	FirstAt, LastAt time.Time
 	Count           int64
 }
+
+// FetchQuery filters a lookup of fetch records (spec §5.9); zero = any.
+type FetchQuery struct{ RepoID, UserID int64 }
 
 // fetcherKey identifies who fetched: the user, or the source IP when
 // anonymous.

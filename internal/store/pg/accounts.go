@@ -26,14 +26,14 @@ func (s *Store) CreateUser(ctx context.Context, u auth.NewUser) (int64, error) {
 	})
 }
 
-func account(id int64, name string, email *string, role, kind string, pwHash *string, epoch int64, src string, disabled *string) auth.Account {
+func account(id int64, name string, email *string, role, kind string, pwHash *string, epoch int64, src string, disabled *string, officer bool) auth.Account {
 	return auth.Account{
 		Identity: auth.Identity{
 			UserID: id, Login: auth.DisplayName(name, str(email)), Email: str(email),
 			Role: auth.Role(role), Kind: auth.Kind(kind),
 		},
 		Name: name, Email: str(email), PasswordHash: str(pwHash), SessionEpoch: epoch, Source: auth.Source(src),
-		Disabled: auth.DisabledReason(str(disabled)),
+		Disabled: auth.DisabledReason(str(disabled)), SecurityOfficer: officer,
 	}
 }
 
@@ -48,7 +48,7 @@ func (s *Store) AccountByEmail(ctx context.Context, email string) (auth.Account,
 	if err != nil {
 		return auth.Account{}, false, err
 	}
-	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason), true, nil
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason, r.SecurityOfficer), true, nil
 }
 
 func (s *Store) AccountByID(ctx context.Context, userID int64) (auth.Account, bool, error) {
@@ -59,7 +59,7 @@ func (s *Store) AccountByID(ctx context.Context, userID int64) (auth.Account, bo
 	if err != nil {
 		return auth.Account{}, false, err
 	}
-	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason), true, nil
+	return account(r.ID, r.Name, r.Email, r.Role, r.Kind, r.PasswordHash, r.SessionEpoch, r.AuthSource, r.DisabledReason, r.SecurityOfficer), true, nil
 }
 
 func (s *Store) SetPasswordHash(ctx context.Context, userID int64, hash string) error {
@@ -228,4 +228,11 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64, at time.Time) (boo
 		return false, err
 	}
 	return true, tx.Commit(ctx)
+}
+
+// SetSecurityOfficer sets or clears the security officer flag (spec §5.9);
+// false when there is no such person.
+func (s *Store) SetSecurityOfficer(ctx context.Context, userID int64, on bool) (bool, error) {
+	n, err := s.q.SetSecurityOfficer(ctx, sqlc.SetSecurityOfficerParams{ID: userID, SecurityOfficer: on})
+	return n == 1, err
 }

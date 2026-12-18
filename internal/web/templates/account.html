@@ -7,6 +7,8 @@
 
 {{if .Data.Error}}<div class="banner err">{{.Data.Error}}</div>{{end}}
 {{if .Data.Message}}<div class="banner ok">{{.Data.Message}}</div>{{end}}
+{{if .Data.Account.SecurityOfficer}}<p>You are a <span class="badge">security officer</span>: you can
+   <a href="/fetches">look up fetch records</a> when tulli keeps them for investigation.</p>{{end}}
 
 {{if .Data.Bootstrap}}
 <p class="muted">You are the bootstrap admin: there is no stored account. Create a real admin under

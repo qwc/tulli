@@ -404,8 +404,8 @@ paths:
         default: {$ref: '#/components/responses/Problem'}
     put:
       tags: [people]
-      summary: Replace a person's name, email, role and admin disable (admin)
-      description: A field the account's source sets (LDAP; a sign-in provider) cannot change here (409, naming it). The last active admin cannot lose admin.
+      summary: Replace a person's name, email, role, admin disable and security officer flag (admin)
+      description: A field the account's source sets (LDAP; a sign-in provider) cannot change here (409, naming it). The last active admin cannot lose admin. Setting or clearing security_officer is audited as user.security_officer.
       requestBody:
         required: true
         content:
@@ -413,12 +413,13 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [email, role, disabled]
+              required: [email, role, disabled, security_officer]
               properties:
                 name: {type: string}
                 email: {type: string}
                 role: {$ref: '#/components/schemas/Role'}
                 disabled: {type: boolean}
+                security_officer: {type: boolean, description: "May look up fetch records with fetch_records = investigate (spec §5.9), whatever the role."}
       responses:
         "200": {description: The person., content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -834,6 +835,25 @@ paths:
 
   # --- settings ---
 
+  /api/v1/fetches:
+    get:
+      tags: [fetches]
+      summary: Look up fetch records of a person or repo (admin or security officer, with a reason)
+      description: >-
+        Only with fetch_records = investigate, else 403; robots never (spec §5.9). Needs a
+        reason (10 to 500 characters, 422 without one) and user_id or repo_id: a lookup is
+        never of everything. Audited as fetches.read with reader, reason and filter, never
+        the data; the first page is mailed to fetch_read_notify (who, when, reason, filter).
+      parameters:
+        - {name: reason, in: query, required: true, description: Why you look this up, e.g. "leak in repo X, ticket 123"., schema: {type: string, minLength: 10, maxLength: 500}}
+        - {name: user_id, in: query, description: The person., schema: {type: integer}}
+        - {name: repo_id, in: query, description: The repo., schema: {type: integer}}
+        - {name: contains, in: query, description: Only fetches of a commit containing this one (full commit id; needs repo_id)., schema: {type: string}}
+        - {$ref: '#/components/parameters/limit'}
+        - {$ref: '#/components/parameters/cursor'}
+      responses:
+        "200": {description: Fetch records, oldest first., content: {application/json: {schema: {$ref: '#/components/schemas/FetchList'}}}}
+        default: {$ref: '#/components/responses/Problem'}
   /api/v1/fetches/purge:
     post:
       tags: [fetches]
@@ -1721,7 +1741,7 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [id, name, email, role, source, disabled, disabled_reason]
+      required: [id, name, email, role, source, disabled, disabled_reason, security_officer]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -1730,6 +1750,31 @@ components:
         source: {type: string, enum: [local, ldap, oidc]}
         disabled: {type: boolean}
         disabled_reason: {type: [string, "null"], enum: [admin, directory, stale, null]}
+        security_officer: {type: boolean}
+    Fetch:
+      type: object
+      additionalProperties: false
+      description: What one fetcher took of a repo through one ref (spec §5.9).
+      required: [id, repo_id, repo, user_id, user, source_ip, ref, commit_sha, first_at, last_at, count]
+      properties:
+        id: {type: integer}
+        repo_id: {type: integer}
+        repo: {type: string}
+        user_id: {type: [integer, "null"], description: null when anonymous.}
+        user: {type: string, description: The person's display name; "" when anonymous.}
+        source_ip: {type: [string, "null"], description: Only when anonymous.}
+        ref: {type: string, description: '"" when the commit was asked for by id.'}
+        commit_sha: {type: string}
+        first_at: {type: string, format: date-time}
+        last_at: {type: string, format: date-time}
+        count: {type: integer}
+    FetchList:
+      type: object
+      additionalProperties: false
+      required: [items, next_cursor]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Fetch'}}
+        next_cursor: {type: [string, "null"]}
     UserList:
       type: object
       additionalProperties: false

@@ -26,7 +26,8 @@ func (m *Mem) RecordFetch(_ context.Context, f core.Fetch) error {
 			fc.LastAt, fc.Count = now, fc.Count+1
 			continue
 		}
-		fc := &core.FetchedCommit{UserID: f.UserID, Ref: it.Ref, Commit: it.Commit, FirstAt: now, LastAt: now, Count: 1}
+		m.fetchSeq++
+		fc := &core.FetchedCommit{ID: m.fetchSeq, RepoID: f.RepoID, UserID: f.UserID, Ref: it.Ref, Commit: it.Commit, FirstAt: now, LastAt: now, Count: 1}
 		if f.UserID == 0 {
 			fc.SourceIP = f.SourceIP
 		}
@@ -78,4 +79,18 @@ func (m *Mem) dropUserFetchesLocked(userID int64) {
 		keep = append(keep, k)
 	}
 	m.fetchOrder = keep
+}
+
+// LookupFetches lists rows by repo and/or person, oldest first (spec §5.9).
+func (m *Mem) LookupFetches(_ context.Context, q core.FetchQuery) ([]core.FetchedCommit, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := []core.FetchedCommit{}
+	for _, k := range m.fetchOrder {
+		fc := m.fetched[k]
+		if (q.RepoID == 0 || fc.RepoID == q.RepoID) && (q.UserID == 0 || fc.UserID == q.UserID) {
+			out = append(out, *fc)
+		}
+	}
+	return out, nil
 }

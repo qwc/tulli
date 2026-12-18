@@ -35,6 +35,9 @@ type Account struct {
 	SessionEpoch int64  // must match the session cookie's epoch
 	Source       Source
 	Disabled     DisabledReason // "" = active
+	// SecurityOfficer may look up fetch records with fetch_records =
+	// investigate (spec §5.9), whatever the role. People only.
+	SecurityOfficer bool
 }
 
 // DisabledReason says why an account is disabled; "" means it is active.

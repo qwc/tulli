@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/mail"
 	"slices"
 	"strconv"
 	"strings"
@@ -41,8 +42,9 @@ const (
 	KeyAnonymousFetch           = "anonymous_fetch"
 	KeyAnonymousFetchRefuseFrom = "anonymous_fetch_refuse_from"
 	// Fetch records: what tulli keeps about who fetched (spec §5.9, #4).
-	KeyFetchRecords   = "fetch_records"
-	KeyFetchRetention = "fetch_retention"
+	KeyFetchRecords    = "fetch_records"
+	KeyFetchRetention  = "fetch_retention"
+	KeyFetchReadNotify = "fetch_read_notify"
 )
 
 // Values of fetch_records (spec §5.9).
@@ -244,6 +246,29 @@ var registry = []def{
 	intDef(KeyFetchRetention, "TULLI_FETCH_RETENTION",
 		"How many days fetch records (with user and IP) are kept; older ones are deleted daily.",
 		DefaultFetchRetention, MinFetchRetention, MaxFetchRetention),
+	listDef(KeyFetchReadNotify, "TULLI_FETCH_READ_NOTIFY",
+		"Mail addresses (works council, data protection officer) that get one short mail per lookup of fetch "+
+			"records: who, when, reason and filter, never the results. none = no mail.",
+		ParseMailList, []string{}),
+}
+
+// ParseMailList checks a list of plain mail addresses (fetch_read_notify).
+func ParseMailList(list []string) ([]string, error) {
+	out := []string{}
+	for _, a := range list {
+		a = strings.TrimSpace(a)
+		if a == "" {
+			continue
+		}
+		p, err := mail.ParseAddress(a)
+		if err != nil || p.Name != "" || p.Address != a {
+			return nil, fmt.Errorf("%q: want a plain mail address such as dpo@example.org", a)
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	return out, nil
 }
 
 // DefaultSecretPlaceholders are the words that mark a secret as a
@@ -799,6 +824,11 @@ func (l *Layered) FetchRecords() string { return l.snap.Load().vals[KeyFetchReco
 // FetchRetention is how long fetch records are kept (§5.9).
 func (l *Layered) FetchRetention() time.Duration {
 	return time.Duration(l.snap.Load().vals[KeyFetchRetention].(int)) * 24 * time.Hour
+}
+
+// FetchReadNotify are the addresses told of every fetch lookup (§5.9).
+func (l *Layered) FetchReadNotify() []string {
+	return l.snap.Load().vals[KeyFetchReadNotify].([]string)
 }
 
 // DependencyCVETriage is which dependency CVEs reach the triage queue

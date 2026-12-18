@@ -1,0 +1,50 @@
+{{define "content"}}
+<h1>Fetch lookup</h1>
+<p class="muted">Who fetched what is personal data. Look it up only for a case, such as a leaked
+   secret, and say why. Every lookup is recorded in the audit log with your name, the reason and
+   the filter, and the people named in <code>fetch_read_notify</code> get a mail about it.
+   A lookup is of one person or one repo: there are no overviews.</p>
+
+{{range .Data.Errors}}<div class="banner err">{{if .Field}}{{.Field}}: {{end}}{{.Message}}</div>{{end}}
+
+<form method="post" action="/fetches"><input type="hidden" name="csrf" value="{{$.CSRF}}">
+  <label>Reason (10 to 500 characters)</label>
+  <input type="text" name="reason" value="{{.Data.Query.Reason}}" minlength="10" maxlength="500" required
+         placeholder="leak in repo X, ticket 123">
+  <div class="grid2">
+    <div><label>Person (email or user id)</label>
+      <input type="text" name="person" value="{{.Data.Person}}"></div>
+    <div><label>Repo</label>
+      <select name="repo_id">
+        <option value="">any</option>
+        {{range .Data.Repos}}<option value="{{.ID}}" {{if eq .ID $.Data.Query.RepoID}}selected{{end}}>{{.UpstreamURL}}</option>{{end}}
+      </select></div>
+  </div>
+  <label>Only fetches containing commit (needs a repo)</label>
+  <input type="text" name="contains" value="{{.Data.Query.Contains}}" placeholder="full commit id">
+  <button class="primary" type="submit">Look up</button>
+</form>
+
+{{if .Data.Ran}}
+<h2>{{len .Data.Items}} fetch record{{if ne (len .Data.Items) 1}}s{{end}}</h2>
+{{if .Data.More}}<p class="muted">Only the first {{len .Data.Items}} are shown; narrow the filter, or page through <code>GET /api/v1/fetches</code>.</p>{{end}}
+{{if .Data.Items}}
+<table>
+  <thead><tr><th>Repo</th><th>Who</th><th>Ref</th><th>Commit</th><th>First</th><th>Last</th><th>Times</th></tr></thead>
+  <tbody>
+  {{range .Data.Items}}
+  <tr>
+    <td><a href="/repos/{{.RepoID}}">{{.Repo}}</a></td>
+    <td>{{if .UserID}}{{.User}} <span class="muted">#{{.UserID}}</span>{{else}}<span class="muted">anonymous</span> {{.SourceIP}}{{end}}</td>
+    <td><code>{{if .Ref}}{{.Ref}}{{else}}(by commit id){{end}}</code></td>
+    <td><code>{{.Commit}}</code></td>
+    <td>{{.FirstAt.Format "2006-01-02 15:04"}}</td>
+    <td>{{.LastAt.Format "2006-01-02 15:04"}}</td>
+    <td>{{.Count}}</td>
+  </tr>
+  {{end}}
+  </tbody>
+</table>
+{{end}}
+{{end}}
+{{end}}

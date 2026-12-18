@@ -73,20 +73,21 @@ func (q *Queries) AIWaiveRuleByID(ctx context.Context, id int64) (AiWaiveRule, e
 }
 
 const accountByEmail = `-- name: AccountByEmail :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason, security_officer
 FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL
 `
 
 type AccountByEmailRow struct {
-	ID             int64
-	Name           string
-	Email          *string
-	Role           string
-	Kind           string
-	PasswordHash   *string
-	SessionEpoch   int64
-	AuthSource     string
-	DisabledReason *string
+	ID              int64
+	Name            string
+	Email           *string
+	Role            string
+	Kind            string
+	PasswordHash    *string
+	SessionEpoch    int64
+	AuthSource      string
+	DisabledReason  *string
+	SecurityOfficer bool
 }
 
 func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEmailRow, error) {
@@ -102,25 +103,27 @@ func (q *Queries) AccountByEmail(ctx context.Context, lower string) (AccountByEm
 		&i.SessionEpoch,
 		&i.AuthSource,
 		&i.DisabledReason,
+		&i.SecurityOfficer,
 	)
 	return i, err
 }
 
 const accountByID = `-- name: AccountByID :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason, security_officer
 FROM users WHERE id = $1 AND deleted_at IS NULL
 `
 
 type AccountByIDRow struct {
-	ID             int64
-	Name           string
-	Email          *string
-	Role           string
-	Kind           string
-	PasswordHash   *string
-	SessionEpoch   int64
-	AuthSource     string
-	DisabledReason *string
+	ID              int64
+	Name            string
+	Email           *string
+	Role            string
+	Kind            string
+	PasswordHash    *string
+	SessionEpoch    int64
+	AuthSource      string
+	DisabledReason  *string
+	SecurityOfficer bool
 }
 
 func (q *Queries) AccountByID(ctx context.Context, id int64) (AccountByIDRow, error) {
@@ -136,6 +139,7 @@ func (q *Queries) AccountByID(ctx context.Context, id int64) (AccountByIDRow, er
 		&i.SessionEpoch,
 		&i.AuthSource,
 		&i.DisabledReason,
+		&i.SecurityOfficer,
 	)
 	return i, err
 }
@@ -1277,11 +1281,13 @@ func (q *Queries) ExpiringRobotTokens(ctx context.Context, arg ExpiringRobotToke
 }
 
 const fetchedCommitsForRepo = `-- name: FetchedCommitsForRepo :many
-SELECT user_id, source_ip, ref, commit_sha, first_at, last_at, count
+SELECT id, repo_id, user_id, source_ip, ref, commit_sha, first_at, last_at, count
 FROM fetched_commits WHERE repo_id = $1 ORDER BY id
 `
 
 type FetchedCommitsForRepoRow struct {
+	ID        int64
+	RepoID    int64
 	UserID    *int64
 	SourceIp  *netip.Addr
 	Ref       string
@@ -1301,6 +1307,8 @@ func (q *Queries) FetchedCommitsForRepo(ctx context.Context, repoID int64) ([]Fe
 	for rows.Next() {
 		var i FetchedCommitsForRepoRow
 		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
 			&i.UserID,
 			&i.SourceIp,
 			&i.Ref,
@@ -3185,6 +3193,62 @@ func (q *Queries) LockRotatableToken(ctx context.Context, arg LockRotatableToken
 	return i, err
 }
 
+const lookupFetchedCommits = `-- name: LookupFetchedCommits :many
+SELECT id, repo_id, user_id, source_ip, ref, commit_sha, first_at, last_at, count
+FROM fetched_commits
+WHERE ($1::bigint IS NULL OR repo_id = $1)
+  AND ($2::bigint IS NULL OR user_id = $2)
+ORDER BY id
+`
+
+type LookupFetchedCommitsParams struct {
+	RepoID *int64
+	UserID *int64
+}
+
+type LookupFetchedCommitsRow struct {
+	ID        int64
+	RepoID    int64
+	UserID    *int64
+	SourceIp  *netip.Addr
+	Ref       string
+	CommitSha string
+	FirstAt   pgtype.Timestamptz
+	LastAt    pgtype.Timestamptz
+	Count     int64
+}
+
+// A lookup by repo and/or person (spec §5.9): never without a filter.
+func (q *Queries) LookupFetchedCommits(ctx context.Context, arg LookupFetchedCommitsParams) ([]LookupFetchedCommitsRow, error) {
+	rows, err := q.db.Query(ctx, lookupFetchedCommits, arg.RepoID, arg.UserID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []LookupFetchedCommitsRow
+	for rows.Next() {
+		var i LookupFetchedCommitsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.RepoID,
+			&i.UserID,
+			&i.SourceIp,
+			&i.Ref,
+			&i.CommitSha,
+			&i.FirstAt,
+			&i.LastAt,
+			&i.Count,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const lookupRepo = `-- name: LookupRepo :one
 SELECT id, deleted_at FROM repos WHERE upstream_url = $1
 `
@@ -4254,6 +4318,23 @@ func (q *Queries) SetRepoCooldown(ctx context.Context, arg SetRepoCooldownParams
 	return result.RowsAffected(), nil
 }
 
+const setSecurityOfficer = `-- name: SetSecurityOfficer :execrows
+UPDATE users SET security_officer = $2 WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL
+`
+
+type SetSecurityOfficerParams struct {
+	ID              int64
+	SecurityOfficer bool
+}
+
+func (q *Queries) SetSecurityOfficer(ctx context.Context, arg SetSecurityOfficerParams) (int64, error) {
+	result, err := q.db.Exec(ctx, setSecurityOfficer, arg.ID, arg.SecurityOfficer)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const setTriageStatus = `-- name: SetTriageStatus :exec
 UPDATE triage SET status = $2, reviewer = $3, note = $4, decided_at = NOW()
 WHERE id = $1
@@ -4438,7 +4519,8 @@ func (q *Queries) TeamsOfUser(ctx context.Context, userID int64) ([]int64, error
 const tombstoneUser = `-- name: TombstoneUser :execrows
 UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL,
     session_epoch = session_epoch + 1,
-    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin')
+    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin'),
+    security_officer = false
 WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL
 `
 

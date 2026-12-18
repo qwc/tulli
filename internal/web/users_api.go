@@ -25,11 +25,13 @@ type userJSON struct {
 	// DisabledReason: admin, directory or stale; null when active. Only
 	// "admin" is set through the API (disabled: true).
 	DisabledReason *string `json:"disabled_reason"`
+	// SecurityOfficer may look up fetch records (spec §5.9).
+	SecurityOfficer bool `json:"security_officer"`
 }
 
 func toUserJSON(a auth.Account) userJSON {
 	return userJSON{ID: a.UserID, Name: a.Name, Email: a.Email, Role: string(a.Role), Source: string(a.Source),
-		Disabled: a.Disabled != "", DisabledReason: optStr(string(a.Disabled))}
+		Disabled: a.Disabled != "", DisabledReason: optStr(string(a.Disabled)), SecurityOfficer: a.SecurityOfficer}
 }
 
 func (s *Server) apiUsersList(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -93,6 +95,8 @@ type userPutReq struct {
 	Email    string    `json:"email"`
 	Role     auth.Role `json:"role"`
 	Disabled *bool     `json:"disabled"`
+	// SecurityOfficer: required, as PUT replaces in full.
+	SecurityOfficer *bool `json:"security_officer"`
 }
 
 // apiUserPut replaces a person's name, email, role and admin disable. A
@@ -110,6 +114,11 @@ func (s *Server) apiUserPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 	if req.Disabled == nil {
 		writeProblem(w, http.StatusBadRequest, "disabled is required (PUT replaces the user in full)",
 			fieldError{Field: "disabled", Message: "required"})
+		return
+	}
+	if req.SecurityOfficer == nil {
+		writeProblem(w, http.StatusBadRequest, "security_officer is required (PUT replaces the user in full)",
+			fieldError{Field: "security_officer", Message: "required"})
 		return
 	}
 	u, msg := newUserFromForm(req.Name, req.Email, req.Role, auth.KindHuman)
@@ -160,6 +169,12 @@ func (s *Server) apiUserPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 				writeProblem(w, http.StatusConflict, err.Error(), fieldError{Field: "disabled", Message: err.Error()})
 				return
 			}
+			writeErr(w, http.StatusInternalServerError, "update failed")
+			return
+		}
+	}
+	if *req.SecurityOfficer != a.SecurityOfficer {
+		if err := s.setSecurityOfficer(r, me, a.UserID, *req.SecurityOfficer); err != nil {
 			writeErr(w, http.StatusInternalServerError, "update failed")
 			return
 		}

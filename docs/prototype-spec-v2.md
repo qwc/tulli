@@ -1628,8 +1628,9 @@ Rules for everything that is stored:
 - **The works council or data protection officer hears of every lookup.**
   Setting `fetch_read_notify`: a list of mail addresses that get one short
   mail per lookup (who, when, reason, filter; no results). Empty = no mail.
-  A failed mail does not block the lookup; it is logged and retried like
-  other mail.
+  A failed mail does not block the lookup; it is logged (tulli's mail is not
+  retried; a mail outbox would cover all mail). A paged lookup mails once, for
+  its first page; every page is audited.
 - **Transparency.** The setup page and `/account` state, from the current
   settings, what tulli records about fetches, why, for how long and who may
   read it. Every person sees **their own** fetches on `/account` (and

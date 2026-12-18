@@ -196,6 +196,17 @@ func main() {
 			q = "?" + strings.TrimPrefix(args[0], "?")
 		}
 		err = c.get("/api/v1/triage" + q)
+	case "fetches":
+		err = needN(args, 2, "fetches <user_id=N&repo_id=N&contains=SHA> <reason...>", func() error {
+			q, perr := url.ParseQuery(strings.TrimPrefix(args[0], "?"))
+			if perr != nil {
+				return perr
+			}
+			q.Set("reason", strings.Join(args[1:], " "))
+			return c.get("/api/v1/fetches?" + q.Encode())
+		})
+	case "fetches-purge":
+		err = c.post("/api/v1/fetches/purge", nil)
 	case "triage-decide":
 		err = needN(args, 2, "triage-decide <triageID> <accept|dismiss|quarantine> [note...]", func() error {
 			return c.post("/api/v1/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
@@ -716,6 +727,9 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
   confirm-undo  <repoID> <ackID>
   triage-bulk   <decision> [reason...] < items.json   (one decision for many; items as a JSON array)
   overrides     <repoID>                         (list the repo's waivers)
+  fetches       <user_id=N&repo_id=N&contains=SHA> <reason...>   (who fetched what; admin or security officer,
+                                                 fetch_records = investigate; audited and mailed to fetch_read_notify)
+  fetches-purge                                  (admin: delete fetch records past fetch_retention now)
   override-rm   <repoID> <overrideID>            (remove a waiver: the findings block again)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>

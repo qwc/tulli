@@ -30,8 +30,16 @@ DELETE FROM fetched_commits WHERE last_at < $1;
 DELETE FROM fetched_commits WHERE user_id = $1;
 
 -- name: FetchedCommitsForRepo :many
-SELECT user_id, source_ip, ref, commit_sha, first_at, last_at, count
+SELECT id, repo_id, user_id, source_ip, ref, commit_sha, first_at, last_at, count
 FROM fetched_commits WHERE repo_id = $1 ORDER BY id;
+
+-- name: LookupFetchedCommits :many
+-- A lookup by repo and/or person (spec §5.9): never without a filter.
+SELECT id, repo_id, user_id, source_ip, ref, commit_sha, first_at, last_at, count
+FROM fetched_commits
+WHERE (sqlc.narg('repo_id')::bigint IS NULL OR repo_id = sqlc.narg('repo_id'))
+  AND (sqlc.narg('user_id')::bigint IS NULL OR user_id = sqlc.narg('user_id'))
+ORDER BY id;
 
 -- name: ListRepos :many
 -- Tombstoned repos (#24, removal requested) are hidden from the list immediately.
@@ -93,11 +101,11 @@ INSERT INTO users (name, email, role, kind, auth_source, description)
 VALUES ($1, sqlc.narg('email'), $2, $3, $4, $5) RETURNING id;
 
 -- name: AccountByEmail :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason, security_officer
 FROM users WHERE lower(email) = lower($1) AND deleted_at IS NULL;
 
 -- name: AccountByID :one
-SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason
+SELECT id, name, email, role, kind, password_hash, session_epoch, auth_source, disabled_reason, security_officer
 FROM users WHERE id = $1 AND deleted_at IS NULL;
 
 -- name: TombstoneUser :execrows
@@ -106,8 +114,12 @@ FROM users WHERE id = $1 AND deleted_at IS NULL;
 -- refused.
 UPDATE users SET deleted_at = $2, email = NULL, password_hash = NULL,
     session_epoch = session_epoch + 1,
-    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin')
+    disabled_at = COALESCE(disabled_at, $2), disabled_reason = COALESCE(disabled_reason, 'admin'),
+    security_officer = false
 WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL;
+
+-- name: SetSecurityOfficer :execrows
+UPDATE users SET security_officer = $2 WHERE id = $1 AND kind = 'human' AND deleted_at IS NULL;
 
 -- name: DeleteUserTokens :exec
 DELETE FROM tokens WHERE user_id = $1;
