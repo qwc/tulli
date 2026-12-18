@@ -1584,35 +1584,68 @@ at the end.
 
 #### Who may see fetch data
 
-Who fetched what is personal data about how people work. It is collected for
-notifications and for security investigations, and for nothing else:
+Who fetched what is personal data about how people work. In Germany a system
+that can monitor employees' behaviour is subject to the works council's
+co-determination (§87(1) no. 6 BetrVG), and the GDPR applies throughout. What
+an organization allows is settled in its works agreement, not by tulli; tulli
+offers the knobs such an agreement asks for, defaults to the most private
+setting that still keeps its promise, and is used for notifications and
+security investigations only.
 
-- **A fetch record is used to decide whom to notify.** A notification goes to
-  the person who fetched; it never names other fetchers. Owner mail (§5.7)
-  does not say who fetched. The `quarantine` webhook event carries
-  `recipient_count` instead of the `recipients` list (§5.2 changed): a chat
-  room or topic is not a place for that list.
-- **Only an admin or a security officer reads fetch data**, for any user and
-  any repo, in the web UI (`/fetches`) and the API (`GET /api/v1/fetches`).
-  Nobody else sees fetches of other users: not reviewers, not team owners,
-  not the repo page. In the MVP a user does not see their own either (a
-  "my fetches" view is a later option; it shows nothing about others).
+**`fetch_records`** (stored setting, §5.3) chooses what is kept:
+
+| value | stored | used for | readable by |
+|---|---|---|---|
+| `off` | nothing about people: `access_events` keeps repo, time, status, size; no user, no IP; no `fetched_commits` | owners (§5.7) are told of a quarantine; nobody gets a "you fetched" mail | nobody |
+| `notify` (default) | `fetched_commits` and `access_events` with user / IP | the "you fetched" notification, sent automatically | nobody, admins included; no `/fetches` page or API |
+| `investigate` | as `notify` | as `notify`, plus case-by-case lookups | admins and security officers, under the rules below; each person their own |
+
+Switching to a lower level does not delete what is stored; the retention
+sweep does, and an admin can run it at once (`POST /api/v1/fetches/purge`,
+audited). Switching up starts recording from then on.
+
+Rules for everything that is stored:
+
+- **Notifications never name other fetchers.** A notification goes to the
+  person who fetched. Owner mail (§5.7) does not say who fetched. The
+  `quarantine` webhook event carries `recipient_count` instead of the
+  `recipients` list (§5.2 changed): a chat room or topic is not a place for
+  that list.
+- **Lookups only, no overviews.** With `investigate`, fetch data can be looked
+  up by repo, commit or person. tulli offers no statistics, rankings, totals
+  per person, activity timelines or bulk exports of it; it is not a tool to
+  measure behaviour or performance.
 - **Security officer** is a flag on a person (`security_officer`, people
   only, not robots), independent of the role: an information security
   officer can be a `viewer` who reads fetch data and decides nothing. Only an
   admin sets it (UI and `PUT /api/v1/users/{id}`); setting and clearing it are
   audited (`user.security_officer`). Not mapped from LDAP or OIDC groups in
   the MVP.
-- **Every read is audited:** `fetches.read` with the reader and the filter
-  (user, repo, commit). An investigation leaves a trace; the data itself does
-  not go into the audit record.
-- **Retention:** setting `fetch_retention` (days, default 365, 30–3650).
-  Fetch records (below) whose last fetch is older, and `access_events` rows
-  older than that, are deleted by a daily sweep. Source IPs are personal data
-  too and follow the same rule. Secrets are often found months after the
-  fetch (rescans, new rules), hence a year by default.
-- Operational logs (`slog`) are the operator's domain and may name the user of
-  a request, as today.
+- **Every lookup names its reason.** `/fetches` and `GET /api/v1/fetches`
+  require a free-text reason (e.g. "leak in repo X, ticket 123", 10–500
+  characters); without one the answer is `422`. The reason, the reader and the
+  filter go into the audit record `fetches.read`; the data itself does not.
+- **The works council or data protection officer hears of every lookup.**
+  Setting `fetch_read_notify`: a list of mail addresses that get one short
+  mail per lookup (who, when, reason, filter; no results). Empty = no mail.
+  A failed mail does not block the lookup; it is logged and retried like
+  other mail.
+- **Transparency.** The setup page and `/account` state, from the current
+  settings, what tulli records about fetches, why, for how long and who may
+  read it. Every person sees **their own** fetches on `/account` (and
+  `GET /api/v1/account/fetches`), the GDPR right of access; it shows nothing
+  about anyone else and is not audited as a lookup. Own fetches are shown in
+  every mode that stores them (`notify` and `investigate`).
+- **Retention:** setting `fetch_retention` (days, default 365, 30–3650),
+  the value the works agreement sets. `fetched_commits` rows whose last fetch
+  is older, and `access_events` rows older than that, are deleted by a daily
+  sweep. Source IPs are personal data too and follow the same rule. Secrets
+  are often found months after the fetch (rescans, new rules), hence a year
+  by default.
+- **Operational logs** (`slog`) of git requests name neither person nor IP at
+  `info`; `debug` may, for troubleshooting, and is off in production.
+- **Later:** four-eyes approval of a lookup (a second person confirms before
+  results show).
 
 #### What a fetch took (#4)
 
@@ -1647,7 +1680,8 @@ its `ref` / `commit_sha` columns stay empty and are dropped later.
 
 #### Notify only who got the bad commit
 
-When a quarantine is notified (§6d), recipients are:
+When a quarantine is notified (§6d) and `fetch_records` is not `off`,
+recipients are:
 
 - **A ref quarantined because of findings:** the people with a fetched commit
   that contains a finding's commit (`git merge-base --is-ancestor finding
@@ -1694,26 +1728,32 @@ several lines go into one band-2 packet.
 
 #### API (§5.8)
 
-- `GET /api/v1/fetches?user_id=&repo_id=&contains=<sha>&cursor=&limit=`:
-  admin or security officer, else `403`. Items: `repo_id`, `repo`, `user_id`
+- `GET /api/v1/fetches?reason=&user_id=&repo_id=&contains=<sha>&cursor=&limit=`:
+  `fetch_records = investigate` and admin or security officer, else `403`;
+  `reason` required (`422`, field `reason`). Items: `repo_id`, `repo`, `user_id`
   (null when anonymous), `user`, `source_ip` (only when anonymous), `ref`,
   `commit_sha`, `first_at`, `last_at`, `count`. `contains` needs `repo_id`
   and lists fetches of a commit containing it.
+- `GET /api/v1/account/fetches`: the caller's own, same item shape.
+- `POST /api/v1/fetches/purge`: admin; runs the retention sweep now.
 - `security_officer` on the user object (read by admins; written by admins;
   `PUT` full replace as all user fields).
-- Settings `anonymous_fetch`, `anonymous_fetch_refuse_from`,
-  `fetch_retention` through `/api/v1/settings`.
+- Settings `fetch_records`, `fetch_retention`, `fetch_read_notify`,
+  `anonymous_fetch`, `anonymous_fetch_refuse_from` through
+  `/api/v1/settings`.
 
 **PRs:**
 1. This section.
 2. #19: `anonymous_fetch` + `anonymous_fetch_refuse_from`, warn line, refuse.
-3. #4a: read-along want parsing (HTTP + SSH), `fetched_commits`.
-4. #4b: security officer flag, `/fetches` page + API with audit, retention
-   sweep, webhook `recipient_count`.
+3. #4a: read-along want parsing (HTTP + SSH), `fetched_commits`,
+   `fetch_records` (also governs `access_events`), retention sweep and purge,
+   webhook `recipient_count`, git request logs without person / IP.
+4. #4b: security officer flag, `/fetches` page + API with reason, audit and
+   `fetch_read_notify` mail; own fetches on `/account`; transparency text.
 5. #4c: notify by commit; "may have fetched" fallback.
 6. Hidden-refs notice (small; can move later).
 
-**Later:** a user's own fetches on `/account`; security officer from LDAP /
+**Later:** four-eyes approval of a lookup; security officer from LDAP /
 OIDC groups; per-repo or per-CIDR exemptions from `refuse`; drop the unused
 `access_events` columns; rejecting wants of a quarantined commit reachable
 from a clean ref (§6.5, still Strategy B).
