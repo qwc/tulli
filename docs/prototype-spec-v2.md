@@ -2555,6 +2555,187 @@ Scheduling is interval-based (24 h + up to 10 % per-repo jitter) rather than a
 fixed nightly window. The per-repo cooldown override is in the store; its UI and
 CLI surface comes with #22.
 
+### 8.10 Own CVEs and dependency CVEs (decided 2026-12-18)
+
+**Problem.** The deep lane runs `trivy fs` on the default-branch tip (§8.2).
+Trivy matches the packages that lockfiles and manifests *pin*, which are the
+project's dependencies. It lists the project's own package as `root` without
+a version, so it never matches it. That was checked with trivy 0.72.0 on a
+`go.mod` of `github.com/gin-gonic/gin`. As a result:
+
+- **Every CVE tulli shows is a dependency CVE.** An advisory against the mirrored
+  project itself, the one that says "the code you pull is vulnerable", is never
+  found.
+- **Every dependency match opens a triage item.** Transitive dependencies
+  bury the queue: gondolin had over 150 CVEs in 7 repos.
+- **Tags are never checked.** A consumer pinned to `v1.9.0` learns nothing
+  about `v1.9.0`.
+
+**Decision: two kinds of CVE, each with its own section and its own triage rule.**
+
+| | Own CVEs | Dependency CVEs |
+|---|---|---|
+| What | advisories against the mirrored project's own package | advisories against packages its lockfiles pin |
+| Refs checked | default branch + the latest N release tags | default-branch tip (as today) |
+| How | synthetic SBOM → `trivy sbom` (no tree export) | `trivy fs` (as today), plus `--list-all-pkgs` for direct/transitive |
+| Triage | always | by the `dependency_cve_triage` setting (default `direct`) |
+| Repo page | open section | collapsed section, direct dependencies first |
+
+#### Project identity
+
+At each checked ref tulli reads the root manifests with
+`git show <commit>:<file>`. That reads straight from the object store, with no
+export. Every manifest found is an identity; a repo with both a `package.json`
+and a `pyproject.toml` has two.
+
+| Manifest | Name | Version | PURL |
+|---|---|---|---|
+| `go.mod` | `module` | from the tag only | `pkg:golang/<module>@v1.2.3` |
+| `package.json` | `name` (skipped if `"private": true`) | `version` | `pkg:npm/<name>@<v>` |
+| `pyproject.toml` | `[project]` or `[tool.poetry]` `name` | `version` | `pkg:pypi/<normalized name>@<v>` |
+| `Cargo.toml` | `[package]` `name` (a workspace root without `[package]` is skipped) | `version` | `pkg:cargo/<name>@<v>` |
+| `pom.xml` | `groupId` (or the parent's), `artifactId` | `version` | `pkg:maven/<group>/<artifact>@<v>` |
+| `composer.json` | `name` | from the tag only | `pkg:composer/<vendor>/<name>@<v>` |
+
+- **The manifest's version comes first, when it is a literal.** These don't
+  count as literals:
+  - placeholders such as `${revision}`
+  - `dynamic = ["version"]`
+  - `version.workspace = true`
+  - `0.0.0-development`
+
+  Otherwise the version is the **trailing semver of the tag name**: `v1.2.3`,
+  `release-1.2.3` and `foo-v1.2.3` all give `1.2.3`. Go keeps the leading `v`.
+- **A ref with no version is not checked for that identity, and the page says
+  so.** The usual case is a Go project's default branch: `go.mod` carries no
+  version, so the newest tag stands for it.
+- **A private npm package is skipped.** It is never published, so a match by
+  name would hit an unrelated public package.
+- **Reading the files needs no new dependency.** `go.mod`, the JSON files and
+  `pom.xml` use the standard library. The two TOML files use a small reader
+  that only takes literal `name` and `version` keys from the named tables.
+- **Name collisions are shown, not guessed away.** A fork that keeps the
+  module path ships the same code, so its matches are right. An unrelated
+  project whose manifest uses a taken public name gets false matches. The page
+  shows the identity next to the findings, so a reviewer sees it and dismisses
+  them in triage.
+
+#### Which tags
+
+- **Only served tags** (`refs/tags/*`). A staged tag (§8.9) is checked once it
+  is promoted.
+- **Newest by the trailing semver**, with pre-releases left out. If no tag
+  parses as semver, the newest by `creatordate`.
+- **N is the `own_cve_tags` setting:** default `5`, `0` = default branch only,
+  at most `50`.
+
+#### When the check runs
+
+- **After every deep scan** (the default branch moved).
+- **When a tag is promoted or deleted** (the set of tags changed).
+- **After every trivy DB refresh, for every repo.** The check needs no tree
+  export, only a few `git show` and one `trivy sbom` per repo, so it is cheap
+  enough to repeat. That is the §8.5 re-join, built for own CVEs: a new
+  advisory against `v1.9.0` shows up within one DB refresh, even if upstream
+  never moves. The re-join for dependency CVEs stays deferred (§8.5).
+
+Every run puts each identity into the `components` list of a CycloneDX 1.5
+SBOM and runs `trivy sbom --skip-db-update` on it. That was checked with trivy
+0.72.0: Go, npm, PyPI, Maven and Cargo packages all match.
+
+#### Data
+
+```sql
+ALTER TABLE components ADD COLUMN scope TEXT
+    CHECK (scope IN ('own', 'direct', 'indirect', 'unknown'));   -- NULL = scanned before §8.10
+
+CREATE TABLE own_cve_checks (            -- what the last run checked, replaced per run
+    repo_id      BIGINT NOT NULL REFERENCES repos(id) ON DELETE CASCADE,
+    ref          TEXT   NOT NULL,         -- refs/heads/main, refs/tags/v1.9.0
+    tip_sha      TEXT   NOT NULL,
+    manifest     TEXT   NOT NULL,         -- go.mod, package.json, …
+    purl         TEXT   NOT NULL DEFAULT '',  -- '' = not checked (see note)
+    version_from TEXT   NOT NULL DEFAULT '' CHECK (version_from IN ('', 'manifest', 'tag')),
+    note         TEXT   NOT NULL DEFAULT '',  -- why not checked: "no version", "workspace root", …
+    checked_at   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    PRIMARY KEY (repo_id, ref, manifest)
+);
+```
+
+- **An own match is an ordinary component plus match with `scope = 'own'`.**
+  Its ref is the tag or branch it was found on, so triage, waivers and the
+  advisory links work unchanged.
+- **Trivy's `Relationship` gives the dependency scope:**
+  - `direct` → `direct`
+  - `indirect` → `indirect`
+  - anything else, or nothing → `unknown`. A flat `requirements.txt` can't
+    tell, for example.
+
+  Vulnerabilities carry no relationship of their own; they are joined to the
+  package list through `PkgID`.
+- **A ref that leaves the window drops out of the views.** That happens when
+  a newer tag pushes an old one out of the latest N. Its own matches are no
+  longer shown or queued; decided items keep their history.
+- **Existing rows have scope NULL and count as `unknown`.** The backfill (#37)
+  queues one deep scan for each repo whose latest tree scan predates §8.10,
+  which classifies them.
+
+#### Triage rule for dependencies
+
+| Key | Type | Env | Default |
+|---|---|---|---|
+| `dependency_cve_triage` | `off`, `direct`, `all` | `TULLI_DEPENDENCY_CVE_TRIAGE` | `direct` |
+| `own_cve_tags` | integer 0–50 | `TULLI_OWN_CVE_TAGS` | `5` |
+
+- **Own CVEs always go to triage.** `unknown` counts as `direct`: when a
+  lockfile can't say, tulli keeps the CVE visible rather than hiding it.
+- **The setting filters the views; the scan records everything.** Every match
+  still gets its triage item. These all honour the setting at read time:
+  - the queue (`/triage`, `GET /api/v1/triage`)
+  - its counts
+  - the `triage.pending` webhook event (§5.2) and its mail
+  - the `?mine=1` filter (§5.7)
+
+  So a change of setting takes effect at once, in both directions, and
+  nothing is lost. A filtered-out item keeps its buttons on the repo page, so
+  a reviewer can still decide it there.
+
+#### Repo page
+
+The jump bar (#108) gets two entries: *Own CVEs · Dependency CVEs*.
+
+- **Own CVEs** (open): the identities and the refs checked, each with its
+  version and where it came from ("v1.9.0 from the tag", "1.4.0 from
+  package.json"), and what was not checked and why. Below that, advisory ·
+  severity · fixed in · affected refs, with the triage buttons per ref. The
+  section says so when there is no manifest at the root or no match.
+- **Dependency CVEs** (collapsed): today's package table with a
+  direct/transitive badge, direct first and then by severity. The heading
+  counts both: "41 advisories (6 direct)". A row outside the triage setting
+  shows "not in triage (setting)" next to its buttons.
+
+#### API (§5.8)
+
+- **`GET /api/v1/repos/{id}`:**
+  - `vulnerabilities` and `vulnerable_packages` entries gain `scope`
+  - new `own_cve_checks`: the rows above, as `{ref, tip_sha, manifest, purl, version_from, note, checked_at}`.
+- **`GET /api/v1/triage`:**
+  - CVE items gain `scope`
+  - a new `scope=own|direct|indirect|unknown` filter narrows within what
+    the setting lets through.
+- **The two settings use the existing settings API**
+  (`PUT /api/v1/settings/{key}`); no new endpoint.
+
+**Later, not in this design:**
+- **C projects through OSV.** Projects whose advisories have no package and
+  match by git commit range (openssl, curl) would need OSV's online commit
+  lookup. That is egress, so it would be an opt-in.
+- **Dependency scans on tags.**
+- **Manifests below the root:** monorepos, and Go submodules with tags like
+  `api/v1.2.3`.
+- **The dependency re-join on DB refresh** (§8.5).
+
+
 ---
 
 ## 9. Data model (revised DDL)
@@ -2782,6 +2963,9 @@ CREATE INDEX idx_triage_status ON triage(status, repo_id);
 - Manifest pre-resolution (pre-mirroring west/Yocto sub-repos ahead of demand).
 - **CVE re-match-without-re-scan** optimization (§8.5): store SBOM + re-join
   against a refreshed vuln DB on a timer. Prototype may just re-run `trivy fs`.
+  *(Built for own CVEs, §8.10: re-checked after every DB refresh.)*
+- **Own CVEs of C projects via OSV commit lookup** (§8.10): needs egress, so
+  opt-in. Also later: dependency scans on tags, manifests below the root.
 - **VEX import/export** (§8.6): consume upstream projects' VEX, emit our own.
   Adopt the shape now.
 - **Policy-based CVE auto-quarantine** (§6.6): KEV/EPSS-driven auto-block as an
