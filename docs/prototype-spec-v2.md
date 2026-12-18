@@ -1760,6 +1760,125 @@ OIDC groups; per-repo or per-CIDR exemptions from `refuse`; drop the unused
 `access_events` columns; rejecting wants of a quarantined commit reachable
 from a clean ref (§6.5, still Strategy B).
 
+### 5.10 Terraform / OpenTofu provider (decided 2026-12-18; #50)
+
+tulli's configuration can be kept as code: reviewed in a pull request,
+applied by CI, and drift shows up in the next plan. The provider drives
+the `/api/v1` contract of §5.8 and needs no other way in.
+
+**Repository and distribution.**
+- Its own repo, `qwc-open/terraform-provider-tulli` on git.mmo.to,
+  push-mirrored to `github.com/qwc/terraform-provider-tulli`. Go module
+  `git.mmo.to/qwc-open/terraform-provider-tulli`. License MPL-2.0 (tulli
+  stays AGPL-3.0; the provider is a client and talks to tulli only over
+  HTTP).
+- Registry address `registry.terraform.io/qwc/tulli`; OpenTofu reads the
+  same releases. Built on `terraform-plugin-framework`.
+- Releases: a tag builds with GoReleaser on Forgejo, signs `SHA256SUMS`
+  with a dedicated RSA release key (the registry refuses ECC) and
+  publishes the release on Forgejo and on GitHub. This is the setup of
+  the asiakirjat provider, including what it taught: export the key with
+  `--export-secret-keys` (a subkeys-only export cannot sign), test-sign
+  right after the import, build with parallelism 1 on the shared runners.
+- Docs from `tfplugindocs`, with CI failing on stale docs; an example per
+  resource and one complete example.
+
+**Provider configuration.**
+```hcl
+provider "tulli" {
+  url   = "https://tulli.example"   # or TULLI_URL
+  token = var.tulli_token           # or TULLI_TOKEN; sensitive
+}
+```
+The token needs the `api` scope and an admin account. Two ways in:
+1. **First apply:** `TULLI_BOOTSTRAP_ADMIN_TOKEN` (§5.1) works as an admin
+   bearer already. The first apply creates the Terraform robot and its
+   token (below), so a fresh tulli is set up without ever opening the UI.
+2. **From then on:** that robot's token. The operator unsets the bootstrap
+   token, as §5.1 says. The token expires within 365 days (§5.6); the
+   expiry notice warns 14 days ahead, and the token resource can rotate
+   itself (below).
+
+**Resources.** Import IDs are the API's numeric ids unless noted.
+
+| Resource | API | Notes |
+|---|---|---|
+| `tulli_robot` | `/robots` | `role = "admin"` sends `confirm_admin` itself; the user writes `role`, nothing more. |
+| `tulli_robot_token` | `/robots/{id}/tokens` | `token` is computed and sensitive and lives in the state. `lifetime_days` 1–365. `rotate_before_days` (optional): once the expiry is that close, the plan replaces the token; use `create_before_destroy`. Import `robot_id/token_id`, without the secret. |
+| `tulli_robot_ssh_key` | `/robots/{id}/keys` | Create and delete only; changing the key replaces it. Import `robot_id/key_id`. |
+| `tulli_user` | `/users` | People. Creating one mails the set-password link as the UI does (§5.1); the provider never sees a password or a link. LDAP and OIDC accounts are imported, not created; fields their source owns are left out of the config (the API answers 409 otherwise). Delete makes the tombstone of §5.8. |
+| `tulli_team` | `/teams` | `members` = hand-added user ids; `ldap_groups`, `oidc_groups`. `synced_members` is read-only. |
+| `tulli_repo_rule` | `/repo-rules` | |
+| `tulli_webhook` | `/webhooks` | `secret_ref` is a reference (§5.2); the secret stays in env or a file. |
+| `tulli_oidc_provider` | `/oidc-providers` | Same for its `secret_ref`. `callback_url` and `secret_status` are read-only. |
+| `tulli_ai_reviewer` | `/ai-reviewers` | |
+| `tulli_ai_waive_rule` | `/ai-waive-rules` | |
+| `tulli_setting` | `/settings/{key}` | One resource per key; the key is the import id. `value` is a JSON string (`jsonencode(...)`), compared as JSON. Delete resets the key: the env value or the default applies again. If someone resets it by hand, the next plan stores it again. |
+| `tulli_waiver` | `/repos/{id}/overrides` | Waivers as policy-as-code: a reason in a reviewed PR. No update; every change replaces it. Import `repo_id/override_id`. The repo must exist, i.e. have been fetched once. |
+
+**Data sources:** `tulli_repo` (by `upstream_url`), `tulli_user` (by
+`email`), so a config can name a repo or an SSO person without hard-coding
+ids.
+
+**Not in the provider:** blocks and unblocks, triage decisions, staged-update
+approvals, acks, AI reviews and their summaries, fetch records, sessions,
+TOTP, SSO and set-password links, people's own tokens and SSH keys, and the
+one-off actions (refresh, rescan, test, redeliver). They are a person's call
+at a moment in time or belong to the person, and Terraform would keep
+"fixing" them back. Per-repo cooldown waits until someone asks: a repo comes
+into being on its first fetch, which does not fit a resource.
+
+**Managed by Terraform.** As in asiakirjat: what Terraform manages is visible
+as such and read-only in the UI, so a click does not get undone by the next
+apply without anyone noticing.
+- The objects of the resources above (robots, users, teams, repo rules,
+  webhooks, OIDC providers, AI reviewers, AI waive rules, stored settings,
+  waivers) get `managed_by` (text, `""` = not managed). It is part of the
+  API object: returned always, accepted on create and `PUT`. The provider
+  sends `"terraform"`; `tullictl` and the UI send nothing and keep it.
+- The UI shows "Managed by terraform" on the object and its list row and
+  disables the forms; the server refuses UI writes to it (403 with that
+  sentence). Writes from the API stay allowed: they are what the provider
+  and a deliberate `tullictl` call are.
+- **Release:** an admin can release an object in the UI (button, a reason,
+  audited as `managed.release`), after which it is an ordinary object. A
+  security tool must not lock its admins out during an incident: disabling a
+  leaked robot or lifting a wrong waiver cannot wait for a pull request. The
+  next plan then shows the drift, and the apply takes the object back.
+- Robot tokens and keys follow their robot. A token the UI revokes is gone
+  for Terraform too (the next plan creates a new one); that is intended.
+
+**API gaps to close in tulli first:**
+- `managed_by` as above (migration, API field, UI badge and guard, release).
+- `GET /robots/{id}/tokens/{tid}` and `GET /robots/{id}/keys/{kid}`, so a
+  robot's token and key are read where they are created and deleted (today
+  only the lists exist there).
+- Exact filters for the data sources: `GET /repos?upstream_url=` and
+  `GET /users?email=`.
+
+**Tests.** In tulli: `managed_by` round-trips through the API; a UI write to
+a managed object is refused and changes nothing; release clears it and is
+audited; the new GETs and filters, against the OpenAPI document as always.
+In the provider: unit tests per resource against a fake server, and an
+end-to-end script that starts a real `tulli` (in-memory store, bootstrap
+token), applies the complete example with OpenTofu, checks that a second
+plan is empty, changes and imports objects, and destroys everything.
+
+**PRs:**
+1. This section.
+2. tulli: the GETs and the two filters.
+3. tulli: `managed_by`, its UI badge and guard, release.
+4. Provider repo: skeleton, CI, provider config, `tulli_robot`,
+   `tulli_robot_token`, `tulli_robot_ssh_key`.
+5. Provider: users, teams, repo rules, data sources.
+6. Provider: webhooks, OIDC providers, AI reviewers and waive rules.
+7. Provider: settings and waivers; e2e against a real tulli.
+8. Provider: docs, release workflow, GitHub mirror; v0.1.0.
+
+**Later:** Ansible only if someone asks (#50). ETag / If-Match (§5.8) so
+two applies cannot overwrite each other. A per-repo cooldown resource, if
+wanted.
+
 ## 6. Enforcement & quarantine model (repo + ref)
 
 ### 6.1 Reachability framing (why this has two difficulty tiers)
