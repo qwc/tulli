@@ -1356,7 +1356,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, upstream_url, mirror_path, blocked, reason, hidden_refs, findings, finding_groups, vulnerabilities,
-        vulnerable_packages, vulnerability_summary, refresh, rescan_pending, overrides, owners, can_decide]
+        vulnerable_packages, vulnerability_summary, refresh, rescan_pending, own_cve_checks, overrides, owners, can_decide]
       properties:
         id: {type: integer}
         upstream_url: {type: string}
@@ -1373,6 +1373,12 @@ components:
           items: {type: object, additionalProperties: false, required: [severity, count], properties: {severity: {type: string}, count: {type: integer}}}
         refresh: {$ref: '#/components/schemas/Refresh'}
         rescan_pending: {type: boolean}
+        own_cve_checks:
+          type: array
+          description: >-
+            What the last own-CVE check looked at (spec §8.10): the default branch, then the
+            newest release tags. Empty until the first check.
+          items: {$ref: '#/components/schemas/OwnCVECheck'}
         overrides: {type: array, items: {$ref: '#/components/schemas/Override'}}
         owners:
           type: array
@@ -1473,6 +1479,18 @@ components:
         fixed_version: {type: string}
         triage_status: {type: string}
         scope: {$ref: '#/components/schemas/Scope'}
+    OwnCVECheck:
+      type: object
+      additionalProperties: false
+      required: [ref, tip_sha, manifest, purl, version_from, note, checked_at]
+      properties:
+        ref: {type: string, description: '"" when the repo has no default branch.'}
+        tip_sha: {type: string}
+        manifest: {type: string, description: 'go.mod, package.json, …; "" = none at the root.'}
+        purl: {type: string, description: 'The package checked, with its version; "" = not checked (see note).'}
+        version_from: {type: string, enum: ["", manifest, tag]}
+        note: {type: string, description: Why the ref was not checked.}
+        checked_at: {type: string, format: date-time}
     Scope:
       type: string
       enum: [own, direct, indirect, unknown]

@@ -217,7 +217,7 @@ WHERE NOT EXISTS (SELECT 1 FROM triage WHERE match_id = $2);
 -- and current triage status/id (spec §8.5, §6d). Newest first.
 SELECT COALESCE(tr.id, 0) AS triage_id, c.ref, c.purl, v.source, v.source_id, v.severity, v.summary,
        m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status,
-       COALESCE(c.scope, 'unknown')::text AS scope
+       COALESCE(c.scope, 'unknown')::text AS scope, m.scanner
 FROM vuln_matches m
 JOIN components c ON c.id = m.component_id
 JOIN vulnerabilities v ON v.id = m.vuln_id

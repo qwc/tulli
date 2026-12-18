@@ -229,7 +229,7 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identi
 			}
 		}
 		if f.wants("cve") && hasPending[rp.ID] {
-			vms, err := s.store.VulnMatchesForRepo(ctx, rp.ID)
+			vms, _, err := s.repoVulns(ctx, rp.ID)
 			if err != nil {
 				return res, err
 			}

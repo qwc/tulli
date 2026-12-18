@@ -63,6 +63,9 @@ const (
 	ScopeUnknown  = "unknown"
 )
 
+// OwnCVEScanner names the scans and matches of the own-CVE check (§8.10).
+const OwnCVEScanner = "trivy-own"
+
 // InTriage reports whether a CVE match of the given scope reaches the triage
 // queue under the dependency_cve_triage setting (off, direct or all, §8.10).
 // Own CVEs always do; an unknown scope counts as direct, so a lockfile that
@@ -108,6 +111,7 @@ type VulnMatch struct {
 	FixedVersion string
 	TriageStatus string
 	Scope        string // own, direct, indirect, unknown (§8.10)
+	Scanner      string // trivy (deep lane) or trivy-own (own-CVE check)
 }
 
 // Override is the read model for a recorded finding waiver (VEX, spec §6.7): a

@@ -393,6 +393,7 @@ type repoPageView struct {
 	// and its dependencies (direct first). DepDirect counts the advisories
 	// in direct dependencies (unknown counts as direct, as in triage).
 	Own           []vulnPackage
+	OwnChecks     []ownCheckJSON // what the last own-CVE check looked at
 	OwnSummary    []severityCount
 	OwnAdvisories int
 	Deps          []vulnPackage
@@ -473,6 +474,7 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		Hidden:        hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
 		Vulns:         detail.Vulns,
 		Own:           own,
+		OwnChecks:     detail.OwnChecks,
 		OwnSummary:    ownSum,
 		OwnAdvisories: countAdvisories(ownSum),
 		Deps:          deps,

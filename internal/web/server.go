@@ -79,6 +79,8 @@ type Store interface {
 	ListUsers(ctx context.Context) ([]auth.Identity, error)
 	// VulnMatchesForRepo backs the CVE section of the repo page.
 	VulnMatchesForRepo(ctx context.Context, repoID int64) ([]core.VulnMatch, error)
+	// OwnCVEChecks is what the last own-CVE check looked at (§8.10).
+	OwnCVEChecks(ctx context.Context, repoID int64) ([]core.OwnCheck, error)
 	// Triage (§6d).
 	ListPendingTriage(ctx context.Context) ([]core.TriageItem, error)
 	TriageByID(ctx context.Context, triageID int64) (repoID int64, ref, sourceID string, ok bool, err error)
@@ -611,6 +613,9 @@ type repoDetail struct {
 	Refresh refreshView `json:"refresh"`
 	// RescanPending: a full rescan (#59) is queued or running.
 	RescanPending bool `json:"rescan_pending"`
+	// OwnChecks: what the last own-CVE check looked at (§8.10), in order:
+	// the default branch, then the release tags, newest first.
+	OwnChecks []ownCheckJSON `json:"own_cve_checks"`
 	// Overrides: every waiver of the repo (also at GET /api/v1/repos/{id}/overrides).
 	Overrides []overrideJSON `json:"overrides"`
 	// Owners: the teams with a matching repo rule (spec §5.7); CanDecide:
@@ -728,11 +733,16 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	if err != nil {
 		return repoDetail{}, err
 	}
-	vms, err := s.store.VulnMatchesForRepo(ctx, id)
+	vms, checks, err := s.repoVulns(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
 	}
 	vulns := toVulnViews(vms)
+	ownChecks := make([]ownCheckJSON, 0, len(checks))
+	for _, c := range checks {
+		ownChecks = append(ownChecks, ownCheckJSON{Ref: c.Ref, Tip: c.Tip, Manifest: c.Manifest, PURL: c.PURL,
+			VersionFrom: c.VersionFrom, Note: c.Note, CheckedAt: c.CheckedAt})
+	}
 	ovs, err := s.store.OverridesForRepo(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
@@ -757,7 +767,50 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		VulnSummary:   nonNil(summary),
 		Refresh:       refresh,
 		RescanPending: s.rescanPending(id),
+		OwnChecks:     ownChecks,
 	}, nil
+}
+
+// ownCheckJSON is one row of the last own-CVE check (§8.10): a ref and a
+// root manifest there, the package identity checked, or why none was.
+type ownCheckJSON struct {
+	Ref         string    `json:"ref"`
+	Tip         string    `json:"tip_sha"`
+	Manifest    string    `json:"manifest"`
+	PURL        string    `json:"purl"`
+	VersionFrom string    `json:"version_from"`
+	Note        string    `json:"note"`
+	CheckedAt   time.Time `json:"checked_at"`
+}
+
+// repoVulns is the repo's CVE matches as the page, the API and the queue
+// show them, with the last own-CVE check. A match the own-CVE check made
+// is kept only while its ref and package are among the current checks:
+// a tag that left the newest own_cve_tags drops out of view (§8.10), and
+// its decided items keep their history.
+func (s *Server) repoVulns(ctx context.Context, repoID int64) ([]core.VulnMatch, []core.OwnCheck, error) {
+	vms, err := s.store.VulnMatchesForRepo(ctx, repoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	checks, err := s.store.OwnCVEChecks(ctx, repoID)
+	if err != nil {
+		return nil, nil, err
+	}
+	current := map[string]bool{}
+	for _, c := range checks {
+		if c.PURL != "" {
+			current[c.Ref+"\x00"+c.PURL] = true
+		}
+	}
+	kept := vms[:0]
+	for _, m := range vms {
+		if m.Scanner == core.OwnCVEScanner && !current[m.Ref+"\x00"+m.PURL] {
+			continue
+		}
+		kept = append(kept, m)
+	}
+	return kept, checks, nil
 }
 
 // --- intent write handlers ---

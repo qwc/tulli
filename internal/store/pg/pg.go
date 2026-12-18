@@ -368,7 +368,7 @@ func (s *Store) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]core.Vu
 			TriageID: r.TriageID, Ref: str(r.Ref), PURL: r.Purl, Source: r.Source, SourceID: r.SourceID,
 			Severity: str(r.Severity), Summary: str(r.Summary),
 			ToolSeverity: str(r.ToolSeverity), FixedVersion: str(r.FixedVersion),
-			TriageStatus: r.TriageStatus, Scope: r.Scope,
+			TriageStatus: r.TriageStatus, Scope: r.Scope, Scanner: r.Scanner,
 		}
 	}
 	return out, nil

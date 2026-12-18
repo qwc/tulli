@@ -1512,8 +1512,21 @@ validates them; PR 2 (below) signs in through them.
   promoted tag (`Refresher.WithOwnCheck`), after every trivy DB refresh
   (`Trivy.OnDBRefreshed`, every live repo), and the backfill for repos
   never checked. Only wired when trivy is installed.
-- Own CVEs show under "CVEs in this project" (PR 1). PR 2b adds the
-  checked refs to the page and API and hides refs that left the window.
+- Own CVEs show under "CVEs in this project" (PR 1).
+
+**Own CVEs on the page and in the API (spec §8.10, PR 2b).**
+- `VulnMatch.Scanner` says which lane made a match. `web.repoVulns` keeps
+  a `trivy-own` match only while its ref + PURL are among the current
+  `own_cve_checks`: a tag that left the newest `own_cve_tags` drops out of
+  the page, `GET /api/v1/repos/{id}` and the triage queue; its decided
+  items keep their history. Own matches of the deep scan (workspace
+  packages) are not windowed.
+- The "CVEs in this project" section is always shown: the checked refs
+  (manifest, package and version source, or why not checked), then the
+  advisories; "not checked yet" before the first check.
+- `GET /api/v1/repos/{id}` gains `own_cve_checks` (schema `OwnCVECheck`).
+- Tests: `internal/web/own_cves_test.go` (window on page, API and queue;
+  section states; deep-scan own matches stay visible).
 - Tests: manifests (each kind, placeholders, garbage), tag ranking, git
   helpers on a real repo, the checker (branch + tags, re-check
   idempotent, `own_cve_tags = 0`, the reasons), the triggers (deep scan,

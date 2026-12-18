@@ -5132,7 +5132,7 @@ func (q *Queries) UserMembershipsBySource(ctx context.Context, arg UserMembershi
 const vulnMatchesForRepo = `-- name: VulnMatchesForRepo :many
 SELECT COALESCE(tr.id, 0) AS triage_id, c.ref, c.purl, v.source, v.source_id, v.severity, v.summary,
        m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status,
-       COALESCE(c.scope, 'unknown')::text AS scope
+       COALESCE(c.scope, 'unknown')::text AS scope, m.scanner
 FROM vuln_matches m
 JOIN components c ON c.id = m.component_id
 JOIN vulnerabilities v ON v.id = m.vuln_id
@@ -5153,6 +5153,7 @@ type VulnMatchesForRepoRow struct {
 	FixedVersion *string
 	TriageStatus string
 	Scope        string
+	Scanner      string
 }
 
 // Read model for the repo detail page: every CVE match with its package, advisory
@@ -5178,6 +5179,7 @@ func (q *Queries) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]VulnM
 			&i.FixedVersion,
 			&i.TriageStatus,
 			&i.Scope,
+			&i.Scanner,
 		); err != nil {
 			return nil, err
 		}

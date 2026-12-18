@@ -31,7 +31,7 @@
 <nav class="jump" aria-label="sections">
   <a href="#secrets">Secrets <span class="count">{{len .Data.Groups}}</span></a>
   {{if or .Data.Overrides .Data.AIWaiversOnly}}<a href="#waivers">Waivers <span class="count">{{len .Data.Overrides}}</span></a>{{end}}
-  {{if .Data.Own}}<a href="#own-cves">CVEs in this project <span class="count">{{.Data.OwnAdvisories}}</span></a>{{end}}
+  <a href="#own-cves">CVEs in this project <span class="count">{{.Data.OwnAdvisories}}</span></a>
   <a href="#dep-cves">CVEs in dependencies <span class="count">{{.Data.DepAdvisories}}</span></a>
   {{with .Data.Refresh}}<a href="#updates">Upstream updates <span class="count">{{len .Open}}</span></a>{{end}}
   {{if or .Data.CanEdit (canAdmin .Me.Role)}}<a href="#manage">Manage</a>{{end}}
@@ -94,13 +94,33 @@
 </details>
 {{end}}
 
-{{if .Data.Own}}
 <details class="section" id="own-cves" open>
 <summary><h2>CVEs in this project <span class="muted">(advisories against the mirrored project itself)</span></h2>{{template "totop"}}</summary>
+{{if .Data.OwnChecks}}
+<table class="owncheck">
+  <thead><tr><th>Checked ref</th><th>Manifest</th><th>Package</th></tr></thead>
+  <tbody>
+  {{range .Data.OwnChecks}}
+    <tr>
+      <td class="mono">{{if .Ref}}{{.Ref}}{{else}}—{{end}}</td>
+      <td class="mono">{{if .Manifest}}{{.Manifest}}{{else}}—{{end}}</td>
+      <td>{{if .PURL}}<span class="mono">{{.PURL}}</span> <span class="muted">(version from the {{.VersionFrom}})</span>{{else}}<span class="muted">not checked: {{.Note}}</span>{{end}}</td>
+    </tr>
+  {{end}}
+  </tbody>
+</table>
+<p class="muted">Checked {{when (index .Data.OwnChecks 0).CheckedAt}}: the default branch and the newest
+  <a href="/settings#own_cve_tags"><code>own_cve_tags</code></a> release tags. Checked again after every deep scan, new tag and vulnerability DB refresh.</p>
+{{else}}
+<p class="muted">Not checked yet (it needs trivy; it runs after the first deep scan).</p>
+{{end}}
+{{if .Data.Own}}
 <p class="summary">{{range .Data.OwnSummary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}</p>
 {{template "vulntable" (dict "Pkgs" .Data.Own "Edit" $edit "CSRF" $.CSRF "RepoID" .Data.ID)}}
-</details>
+{{else if .Data.OwnChecks}}
+<p class="muted">No advisories against this project in the checked refs.</p>
 {{end}}
+</details>
 
 <details class="section" id="dep-cves">
 <summary><h2>CVEs in dependencies <span class="muted">({{.Data.DepAdvisories}} advisor{{if eq .Data.DepAdvisories 1}}y{{else}}ies{{end}}, {{.Data.DepDirect}} in direct dependencies)</span></h2>{{template "totop"}}</summary>

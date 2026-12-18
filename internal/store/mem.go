@@ -110,6 +110,7 @@ type memComp struct {
 type memMatch struct {
 	compID, vulnID         int64
 	toolSeverity, fixedVer string
+	scanner                string
 }
 type memTriage struct {
 	repoID         int64
@@ -713,7 +714,7 @@ func scopeOr(c memComp) string {
 	return c.scope
 }
 
-func (m *Mem) UpsertVulnMatch(_ context.Context, componentID, vulnID, _ int64, _, toolSeverity, fixedVersion string) (int64, error) {
+func (m *Mem) UpsertVulnMatch(_ context.Context, componentID, vulnID, _ int64, scanner, toolSeverity, fixedVersion string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := fmt.Sprintf("%d|%d", componentID, vulnID)
@@ -723,7 +724,7 @@ func (m *Mem) UpsertVulnMatch(_ context.Context, componentID, vulnID, _ int64, _
 		id = m.nextMatch
 		m.matches[key] = id
 	}
-	m.matchByID[id] = memMatch{compID: componentID, vulnID: vulnID, toolSeverity: toolSeverity, fixedVer: fixedVersion}
+	m.matchByID[id] = memMatch{compID: componentID, vulnID: vulnID, toolSeverity: toolSeverity, fixedVer: fixedVersion, scanner: scanner}
 	return id, nil
 }
 
@@ -759,6 +760,7 @@ func (m *Mem) VulnMatchesForRepo(_ context.Context, repoID int64) ([]core.VulnMa
 			TriageID: triageID, Ref: comp.ref, PURL: comp.purl, Source: v.source, SourceID: v.sourceID,
 			Severity: v.severity, Summary: v.summary,
 			ToolSeverity: mm.toolSeverity, FixedVersion: mm.fixedVer, TriageStatus: status, Scope: scopeOr(comp),
+			Scanner: mm.scanner,
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SourceID < out[j].SourceID })

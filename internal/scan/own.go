@@ -14,7 +14,7 @@ import (
 // OwnScannerName names the scans the own-CVE check records. It differs from
 // the deep lane's, so the deep backfill (which follows the default-branch
 // tip of "trivy" scans) does not see them.
-const OwnScannerName = "trivy-own"
+const OwnScannerName = core.OwnCVEScanner
 
 // maxManifestSize caps a manifest read from git: a real one is far smaller.
 const maxManifestSize = 1 << 20
