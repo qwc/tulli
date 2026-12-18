@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
@@ -415,5 +416,46 @@ func TestFinishAudit_FetchRecordsOff(t *testing.T) {
 	}
 	if e := fs.events[1]; e.UserID != 3 || e.SourceIP != "1.2.3.4" {
 		t.Errorf("notify dropped the person: %+v", e)
+	}
+}
+
+type recFetches struct{ got []Fetch }
+
+func (r *recFetches) RecordFetch(_ context.Context, f Fetch) error {
+	r.got = append(r.got, f)
+	return nil
+}
+
+// What a fetch took is matched to the served refs (spec §5.9): an object to
+// every ref at it, an unknown object to no ref, a want-ref to its ref. A user
+// is the fetcher, else the source IP; with fetch_records = off nothing is
+// recorded, and a fetch without a pack (Wants nil) neither.
+func TestFinishAudit_RecordsWhatTheFetchTook(t *testing.T) {
+	tips := map[string][]git.Tip{
+		"c1": {{Ref: "refs/heads/main", Commit: "c1"}, {Ref: "refs/heads/dev", Commit: "c1"}},
+		"t1": {{Ref: "refs/tags/v1", Commit: "c0"}},
+		"c0": {{Ref: "refs/tags/v1", Commit: "c0"}},
+	}
+	mode := "notify"
+	rec := &recFetches{}
+	g := New(&fakeMirror{}, &fakeStore{}, nil, discardLogger()).WithFetchRecords(func() string { return mode }).
+		WithFetchRecorder(rec, func(context.Context, string) (map[string][]git.Tip, error) { return tips, nil })
+	w := &git.Wants{OIDs: []string{"c1", "t1", "c9"}, Refs: []string{"refs/tags/v1"}}
+
+	g.FinishAudit(context.Background(), Access{RepoID: 7, UserID: 3, SourceIP: "192.0.2.1", Wants: w})
+	g.FinishAudit(context.Background(), Access{RepoID: 7, SourceIP: "192.0.2.1", Wants: w})
+	g.FinishAudit(context.Background(), Access{RepoID: 7, UserID: 3}) // no pack
+	mode = "off"
+	g.FinishAudit(context.Background(), Access{RepoID: 7, UserID: 3, SourceIP: "192.0.2.1", Wants: w})
+
+	if len(rec.got) != 2 {
+		t.Fatalf("recorded %d fetches, want 2: %+v", len(rec.got), rec.got)
+	}
+	want := []FetchedItem{{"refs/heads/main", "c1"}, {"refs/heads/dev", "c1"}, {"refs/tags/v1", "c0"}, {"", "c9"}}
+	if f := rec.got[0]; f.UserID != 3 || f.SourceIP != "" || fmt.Sprint(f.Items) != fmt.Sprint(want) {
+		t.Errorf("user's fetch = %+v", f)
+	}
+	if f := rec.got[1]; f.UserID != 0 || f.SourceIP != "192.0.2.1" {
+		t.Errorf("anonymous fetch = %+v", f)
 	}
 }

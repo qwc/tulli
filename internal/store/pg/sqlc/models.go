@@ -119,6 +119,19 @@ type CurrentVerdict struct {
 	DecidedAt pgtype.Timestamptz
 }
 
+type FetchedCommit struct {
+	ID        int64
+	RepoID    int64
+	UserID    *int64
+	SourceIp  *netip.Addr
+	Fetcher   string
+	Ref       string
+	CommitSha string
+	FirstAt   pgtype.Timestamptz
+	LastAt    pgtype.Timestamptz
+	Count     int64
+}
+
 type Finding struct {
 	ID          int64
 	ScanID      int64

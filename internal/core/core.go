@@ -8,6 +8,7 @@ package core
 import (
 	"context"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
@@ -50,6 +51,50 @@ type Access struct {
 	Status   int
 	Bytes    int64
 	Scan     *ScanRequest // Admission.Scan, passed through: enqueued once served
+	// Wants is what the client asked for, set only when the response carried a
+	// pack (spec §5.9); nil = nothing to attribute. RepoPath is where to read
+	// the served refs.
+	Wants    *git.Wants
+	RepoPath string
+}
+
+// FetchedItem is one commit a fetch took, with the served ref that pointed
+// at it ("" = none: the client asked for the object itself).
+type FetchedItem struct {
+	Ref    string
+	Commit string
+}
+
+// Fetch is what one fetch took, for fetched_commits (spec §5.9): by a user,
+// or by a source IP when anonymous.
+type Fetch struct {
+	RepoID   int64
+	UserID   int64
+	SourceIP string
+	Items    []FetchedItem
+}
+
+// FetchedCommit is one row of fetched_commits (spec §5.9).
+type FetchedCommit struct {
+	UserID          int64  // 0 = anonymous
+	SourceIP        string // only when anonymous
+	Ref, Commit     string
+	FirstAt, LastAt time.Time
+	Count           int64
+}
+
+// fetcherKey identifies who fetched: the user, or the source IP when
+// anonymous.
+func FetcherKey(userID int64, sourceIP string) string {
+	if userID != 0 {
+		return "u:" + strconv.FormatInt(userID, 10)
+	}
+	return "ip:" + sourceIP
+}
+
+// FetchStore records fetches (spec §5.9).
+type FetchStore interface {
+	RecordFetch(ctx context.Context, f Fetch) error
 }
 
 // Component scopes (spec §8.10): whose package a CVE is in. Own is the
@@ -239,6 +284,51 @@ type Gatekeeper struct {
 	log      *slog.Logger
 	// fetchRecords is the fetch_records setting (§5.9); nil = notify.
 	fetchRecords func() string
+	fetches      FetchStore // nil = what a fetch took is not recorded
+	tips         func(ctx context.Context, repoPath string) (map[string][]git.Tip, error)
+}
+
+// WithFetchRecorder records what each fetch took (spec §5.9): the wants,
+// matched to the served refs that tips reads (git.ServedTips).
+func (g *Gatekeeper) WithFetchRecorder(st FetchStore, tips func(ctx context.Context, repoPath string) (map[string][]git.Tip, error)) *Gatekeeper {
+	g.fetches, g.tips = st, tips
+	return g
+}
+
+// fetchedItems matches wants to served refs: each wanted object to every
+// ref pointing at it (or to no ref), each want-ref to its ref.
+func fetchedItems(w git.Wants, tips map[string][]git.Tip) []FetchedItem {
+	var out []FetchedItem
+	seen := map[FetchedItem]bool{}
+	add := func(it FetchedItem) {
+		if !seen[it] {
+			seen[it] = true
+			out = append(out, it)
+		}
+	}
+	for _, oid := range w.OIDs {
+		ts := tips[oid]
+		if len(ts) == 0 {
+			add(FetchedItem{Commit: oid})
+		}
+		for _, t := range ts {
+			add(FetchedItem{Ref: t.Ref, Commit: t.Commit})
+		}
+	}
+	if len(w.Refs) > 0 {
+		byRef := map[string]string{}
+		for _, ts := range tips {
+			for _, t := range ts {
+				byRef[t.Ref] = t.Commit
+			}
+		}
+		for _, ref := range w.Refs {
+			if c, ok := byRef[ref]; ok {
+				add(FetchedItem{Ref: ref, Commit: c})
+			}
+		}
+	}
+	return out
 }
 
 // WithFetchRecords sets what the audit keeps about the person who fetched
@@ -375,5 +465,33 @@ func (g *Gatekeeper) FinishAudit(ctx context.Context, a Access) {
 	}
 	if err := g.store.InsertAccessEvent(ctx, a); err != nil {
 		g.log.Error("audit insert failed", "repo_id", a.RepoID, "err", err)
+	}
+	g.recordFetch(ctx, a)
+}
+
+// recordFetch stores what the fetch took. Best-effort like the audit: a
+// failure costs attribution, never the fetch.
+func (g *Gatekeeper) recordFetch(ctx context.Context, a Access) {
+	if g.fetches == nil || a.Wants == nil || (a.UserID == 0 && a.SourceIP == "") {
+		return // nothing to record, or nobody to record it for
+	}
+	if g.fetchRecords != nil && g.fetchRecords() == settings.FetchRecordsOff {
+		return
+	}
+	tips, err := g.tips(ctx, a.RepoPath)
+	if err != nil {
+		g.log.Warn("fetch record: served refs unreadable", "repo_id", a.RepoID, "err", err)
+		return
+	}
+	items := fetchedItems(*a.Wants, tips)
+	if len(items) == 0 {
+		return
+	}
+	f := Fetch{RepoID: a.RepoID, UserID: a.UserID, Items: items}
+	if a.UserID == 0 {
+		f.SourceIP = a.SourceIP
+	}
+	if err := g.fetches.RecordFetch(ctx, f); err != nil {
+		g.log.Error("fetch record failed", "repo_id", a.RepoID, "err", err)
 	}
 }

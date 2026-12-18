@@ -849,9 +849,10 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [access_events]
+                required: [access_events, fetched_commits]
                 properties:
                   access_events: {type: integer, description: Access log rows deleted.}
+                  fetched_commits: {type: integer, description: Fetched-commit rows deleted.}
         default: {$ref: '#/components/responses/Problem'}
   /api/v1/settings:
     get:

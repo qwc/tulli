@@ -23,20 +23,22 @@ import (
 
 // Mem is a thread-safe, non-persistent core.Store. Audit data is lost on restart.
 type Mem struct {
-	ownChecks map[int64][]core.OwnCheck // own-CVE checks by repo (§8.10)
-	mu        sync.Mutex
-	repos     map[string]int64 // upstream_url -> id
-	paths     map[int64]string // repo_id -> mirror_path
-	deleted   map[int64]bool   // repo_id -> tombstoned (#24, removal requested)
-	next      int64
-	nextScan  int64
-	scans     []memScan // completed scans, oldest first (#37 backfill)
-	events    []core.Access
-	eventAt   []time.Time                // when each of events was recorded
-	verdicts  map[int64][]memVerdict     // repo_id -> verdicts, newest last
-	findings  map[int64][]memFinding     // repo_id -> findings
-	overrides map[int64][]core.Override  // repo_id -> overrides (one per ref+key)
-	blocks    map[int64][]memManualBlock // repo_id -> manual blocks, newest last
+	ownChecks  map[int64][]core.OwnCheck // own-CVE checks by repo (§8.10)
+	mu         sync.Mutex
+	repos      map[string]int64 // upstream_url -> id
+	paths      map[int64]string // repo_id -> mirror_path
+	deleted    map[int64]bool   // repo_id -> tombstoned (#24, removal requested)
+	next       int64
+	nextScan   int64
+	scans      []memScan // completed scans, oldest first (#37 backfill)
+	events     []core.Access
+	eventAt    []time.Time // when each of events was recorded
+	fetched    map[memFetchKey]*core.FetchedCommit
+	fetchOrder []memFetchKey
+	verdicts   map[int64][]memVerdict     // repo_id -> verdicts, newest last
+	findings   map[int64][]memFinding     // repo_id -> findings
+	overrides  map[int64][]core.Override  // repo_id -> overrides (one per ref+key)
+	blocks     map[int64][]memManualBlock // repo_id -> manual blocks, newest last
 
 	users     map[int64]auth.Account // user_id -> account (identity, email, password)
 	links     map[string]memLink     // account link token_hash -> link

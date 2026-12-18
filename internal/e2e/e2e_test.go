@@ -151,7 +151,7 @@ func newStackWith(t *testing.T, upstreamBase string, scanner scan.Scanner, opts 
 	worker := scan.NewWorker(scanner, st, git.RefsContaining, reconciler, discardLogger())
 	go worker.Run(ctx)
 
-	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts)
+	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts).WithFetchRecorder(st, git.ServedTips)
 	srv := httpsrv.New(gate, auth.NewDBProvider(st), backend, discardLogger())
 	for _, m := range mods {
 		m(srv, st)

@@ -24,7 +24,8 @@ func TestFetchPurge(t *testing.T) {
 		t.Fatalf("purge = %d %s", code, body)
 	}
 	var res struct {
-		AccessEvents int64 `json:"access_events"`
+		AccessEvents   int64 `json:"access_events"`
+		FetchedCommits int64 `json:"fetched_commits"`
 	}
 	mustJSON(t, body, &res)
 	if res.AccessEvents != 0 || len(mem.Events()) != 1 {

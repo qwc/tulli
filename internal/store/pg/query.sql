@@ -12,6 +12,27 @@ VALUES ($1, sqlc.narg('user_id'), sqlc.narg('source_ip')::inet, $2, $3);
 -- The retention sweep (spec §5.9): access events older than fetch_retention.
 DELETE FROM access_events WHERE ts < $1;
 
+-- name: UpsertFetchedCommits :exec
+-- One fetch's commits (spec §5.9): new rows, or last_at/count of known ones.
+INSERT INTO fetched_commits (repo_id, user_id, source_ip, fetcher, ref, commit_sha)
+SELECT sqlc.arg('repo_id'), sqlc.narg('user_id'), sqlc.narg('source_ip')::inet, sqlc.arg('fetcher'),
+       unnest(sqlc.arg('refs')::text[]), unnest(sqlc.arg('commits')::text[])
+ON CONFLICT (repo_id, fetcher, ref, commit_sha)
+DO UPDATE SET last_at = NOW(), count = fetched_commits.count + 1;
+
+-- name: DeleteFetchedCommitsBefore :execrows
+-- The retention sweep (spec §5.9): rows not fetched since.
+DELETE FROM fetched_commits WHERE last_at < $1;
+
+-- name: DeleteUserFetchedCommits :exec
+-- A deleted person's fetch records go with them (spec §5.9); users are
+-- tombstoned, so ON DELETE CASCADE does not fire.
+DELETE FROM fetched_commits WHERE user_id = $1;
+
+-- name: FetchedCommitsForRepo :many
+SELECT user_id, source_ip, ref, commit_sha, first_at, last_at, count
+FROM fetched_commits WHERE repo_id = $1 ORDER BY id;
+
 -- name: ListRepos :many
 -- Tombstoned repos (#24, removal requested) are hidden from the list immediately.
 SELECT id, upstream_url, mirror_path FROM repos WHERE deleted_at IS NULL ORDER BY id;

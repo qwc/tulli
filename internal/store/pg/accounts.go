@@ -224,5 +224,8 @@ func (s *Store) DeleteUser(ctx context.Context, userID int64, at time.Time) (boo
 	if err := q.DeleteUserWebSessions(ctx, &userID); err != nil {
 		return false, err
 	}
+	if err := q.DeleteUserFetchedCommits(ctx, &userID); err != nil {
+		return false, err
+	}
 	return true, tx.Commit(ctx)
 }

@@ -60,6 +60,7 @@ type backend interface {
 	scan.DeepStore
 	scan.OwnStore
 	retention.Store
+	core.FetchStore
 	scan.BackfillStore
 	mirror.Store
 	mirror.RefreshStore
@@ -429,7 +430,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 
 	// First fetch triggers both lanes.
 	gate := core.New(m, st, scan.FanOut{worker, deepWorker}, log).WithSettings(opSettings).
-		WithFetchRecords(opSettings.FetchRecords)
+		WithFetchRecords(opSettings.FetchRecords).WithFetchRecorder(st, git.ServedTips)
 
 	// Identity provider (stage 6a): the local database is the first provider;
 	// LDAP/OIDC slot in behind auth.Authenticator later.

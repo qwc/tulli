@@ -1692,3 +1692,31 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   (admin only, OpenAPI-checked), Postgres `TestPG_DeleteAccessEventsBefore`,
   webhook payloads without names or ids.
 
+**What a fetch took (spec §5.9, #4a-2).**
+- Read along, never in the stream: the HTTP `git-upload-pack` body is teed
+  into a `git.Capture` (first 4 MiB) as `http-backend` reads it, the SSH
+  session's stdin likewise; a `git.PackSniffer` watches the response for a
+  band-1 packet or a raw `PACK`. Only a response with a pack counts, so
+  negotiation rounds, `ls-refs` and up-to-date fetches record nothing.
+- `git.ParseWants`: `want <oid>` (v0/v1 with capabilities, v2) and v2
+  `want-ref`, SHA-1 and SHA-256, gzip bodies; a cut stream keeps the wants
+  before the cut, garbage is an error (the fetch is never affected; debug
+  log).
+- `git.ServedTips` maps wanted objects to served refs (annotated tags by
+  tag object and by commit, stored as the commit); hidden refs
+  (`uploadpack.hideRefs`) and `refs/tulli/` are left out. An object no ref
+  points at is kept without a ref.
+- `Gatekeeper.WithFetchRecorder` stores it in `fetched_commits` (migration
+  00035): one row per repo + fetcher (`u:<id>` or, anonymous, `ip:<addr>`)
+  + ref + commit, `first_at`/`last_at`/`count`, one `INSERT … SELECT
+  unnest(…) ON CONFLICT` per fetch. Not with `fetch_records = off`.
+- The retention sweep and purge cover `fetched_commits` (by `last_at`);
+  deleting a person (tombstone) deletes their rows; robots go by cascade.
+- Nothing reads it yet: notify by commit is #4c, the lookup #4b.
+- Tests: parser, sniffer (whole and byte by byte), capture limit,
+  `ServedTips` on a real repo with hidden and staging refs, the core
+  mapping (`off`, anonymous, no pack), real git over HTTP v2 and v0 and SSH
+  (`internal/e2e/fetched_e2e_test.go`: rows per ref, tag as commit,
+  up-to-date fetch not counted, anonymous by IP, repeat counted), Postgres
+  `TestPG_FetchedCommits`.
+

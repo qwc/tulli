@@ -8,6 +8,7 @@ package httpsrv
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -221,10 +222,25 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 
 	s.log.Info("serve", "ref", ref.String(), "verb", verb, "service", r.URL.Query().Get("service"))
 	cw := &countingWriter{ResponseWriter: w}
+	// Read along (spec §5.9): a copy of what the client asks for, and
+	// whether the answer carried a pack. Neither touches the stream.
+	var capture *git.Capture
+	if verb == git.VerbUploadPack && r.Body != nil {
+		capture, cw.sniff = &git.Capture{}, &git.PackSniffer{}
+		r.Body = struct {
+			io.Reader
+			io.Closer
+		}{io.TeeReader(r.Body, capture), r.Body}
+	}
 	nw := git.NewNoticeWriter(cw, r, s.gitWarning(r, verb, id))
 	s.backend.Serve(nw, r, adm.RepoPath, verb)
 	if _, err := nw.Finish(); err != nil {
 		s.log.Debug("notice write failed", "ref", ref.String(), "err", err)
+	}
+	gzipped := strings.Contains(r.Header.Get("Content-Encoding"), "gzip")
+	wants, err := git.FetchWants(capture, cw.sniff, gzipped)
+	if err != nil {
+		s.log.Debug("wants unreadable; fetch not attributed", "ref", ref.String(), "err", err)
 	}
 	s.gate.FinishAudit(r.Context(), core.Access{
 		RepoID:   adm.RepoID,
@@ -233,6 +249,8 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 		Status:   cw.status(),
 		Bytes:    cw.n,
 		Scan:     adm.Scan,
+		Wants:    wants,
+		RepoPath: adm.RepoPath,
 	})
 }
 
@@ -300,8 +318,9 @@ func requestToken(r *http.Request) (string, bool) {
 // git's streaming response isn't buffered).
 type countingWriter struct {
 	http.ResponseWriter
-	code int
-	n    int64
+	code  int
+	n     int64
+	sniff *git.PackSniffer // nil = not watched
 }
 
 func (c *countingWriter) WriteHeader(code int) {
@@ -314,6 +333,9 @@ func (c *countingWriter) WriteHeader(code int) {
 func (c *countingWriter) Write(b []byte) (int, error) {
 	if c.code == 0 {
 		c.code = http.StatusOK
+	}
+	if c.sniff != nil {
+		c.sniff.Observe(b)
 	}
 	n, err := c.ResponseWriter.Write(b)
 	c.n += int64(n)

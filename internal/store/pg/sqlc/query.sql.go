@@ -740,6 +740,19 @@ func (q *Queries) DeleteExpiredWebSessions(ctx context.Context, expiresAt pgtype
 	return err
 }
 
+const deleteFetchedCommitsBefore = `-- name: DeleteFetchedCommitsBefore :execrows
+DELETE FROM fetched_commits WHERE last_at < $1
+`
+
+// The retention sweep (spec §5.9): rows not fetched since.
+func (q *Queries) DeleteFetchedCommitsBefore(ctx context.Context, lastAt pgtype.Timestamptz) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteFetchedCommitsBefore, lastAt)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteOverrideReturning = `-- name: DeleteOverrideReturning :one
 DELETE FROM overrides WHERE repo_id = $1 AND id = $2 RETURNING fingerprint
 `
@@ -956,6 +969,17 @@ DELETE FROM account_links WHERE user_id = $1
 
 func (q *Queries) DeleteUserAccountLinks(ctx context.Context, userID int64) error {
 	_, err := q.db.Exec(ctx, deleteUserAccountLinks, userID)
+	return err
+}
+
+const deleteUserFetchedCommits = `-- name: DeleteUserFetchedCommits :exec
+DELETE FROM fetched_commits WHERE user_id = $1
+`
+
+// A deleted person's fetch records go with them (spec §5.9); users are
+// tombstoned, so ON DELETE CASCADE does not fire.
+func (q *Queries) DeleteUserFetchedCommits(ctx context.Context, userID *int64) error {
+	_, err := q.db.Exec(ctx, deleteUserFetchedCommits, userID)
 	return err
 }
 
@@ -1241,6 +1265,49 @@ func (q *Queries) ExpiringRobotTokens(ctx context.Context, arg ExpiringRobotToke
 			&i.ExpiresAt,
 			&i.RobotID,
 			&i.Robot,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const fetchedCommitsForRepo = `-- name: FetchedCommitsForRepo :many
+SELECT user_id, source_ip, ref, commit_sha, first_at, last_at, count
+FROM fetched_commits WHERE repo_id = $1 ORDER BY id
+`
+
+type FetchedCommitsForRepoRow struct {
+	UserID    *int64
+	SourceIp  *netip.Addr
+	Ref       string
+	CommitSha string
+	FirstAt   pgtype.Timestamptz
+	LastAt    pgtype.Timestamptz
+	Count     int64
+}
+
+func (q *Queries) FetchedCommitsForRepo(ctx context.Context, repoID int64) ([]FetchedCommitsForRepoRow, error) {
+	rows, err := q.db.Query(ctx, fetchedCommitsForRepo, repoID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []FetchedCommitsForRepoRow
+	for rows.Next() {
+		var i FetchedCommitsForRepoRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.SourceIp,
+			&i.Ref,
+			&i.CommitSha,
+			&i.FirstAt,
+			&i.LastAt,
+			&i.Count,
 		); err != nil {
 			return nil, err
 		}
@@ -4810,6 +4877,36 @@ func (q *Queries) UpsertComponent(ctx context.Context, arg UpsertComponentParams
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const upsertFetchedCommits = `-- name: UpsertFetchedCommits :exec
+INSERT INTO fetched_commits (repo_id, user_id, source_ip, fetcher, ref, commit_sha)
+SELECT $1, $2, $3::inet, $4,
+       unnest($5::text[]), unnest($6::text[])
+ON CONFLICT (repo_id, fetcher, ref, commit_sha)
+DO UPDATE SET last_at = NOW(), count = fetched_commits.count + 1
+`
+
+type UpsertFetchedCommitsParams struct {
+	RepoID   int64
+	UserID   *int64
+	SourceIp *netip.Addr
+	Fetcher  string
+	Refs     []string
+	Commits  []string
+}
+
+// One fetch's commits (spec §5.9): new rows, or last_at/count of known ones.
+func (q *Queries) UpsertFetchedCommits(ctx context.Context, arg UpsertFetchedCommitsParams) error {
+	_, err := q.db.Exec(ctx, upsertFetchedCommits,
+		arg.RepoID,
+		arg.UserID,
+		arg.SourceIp,
+		arg.Fetcher,
+		arg.Refs,
+		arg.Commits,
+	)
+	return err
 }
 
 const upsertOverride = `-- name: UpsertOverride :one

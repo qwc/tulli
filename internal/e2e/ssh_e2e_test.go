@@ -56,7 +56,7 @@ func newSSHStackWith(t *testing.T, upstreamBase string, opts settings.Provider, 
 	reconciler := mirror.NewReconciler(st, discardLogger())
 	worker := scan.NewWorker(noopScanner{}, st, git.RefsContaining, reconciler, discardLogger())
 	go worker.Run(ctx)
-	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts)
+	gate := core.New(mir, st, worker, discardLogger()).WithSettings(opts).WithFetchRecorder(st, git.ServedTips)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

@@ -264,23 +264,35 @@ func (s *Server) runGit(ctx context.Context, ch ssh.Channel, command, gitProtoco
 	if gitProtocol != "" {
 		cmd.Env = append(os.Environ(), "GIT_PROTOCOL="+gitProtocol)
 	}
-	cw := &countWriter{w: ch}
-	cmd.Stdin = ch
+	// Read along (spec §5.9): a copy of what the client asks for, and
+	// whether the answer carried a pack. Neither touches the stream.
+	capture, sniff := &git.Capture{}, &git.PackSniffer{}
+	cw := &countWriter{w: ch, sniff: sniff}
+	cmd.Stdin = io.TeeReader(ch, capture)
 	cmd.Stdout = cw
 	cmd.Stderr = ch.Stderr()
 	code := exitCode(cmd.Run())
 	exit(ch, code)
 
-	s.gate.FinishAudit(ctx, core.Access{RepoID: adm.RepoID, UserID: adm.UserID, SourceIP: srcIP, Status: 200, Bytes: cw.n, Scan: adm.Scan})
+	wants, err := git.FetchWants(capture, sniff, false)
+	if err != nil {
+		s.log.Debug("wants unreadable; fetch not attributed", "ref", ref.String(), "err", err)
+	}
+	s.gate.FinishAudit(ctx, core.Access{RepoID: adm.RepoID, UserID: adm.UserID, SourceIP: srcIP, Status: 200, Bytes: cw.n,
+		Scan: adm.Scan, Wants: wants, RepoPath: adm.RepoPath})
 }
 
 // countWriter counts the bytes streamed to the client for the audit trail.
 type countWriter struct {
-	w io.Writer
-	n int64
+	w     io.Writer
+	n     int64
+	sniff *git.PackSniffer // nil = not watched
 }
 
 func (c *countWriter) Write(b []byte) (int, error) {
+	if c.sniff != nil {
+		c.sniff.Observe(b)
+	}
 	n, err := c.w.Write(b)
 	c.n += int64(n)
 	return n, err

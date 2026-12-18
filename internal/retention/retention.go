@@ -15,11 +15,15 @@ type Store interface {
 	// DeleteAccessEventsBefore deletes access events recorded before t and
 	// says how many.
 	DeleteAccessEventsBefore(ctx context.Context, t time.Time) (int64, error)
+	// DeleteFetchedCommitsBefore deletes fetched_commits rows last fetched
+	// before t.
+	DeleteFetchedCommitsBefore(ctx context.Context, t time.Time) (int64, error)
 }
 
 // Result is what one sweep deleted.
 type Result struct {
-	AccessEvents int64 `json:"access_events"`
+	AccessEvents   int64 `json:"access_events"`
+	FetchedCommits int64 `json:"fetched_commits"`
 }
 
 // Sweeper runs the retention sweep, daily and on request.
@@ -40,14 +44,19 @@ func (s *Sweeper) Sweep(ctx context.Context) (Result, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cut := s.now().Add(-s.window())
-	n, err := s.store.DeleteAccessEventsBefore(ctx, cut)
-	if err != nil {
+	var r Result
+	var err error
+	if r.AccessEvents, err = s.store.DeleteAccessEventsBefore(ctx, cut); err != nil {
 		return Result{}, err
 	}
-	if n > 0 {
-		s.log.Info("retention: fetch records deleted", "access_events", n, "before", cut.UTC().Format(time.RFC3339))
+	if r.FetchedCommits, err = s.store.DeleteFetchedCommitsBefore(ctx, cut); err != nil {
+		return r, err
 	}
-	return Result{AccessEvents: n}, nil
+	if r.AccessEvents+r.FetchedCommits > 0 {
+		s.log.Info("retention: fetch records deleted", "access_events", r.AccessEvents,
+			"fetched_commits", r.FetchedCommits, "before", cut.UTC().Format(time.RFC3339))
+	}
+	return r, nil
 }
 
 // Run sweeps at start and then every interval until ctx ends. A failed

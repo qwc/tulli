@@ -652,3 +652,57 @@ func TestPG_DeleteAccessEventsBefore(t *testing.T) {
 		t.Fatalf("deleted %d, %v; want 3", n, err)
 	}
 }
+
+// fetched_commits on real Postgres (spec §5.9): one upsert per fetch, by user
+// or by IP, counted on repeat; the retention delete; a user's rows go with
+// the user.
+func TestPG_FetchedCommits(t *testing.T) {
+	dsn := startPG(t)
+	ctx := context.Background()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	repo, _ := s.UpsertRepo(ctx, "https://github.com/o/r", "/m/r.git")
+	uid, err := s.CreateUser(ctx, auth.NewUser{Name: "Pat", Email: "pat@example.org", Role: auth.RoleViewer, Kind: auth.KindHuman})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := []core.FetchedItem{{Ref: "refs/heads/main", Commit: "c1"}, {Ref: "refs/tags/v1", Commit: "c0"}, {Commit: "c9"}}
+	for _, f := range []core.Fetch{
+		{RepoID: repo, UserID: uid, Items: items},
+		{RepoID: repo, UserID: uid, Items: items[:1]},
+		{RepoID: repo, SourceIP: "192.0.2.7", Items: items[:1]},
+	} {
+		if err := s.RecordFetch(ctx, f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.FetchedCommitsForRepo(ctx, repo)
+	if err != nil || len(rows) != 4 {
+		t.Fatalf("rows = %+v, %v", rows, err)
+	}
+	if r := rows[0]; r.UserID != uid || r.Ref != "refs/heads/main" || r.Count != 2 || r.LastAt.Before(r.FirstAt) {
+		t.Errorf("main by pat = %+v", r)
+	}
+	if r := rows[2]; r.Ref != "" || r.Commit != "c9" || r.Count != 1 {
+		t.Errorf("unreferenced object = %+v", r)
+	}
+	if r := rows[3]; r.UserID != 0 || r.SourceIP != "192.0.2.7" {
+		t.Errorf("anonymous = %+v", r)
+	}
+
+	if n, err := s.DeleteFetchedCommitsBefore(ctx, time.Now().Add(-time.Hour)); err != nil || n != 0 {
+		t.Fatalf("deleted %d fresh rows, %v", n, err)
+	}
+	if ok, err := s.DeleteUser(ctx, uid, time.Now()); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	if rows, _ := s.FetchedCommitsForRepo(ctx, repo); len(rows) != 1 {
+		t.Errorf("after the user is gone: %+v", rows)
+	}
+	if n, err := s.DeleteFetchedCommitsBefore(ctx, time.Now().Add(time.Hour)); err != nil || n != 1 {
+		t.Fatalf("deleted %d, %v; want 1", n, err)
+	}
+}

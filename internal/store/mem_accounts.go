@@ -290,6 +290,7 @@ func (m *Mem) DeleteUser(_ context.Context, userID int64, _ time.Time) (bool, er
 	delete(m.recovery, userID)
 	delete(m.ssoMarks, userID)
 	m.dropUserFromTeamsLocked(userID)
+	m.dropUserFetchesLocked(userID)
 	for h, t := range m.tokens {
 		if t.userID == userID {
 			delete(m.tokens, h)
