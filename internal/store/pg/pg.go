@@ -323,10 +323,22 @@ func (s *Store) UpsertVulnerability(ctx context.Context, source, sourceID string
 	})
 }
 
-func (s *Store) UpsertComponent(ctx context.Context, repoID int64, ref, tip, purl string, scanID int64) (int64, error) {
+func (s *Store) UpsertComponent(ctx context.Context, repoID int64, ref, tip, purl, scope string, scanID int64) (int64, error) {
 	return s.q.UpsertComponent(ctx, sqlc.UpsertComponentParams{
-		RepoID: repoID, Ref: ptr(ref), TipSha: tip, Purl: purl, ScanID: &scanID,
+		RepoID: repoID, Ref: ptr(ref), TipSha: tip, Purl: purl, ScanID: &scanID, Scope: ptr(scope),
 	})
+}
+
+// SettleComponentScopes marks the repo's unclassified components unknown
+// (§8.10): run after a deep scan, which classified everything it found.
+func (s *Store) SettleComponentScopes(ctx context.Context, repoID int64) error {
+	return s.q.SettleComponentScopes(ctx, repoID)
+}
+
+// ReposWithUnscopedComponents are live repos with components from before
+// §8.10: each owes one deep scan.
+func (s *Store) ReposWithUnscopedComponents(ctx context.Context) ([]int64, error) {
+	return s.q.ReposWithUnscopedComponents(ctx)
 }
 
 func (s *Store) UpsertVulnMatch(ctx context.Context, componentID, vulnID, scanID int64, scanner, toolSeverity, fixedVersion string) (int64, error) {
@@ -356,7 +368,7 @@ func (s *Store) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]core.Vu
 			TriageID: r.TriageID, Ref: str(r.Ref), PURL: r.Purl, Source: r.Source, SourceID: r.SourceID,
 			Severity: str(r.Severity), Summary: str(r.Summary),
 			ToolSeverity: str(r.ToolSeverity), FixedVersion: str(r.FixedVersion),
-			TriageStatus: r.TriageStatus,
+			TriageStatus: r.TriageStatus, Scope: r.Scope,
 		}
 	}
 	return out, nil
@@ -373,7 +385,7 @@ func (s *Store) ListPendingTriage(ctx context.Context) ([]core.TriageItem, error
 	for i, r := range rows {
 		out[i] = core.TriageItem{
 			TriageID: r.TriageID, RepoID: r.RepoID, Repo: r.MirrorPath,
-			Ref: str(r.Ref), PURL: r.Purl, SourceID: r.SourceID, Severity: str(r.Severity),
+			Ref: str(r.Ref), PURL: r.Purl, SourceID: r.SourceID, Severity: str(r.Severity), Scope: r.Scope,
 		}
 	}
 	return out, nil

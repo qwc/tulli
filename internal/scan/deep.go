@@ -16,11 +16,14 @@ import (
 type DeepStore interface {
 	InsertTreeScan(ctx context.Context, repoID int64, scanner, ref, tip string) (int64, error)
 	UpsertVulnerability(ctx context.Context, source, sourceID string, aliases []string, kind, severity, cvssVector, summary string) (int64, error)
-	UpsertComponent(ctx context.Context, repoID int64, ref, tip, purl string, scanID int64) (int64, error)
+	UpsertComponent(ctx context.Context, repoID int64, ref, tip, purl, scope string, scanID int64) (int64, error)
 	UpsertVulnMatch(ctx context.Context, componentID, vulnID, scanID int64, scanner, toolSeverity, fixedVersion string) (int64, error)
 	// OpenTriage opens a triage item for a match unless it has one, and
 	// reports whether it opened one.
 	OpenTriage(ctx context.Context, repoID int64, ref string, matchID int64) (bool, error)
+	// SettleComponentScopes marks what the scan did not classify unknown
+	// (§8.10), so a repo scanned before scopes existed is rescanned once.
+	SettleComponentScopes(ctx context.Context, repoID int64) error
 }
 
 // TriageNotifier is told when a deep scan added findings to the review queue
@@ -53,6 +56,9 @@ type DeepWorker struct {
 	log     *slog.Logger
 	jobs    chan core.ScanRequest
 	triage  TriageNotifier // nil = nobody to tell
+	// depTriage is the dependency_cve_triage setting (§8.10): which new
+	// matches the notifier hears about. nil = all of them.
+	depTriage func() string
 
 	mu sync.Mutex
 	// busy marks repos with a deep scan queued or running. Every deep scan
@@ -72,6 +78,14 @@ func NewDeepWorker(scanner DeepScanner, store DeepStore, export Exporter, branch
 // WithTriageNotifier sets who hears about new findings in the review queue.
 func (w *DeepWorker) WithTriageNotifier(n TriageNotifier) *DeepWorker {
 	w.triage = n
+	return w
+}
+
+// WithDependencyTriage sets where the dependency_cve_triage setting (off,
+// direct or all) is read: a new match outside it is recorded but not
+// announced, as the queue does not list it (§8.10).
+func (w *DeepWorker) WithDependencyTriage(setting func() string) *DeepWorker {
+	w.depTriage = setting
 	return w
 }
 
@@ -138,13 +152,21 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 	}
 
 	opened := map[string]int{} // new triage items by severity
+	depTriage := "all"
+	if w.depTriage != nil {
+		depTriage = w.depTriage()
+	}
 	for _, m := range res.Matches {
 		vulnID, err := w.store.UpsertVulnerability(ctx, m.Vuln.Source, m.Vuln.SourceID, m.Vuln.Aliases,
 			m.Vuln.Kind, m.Vuln.Severity, m.Vuln.CVSSVector, m.Vuln.Summary)
 		if err != nil {
 			return err
 		}
-		compID, err := w.store.UpsertComponent(ctx, req.RepoID, ref, tip, m.Package.PURL, scanID)
+		scope := m.Package.Scope
+		if scope == "" {
+			scope = core.ScopeUnknown
+		}
+		compID, err := w.store.UpsertComponent(ctx, req.RepoID, ref, tip, m.Package.PURL, scope, scanID)
 		if err != nil {
 			return err
 		}
@@ -156,7 +178,7 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 		if err != nil {
 			return err
 		}
-		if isNew {
+		if isNew && core.InTriage(scope, depTriage) {
 			sev := m.Vuln.Severity
 			if sev == "" {
 				sev = m.ToolSeverity
@@ -166,6 +188,9 @@ func (w *DeepWorker) process(ctx context.Context, req core.ScanRequest) error {
 			}
 			opened[strings.ToUpper(sev)]++
 		}
+	}
+	if err := w.store.SettleComponentScopes(ctx, req.RepoID); err != nil {
+		return err
 	}
 	// A re-scan of known matches opens nothing and tells nobody.
 	if len(opened) > 0 && w.triage != nil {

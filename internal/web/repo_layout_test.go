@@ -15,7 +15,7 @@ func TestUI_RepoPageJumpLinks(t *testing.T) {
 	ctx := context.Background()
 	scanID, _ := mem.InsertTreeScan(ctx, id, "trivy", "refs/heads/main", "tip1")
 	vulnID, _ := mem.UpsertVulnerability(ctx, "nvd", "CVE-2023-1111", nil, "CVE", "HIGH", "", "SSRF")
-	compID, _ := mem.UpsertComponent(ctx, id, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", scanID)
+	compID, _ := mem.UpsertComponent(ctx, id, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", "direct", scanID)
 	if _, err := mem.UpsertVulnMatch(ctx, compID, vulnID, scanID, "trivy", "HIGH", "2.20.0"); err != nil {
 		t.Fatal(err)
 	}
@@ -29,22 +29,22 @@ func TestUI_RepoPageJumpLinks(t *testing.T) {
 	if nav == nil {
 		t.Fatalf("no jump bar\n%s", body)
 	}
-	links := regexp.MustCompile(`href="#([a-z]+)"`).FindAllStringSubmatch(nav[1], -1)
+	links := regexp.MustCompile(`href="#([a-z-]+)"`).FindAllStringSubmatch(nav[1], -1)
 	got := []string{}
 	for _, l := range links {
 		got = append(got, l[1])
 	}
 	// The seed has secrets, a waiver and a vulnerability; an admin may manage.
-	for _, want := range []string{"secrets", "waivers", "vulns", "manage"} {
+	for _, want := range []string{"secrets", "waivers", "dep-cves", "manage"} {
 		if !strings.Contains(" "+strings.Join(got, " ")+" ", " "+want+" ") {
 			t.Errorf("jump bar lacks #%s: %v", want, got)
 		}
 	}
-	if !strings.Contains(nav[1], `Vulnerabilities <span class="count">1</span>`) {
+	if !strings.Contains(nav[1], `CVEs in dependencies <span class="count">1</span>`) {
 		t.Errorf("jump bar does not count the advisory:\n%s", nav[1])
 	}
 
-	sections := regexp.MustCompile(`(?s)<details class="section" id="([a-z]+)"[^>]*>\s*<summary>(.*?)</summary>`).FindAllStringSubmatch(body, -1)
+	sections := regexp.MustCompile(`(?s)<details class="section" id="([a-z-]+)"[^>]*>\s*<summary>(.*?)</summary>`).FindAllStringSubmatch(body, -1)
 	have := map[string]bool{}
 	for _, s := range sections {
 		have[s[1]] = true

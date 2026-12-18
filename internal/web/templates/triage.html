@@ -33,6 +33,11 @@
       <option value="">any</option>
       {{range $c := (list "code" "test" "docs" "example" "vendor")}}<option value="{{$c}}" {{if eq $.Data.Filter.PathClass $c}}selected{{end}}>{{$c}}</option>{{end}}
     </select></div>
+  <div><label for="scope">Package</label>
+    <select id="scope" name="scope" title="CVEs only">
+      <option value="">any</option>
+      {{range $c := (list "own" "direct" "indirect" "unknown")}}<option value="{{$c}}" {{if eq $.Data.Filter.Scope $c}}selected{{end}}>{{template "scopelabel" $c}}</option>{{end}}
+    </select></div>
   {{if .Data.AIAvailable}}<div><label for="ai">AI suggestion</label>
     <select id="ai" name="ai" title="secrets only; a suggestion is not a decision">
       <option value="">any</option>
@@ -161,7 +166,8 @@
     {{range .CVEs}}{{$pkg := .}}
       {{range $i, $a := .Advisories}}
       <tr class="trow" data-search="{{$repo.Repo}} {{$pkg.Package}} {{$a.SourceID}} {{$a.Summary}} {{range $a.Refs}}{{.Ref}} {{end}}">
-        <td class="mono" style="width:30%">{{$pkg.Package}} {{if $pkg.Versions}}<span class="muted">{{range $pkg.Versions}}{{.}} {{end}}</span>{{end}}</td>
+        <td class="mono" style="width:30%">{{$pkg.Package}} {{if $pkg.Versions}}<span class="muted">{{range $pkg.Versions}}{{.}} {{end}}</span>{{end}}
+          {{template "scopebadge" $pkg.Scope}}</td>
         <td class="mono">{{if $a.AdvisoryURL}}<a href="{{$a.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{$a.SourceID}}</a>{{else}}{{$a.SourceID}}{{end}}
           {{if $a.Summary}}<div class="muted" style="font-family:inherit">{{$a.Summary}}</div>{{end}}
           {{if $a.FixedVersion}}<div class="muted">fixed in {{$a.FixedVersion}}</div>{{end}}</td>

@@ -2514,7 +2514,8 @@ func (q *Queries) ListOIDCProviders(ctx context.Context) ([]OidcProvider, error)
 }
 
 const listPendingTriage = `-- name: ListPendingTriage :many
-SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity
+SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity,
+       COALESCE(c.scope, 'unknown')::text AS scope
 FROM triage tr
 JOIN vuln_matches m ON m.id = tr.match_id
 JOIN components c ON c.id = m.component_id
@@ -2532,6 +2533,7 @@ type ListPendingTriageRow struct {
 	Purl       string
 	SourceID   string
 	Severity   *string
+	Scope      string
 }
 
 // The triage queue (spec §6d): every PENDING CVE match with enough context to
@@ -2553,6 +2555,7 @@ func (q *Queries) ListPendingTriage(ctx context.Context) ([]ListPendingTriageRow
 			&i.Purl,
 			&i.SourceID,
 			&i.Severity,
+			&i.Scope,
 		); err != nil {
 			return nil, err
 		}
@@ -3797,6 +3800,34 @@ func (q *Queries) ReposMissingFullScan(ctx context.Context, scanner string) ([]R
 	return items, nil
 }
 
+const reposWithUnscopedComponents = `-- name: ReposWithUnscopedComponents :many
+SELECT DISTINCT c.repo_id
+FROM components c JOIN repos r ON r.id = c.repo_id
+WHERE r.deleted_at IS NULL AND c.scope IS NULL
+ORDER BY c.repo_id
+`
+
+// Live repos with components from before §8.10 (scope NULL): owed one deep scan.
+func (q *Queries) ReposWithUnscopedComponents(ctx context.Context) ([]int64, error) {
+	rows, err := q.db.Query(ctx, reposWithUnscopedComponents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var repo_id int64
+		if err := rows.Scan(&repo_id); err != nil {
+			return nil, err
+		}
+		items = append(items, repo_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const requestRefresh = `-- name: RequestRefresh :execrows
 UPDATE repos SET refresh_requested_at = $1 WHERE id = $2 AND deleted_at IS NULL
 `
@@ -4022,6 +4053,17 @@ func (q *Queries) SetTriageStatus(ctx context.Context, arg SetTriageStatusParams
 		arg.Reviewer,
 		arg.Note,
 	)
+	return err
+}
+
+const settleComponentScopes = `-- name: SettleComponentScopes :exec
+UPDATE components SET scope = 'unknown' WHERE repo_id = $1 AND scope IS NULL
+`
+
+// After a deep scan, components it did not classify are unknown (§8.10), so
+// the backfill asks for one rescan per repo only.
+func (q *Queries) SettleComponentScopes(ctx context.Context, repoID int64) error {
+	_, err := q.db.Exec(ctx, settleComponentScopes, repoID)
 	return err
 }
 
@@ -4612,9 +4654,9 @@ func (q *Queries) UpsertAck(ctx context.Context, arg UpsertAckParams) (SecretAck
 }
 
 const upsertComponent = `-- name: UpsertComponent :one
-INSERT INTO components (repo_id, ref, tip_sha, purl, scan_id)
-VALUES ($1, $5, $2, $3, $4)
-ON CONFLICT (repo_id, tip_sha, purl) DO UPDATE SET scan_id = EXCLUDED.scan_id
+INSERT INTO components (repo_id, ref, tip_sha, purl, scan_id, scope)
+VALUES ($1, $6, $2, $3, $4, $5)
+ON CONFLICT (repo_id, tip_sha, purl) DO UPDATE SET scan_id = EXCLUDED.scan_id, scope = EXCLUDED.scope
 RETURNING id
 `
 
@@ -4623,16 +4665,19 @@ type UpsertComponentParams struct {
 	TipSha string
 	Purl   string
 	ScanID *int64
+	Scope  *string
 	Ref    *string
 }
 
 // SBOM entry for a tip, keyed (repo, tip, purl); immutable per tip (spec §8.5).
+// A rescan sets the scope (§8.10), which classifies rows from before it.
 func (q *Queries) UpsertComponent(ctx context.Context, arg UpsertComponentParams) (int64, error) {
 	row := q.db.QueryRow(ctx, upsertComponent,
 		arg.RepoID,
 		arg.TipSha,
 		arg.Purl,
 		arg.ScanID,
+		arg.Scope,
 		arg.Ref,
 	)
 	var id int64
@@ -4972,7 +5017,8 @@ func (q *Queries) UserMembershipsBySource(ctx context.Context, arg UserMembershi
 
 const vulnMatchesForRepo = `-- name: VulnMatchesForRepo :many
 SELECT COALESCE(tr.id, 0) AS triage_id, c.ref, c.purl, v.source, v.source_id, v.severity, v.summary,
-       m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status
+       m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status,
+       COALESCE(c.scope, 'unknown')::text AS scope
 FROM vuln_matches m
 JOIN components c ON c.id = m.component_id
 JOIN vulnerabilities v ON v.id = m.vuln_id
@@ -4992,6 +5038,7 @@ type VulnMatchesForRepoRow struct {
 	ToolSeverity *string
 	FixedVersion *string
 	TriageStatus string
+	Scope        string
 }
 
 // Read model for the repo detail page: every CVE match with its package, advisory
@@ -5016,6 +5063,7 @@ func (q *Queries) VulnMatchesForRepo(ctx context.Context, repoID int64) ([]VulnM
 			&i.ToolSeverity,
 			&i.FixedVersion,
 			&i.TriageStatus,
+			&i.Scope,
 		); err != nil {
 			return nil, err
 		}

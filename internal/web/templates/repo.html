@@ -31,7 +31,8 @@
 <nav class="jump" aria-label="sections">
   <a href="#secrets">Secrets <span class="count">{{len .Data.Groups}}</span></a>
   {{if or .Data.Overrides .Data.AIWaiversOnly}}<a href="#waivers">Waivers <span class="count">{{len .Data.Overrides}}</span></a>{{end}}
-  <a href="#vulns">Vulnerabilities <span class="count">{{.Data.Advisories}}</span></a>
+  {{if .Data.Own}}<a href="#own-cves">CVEs in this project <span class="count">{{.Data.OwnAdvisories}}</span></a>{{end}}
+  <a href="#dep-cves">CVEs in dependencies <span class="count">{{.Data.DepAdvisories}}</span></a>
   {{with .Data.Refresh}}<a href="#updates">Upstream updates <span class="count">{{len .Open}}</span></a>{{end}}
   {{if or .Data.CanEdit (canAdmin .Me.Role)}}<a href="#manage">Manage</a>{{end}}
 </nav>
@@ -93,45 +94,22 @@
 </details>
 {{end}}
 
-<details class="section" id="vulns" open>
-<summary><h2>Vulnerabilities <span class="muted">(they do not block by themselves; decide in triage)</span></h2>{{template "totop"}}</summary>
-{{if .Data.Packages}}
-<p class="summary">{{range .Data.Summary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}
-  <span class="muted">advisories in {{len .Data.Packages}} package(s)</span></p>
-<table>
-  <thead><tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fixed in</th><th>Refs &amp; triage</th></tr></thead>
-  <tbody>
-  {{range .Data.Packages}}
-    {{$pkg := .}}
-    {{range $i, $a := .Advisories}}
-    <tr>
-      {{if eq $i 0}}<td class="mono" rowspan="{{len $pkg.Advisories}}">{{$pkg.Package}}
-        {{if $pkg.Versions}}<div class="muted">{{range $pkg.Versions}}{{.}} {{end}}</div>{{end}}
-        {{if $pkg.Pending}}<div><span class="badge role">{{$pkg.Pending}} pending</span></div>{{end}}</td>{{end}}
-      <td><span class="mono">{{if $a.AdvisoryURL}}<a href="{{$a.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{$a.SourceID}}</a>{{else}}{{$a.SourceID}}{{end}}</span>
-        {{if $a.Summary}}<div class="muted">{{$a.Summary}}</div>{{end}}</td>
-      <td><span class="sev {{$a.Severity}}">{{$a.Severity}}</span></td>
-      <td class="mono">{{if $a.FixedVersion}}{{$a.FixedVersion}}{{else}}—{{end}}</td>
-      <td>
-        <ul class="refs">
-        {{range $a.Refs}}
-          <li><code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code> <span class="badge role">{{.TriageStatus}}</span>
-          {{if and $edit .TriageID (eq .TriageStatus "PENDING")}}
-            <form class="inline" method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$.CSRF}}">
-              <input type="hidden" name="return" value="/repos/{{$.Data.ID}}">
-              <button name="decision" value="accept" type="submit">Accept</button>
-              <button name="decision" value="dismiss" type="submit">Dismiss</button>
-              <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
-            </form>
-          {{end}}</li>
-        {{end}}
-        </ul>
-      </td>
-    </tr>
-    {{end}}
-  {{end}}
-  </tbody>
-</table>
+{{if .Data.Own}}
+<details class="section" id="own-cves" open>
+<summary><h2>CVEs in this project <span class="muted">(advisories against the mirrored project itself)</span></h2>{{template "totop"}}</summary>
+<p class="summary">{{range .Data.OwnSummary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}</p>
+{{template "vulntable" (dict "Pkgs" .Data.Own "Edit" $edit "CSRF" $.CSRF "RepoID" .Data.ID)}}
+</details>
+{{end}}
+
+<details class="section" id="dep-cves">
+<summary><h2>CVEs in dependencies <span class="muted">({{.Data.DepAdvisories}} advisor{{if eq .Data.DepAdvisories 1}}y{{else}}ies{{end}}, {{.Data.DepDirect}} in direct dependencies)</span></h2>{{template "totop"}}</summary>
+{{if .Data.Deps}}
+<p class="summary">{{range .Data.DepSummary}}<span class="sev {{.Severity}}">{{.Count}} {{.Severity}}</span>{{end}}
+  <span class="muted">in {{len .Data.Deps}} package(s). They do not block by themselves; decide in triage.
+  {{if eq .Data.DepTriage "off"}}None of them is in the triage queue{{else if eq .Data.DepTriage "direct"}}Only direct dependencies are in the triage queue{{else}}All of them are in the triage queue{{end}}
+  (<a href="/settings#dependency_cve_triage"><code>dependency_cve_triage</code></a> = <code>{{.Data.DepTriage}}</code>).</span></p>
+{{template "vulntable" (dict "Pkgs" .Data.Deps "Edit" $edit "CSRF" $.CSRF "RepoID" .Data.ID)}}
 {{else}}
 <p class="muted">No vulnerabilities recorded (no deep scan yet, or none found).</p>
 {{end}}
@@ -335,4 +313,43 @@
         {{end}}
       </td>
     </tr>
+{{end}}
+
+{{/* A table of vulnerable packages (spec §8.10): .Pkgs, .Edit, .CSRF, .RepoID. */}}
+{{define "vulntable"}}{{$edit := .Edit}}{{$csrf := .CSRF}}{{$repo := .RepoID}}
+<table>
+  <thead><tr><th>Package</th><th>Advisory</th><th>Severity</th><th>Fixed in</th><th>Refs &amp; triage</th></tr></thead>
+  <tbody>
+  {{range .Pkgs}}
+    {{$pkg := .}}
+    {{range $i, $a := .Advisories}}
+    <tr>
+      {{if eq $i 0}}<td class="mono" rowspan="{{len $pkg.Advisories}}">{{$pkg.Package}}
+        {{if $pkg.Versions}}<div class="muted">{{range $pkg.Versions}}{{.}} {{end}}</div>{{end}}
+        <div>{{template "scopebadge" $pkg.Scope}}</div>
+        {{if $pkg.Pending}}<div><span class="badge role">{{$pkg.Pending}} pending</span>{{if not $pkg.InTriage}} <span class="muted" title="the dependency_cve_triage setting keeps it out of the triage queue; you can still decide it here">not in triage (setting)</span>{{end}}</div>{{end}}</td>{{end}}
+      <td><span class="mono">{{if $a.AdvisoryURL}}<a href="{{$a.AdvisoryURL}}" target="_blank" rel="noopener noreferrer">{{$a.SourceID}}</a>{{else}}{{$a.SourceID}}{{end}}</span>
+        {{if $a.Summary}}<div class="muted">{{$a.Summary}}</div>{{end}}</td>
+      <td><span class="sev {{$a.Severity}}">{{$a.Severity}}</span></td>
+      <td class="mono">{{if $a.FixedVersion}}{{$a.FixedVersion}}{{else}}—{{end}}</td>
+      <td>
+        <ul class="refs">
+        {{range $a.Refs}}
+          <li><code>{{if .Ref}}{{.Ref}}{{else}}(default){{end}}</code> <span class="badge role">{{.TriageStatus}}</span>
+          {{if and $edit .TriageID (eq .TriageStatus "PENDING")}}
+            <form class="inline" method="post" action="/triage/{{.TriageID}}"><input type="hidden" name="csrf" value="{{$csrf}}">
+              <input type="hidden" name="return" value="/repos/{{$repo}}">
+              <button name="decision" value="accept" type="submit">Accept</button>
+              <button name="decision" value="dismiss" type="submit">Dismiss</button>
+              <button class="danger" name="decision" value="quarantine" type="submit">Quarantine</button>
+            </form>
+          {{end}}</li>
+        {{end}}
+        </ul>
+      </td>
+    </tr>
+    {{end}}
+  {{end}}
+  </tbody>
+</table>
 {{end}}

@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/ssh"
 
 	"codeberg.org/qwc/tulli/internal/auth"
+	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/oidc"
 )
 
@@ -388,9 +389,17 @@ type repoPageView struct {
 	ByPath        []pathGroup // set when the page groups by path (?group=path)
 	Hidden        []hiddenRef
 	Vulns         []vulnView
-	Packages      []vulnPackage
-	Summary       []severityCount
-	Advisories    int // advisories on the page, for the jump bar
+	// CVEs split by whose package they are in (§8.10): the project itself,
+	// and its dependencies (direct first). DepDirect counts the advisories
+	// in direct dependencies (unknown counts as direct, as in triage).
+	Own           []vulnPackage
+	OwnSummary    []severityCount
+	OwnAdvisories int
+	Deps          []vulnPackage
+	DepSummary    []severityCount
+	DepAdvisories int
+	DepDirect     int
+	DepTriage     string // the dependency_cve_triage setting
 	Refresh       refreshView
 	Error         string
 	CanEdit       bool // reviewer+ sees the action forms
@@ -433,6 +442,18 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 			}
 		}
 	}
+	depTriage := s.dependencyTriage()
+	ownVulns, depVulns := splitVulns(detail.Vulns)
+	own, ownSum := groupVulns(ownVulns)
+	deps, depSum := groupVulns(depVulns)
+	markInTriage(own, depTriage)
+	markInTriage(deps, depTriage)
+	depDirect := 0
+	for _, p := range deps {
+		if p.Scope != core.ScopeIndirect {
+			depDirect += len(p.Advisories)
+		}
+	}
 	var byPath []pathGroup
 	if r.URL.Query().Get("group") == "path" {
 		byPath = groupByPath(detail.FindingGroups)
@@ -451,9 +472,14 @@ func (s *Server) renderRepo(w http.ResponseWriter, r *http.Request, me auth.Iden
 		ByPath:        byPath,
 		Hidden:        hiddenRefReasons(detail.HiddenRefs, detail.FindingGroups),
 		Vulns:         detail.Vulns,
-		Packages:      detail.VulnPackages,
-		Summary:       detail.VulnSummary,
-		Advisories:    countAdvisories(detail.VulnSummary),
+		Own:           own,
+		OwnSummary:    ownSum,
+		OwnAdvisories: countAdvisories(ownSum),
+		Deps:          deps,
+		DepSummary:    depSum,
+		DepAdvisories: countAdvisories(depSum),
+		DepDirect:     depDirect,
+		DepTriage:     depTriage,
 		Refresh:       detail.Refresh,
 		Error:         formErr,
 		CanEdit:       canDecide,

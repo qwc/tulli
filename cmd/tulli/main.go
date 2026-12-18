@@ -208,6 +208,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 		settings.KeyTOTPRequired:         os.Getenv("TULLI_TOTP_REQUIRED"),
 		settings.KeySecretPlaceholders:   os.Getenv("TULLI_SECRET_PLACEHOLDERS"),
 		settings.KeySecretDowngradePaths: os.Getenv("TULLI_SECRET_DOWNGRADE_PATHS"),
+		settings.KeyDependencyCVETriage:  os.Getenv("TULLI_DEPENDENCY_CVE_TRIAGE"),
 	}
 	if cfg.cooldownSet {
 		start[settings.KeyRefreshCooldown] = cfg.cooldown.String()
@@ -343,7 +344,7 @@ func run(log *slog.Logger, cfg runConfig) int {
 	// output goes to the vuln tables + triage queue and NEVER gates (§6.6).
 	trivy := scan.NewTrivy()
 	deepWorker := scan.NewDeepWorker(trivy, st, git.ExportTree, git.DefaultBranch, git.MkTempExport, log).
-		WithTriageNotifier(triage)
+		WithTriageNotifier(triage).WithDependencyTriage(opSettings.DependencyCVETriage)
 	go deepWorker.Run(ctx)
 	// The image ships a DB pre-warmed at build time; a long-running instance
 	// keeps it current here (#9, #33). Scans themselves stay offline.

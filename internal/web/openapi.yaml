@@ -277,7 +277,9 @@ paths:
     get:
       tags: [triage]
       summary: The triage queue, grouped by repo
-      description: Filtered, not paged. `items` are the repo groups.
+      description: >-
+        Filtered, not paged. `items` are the repo groups. CVEs are listed as the
+        `dependency_cve_triage` setting lets them through (spec §8.10).
       parameters:
         - {name: q, in: query, schema: {type: string}}
         - {name: kind, in: query, schema: {type: string, enum: [secret, cve, held]}}
@@ -286,6 +288,7 @@ paths:
         - {name: ref, in: query, schema: {type: string, enum: [default, release, tag, branch]}}
         - {name: path, in: query, description: Secrets only., schema: {type: string, enum: [code, test, docs, example, vendor]}}
         - {name: ai, in: query, schema: {type: string, enum: [likely_false_positive, likely_real, needs_human, none]}}
+        - {name: scope, in: query, description: CVEs only; narrows within what dependency_cve_triage lets through., schema: {$ref: '#/components/schemas/Scope'}}
         - {name: mine, in: query, schema: {type: string, enum: ["1"]}}
       responses:
         "200": {description: The queue., content: {application/json: {schema: {$ref: '#/components/schemas/Triage'}}}}
@@ -1456,7 +1459,7 @@ components:
     Vuln:
       type: object
       additionalProperties: false
-      required: [triage_id, ref, purl, source, source_id, advisory_url, severity, summary, tool_severity, fixed_version, triage_status]
+      required: [triage_id, ref, purl, source, source_id, advisory_url, severity, summary, tool_severity, fixed_version, triage_status, scope]
       properties:
         triage_id: {type: integer}
         ref: {type: string}
@@ -1469,10 +1472,17 @@ components:
         tool_severity: {type: string}
         fixed_version: {type: string}
         triage_status: {type: string}
+        scope: {$ref: '#/components/schemas/Scope'}
+    Scope:
+      type: string
+      enum: [own, direct, indirect, unknown]
+      description: >-
+        Whose package a CVE is in (spec §8.10): the mirrored project itself, a
+        dependency it names, one pulled in by those, or one the lockfile cannot place.
     VulnPackage:
       type: object
       additionalProperties: false
-      required: [package, versions, worst_severity, fixed_versions, advisories, pending]
+      required: [package, versions, worst_severity, fixed_versions, advisories, pending, scope, in_triage]
       properties:
         package: {type: string}
         versions: {type: array, items: {type: string}}
@@ -1492,6 +1502,8 @@ components:
               fixed_version: {type: string}
               refs: {type: array, items: {$ref: '#/components/schemas/Vuln'}}
         pending: {type: integer}
+        scope: {$ref: '#/components/schemas/Scope', description: The most direct scope of its matches.}
+        in_triage: {type: boolean, description: Its pending matches are in the triage queue (dependency_cve_triage).}
     Refresh:
       type: object
       additionalProperties: false
@@ -1589,7 +1601,7 @@ components:
         filter:
           type: object
           additionalProperties: false
-          required: [q, kind, severity, repo, ref, path, ai, mine]
+          required: [q, kind, severity, repo, ref, path, ai, scope, mine]
           properties:
             q: {type: string}
             kind: {type: string}
@@ -1598,6 +1610,7 @@ components:
             ref: {type: string}
             path: {type: string}
             ai: {type: string}
+            scope: {type: string}
             mine: {type: boolean}
         counts:
           type: object

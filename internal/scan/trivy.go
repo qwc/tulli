@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codeberg.org/qwc/tulli/internal/core"
 )
 
 // Trivy is the deep-lane SBOM/CVE scanner (spec §8.5–8.6). It scans a
@@ -117,10 +119,21 @@ type trivyReport struct {
 				V3Vector string `json:"V3Vector"`
 			} `json:"CVSS"`
 			References    []string `json:"References"`
+			PkgID         string   `json:"PkgID"`
 			PkgIdentifier struct {
 				PURL string `json:"PURL"`
+				UID  string `json:"UID"`
 			} `json:"PkgIdentifier"`
 		} `json:"Vulnerabilities"`
+		// Packages is the full package list (--list-all-pkgs); it carries the
+		// relationship the vulnerabilities lack (§8.10).
+		Packages []struct {
+			ID           string `json:"ID"`
+			Relationship string `json:"Relationship"`
+			Identifier   struct {
+				UID string `json:"UID"`
+			} `json:"Identifier"`
+		} `json:"Packages"`
 	} `json:"Results"`
 }
 
@@ -134,13 +147,28 @@ func parseTrivy(data []byte) (DeepResult, error) {
 	}
 	var out DeepResult
 	for _, r := range rep.Results {
+		// A vulnerability names its package by UID (and ID); the package
+		// list tells whether the project names it itself.
+		rel := map[string]string{}
+		for _, p := range r.Packages {
+			if p.Identifier.UID != "" {
+				rel["uid:"+p.Identifier.UID] = p.Relationship
+			}
+			if p.ID != "" {
+				rel["id:"+p.ID] = p.Relationship
+			}
+		}
 		for _, v := range r.Vulnerabilities {
+			relation, ok := rel["uid:"+v.PkgIdentifier.UID]
+			if !ok || v.PkgIdentifier.UID == "" {
+				relation = rel["id:"+v.PkgID]
+			}
 			purl := v.PkgIdentifier.PURL
 			if purl == "" { // fall back to a synthetic purl so components are still keyable
 				purl = "pkg:generic/" + v.PkgName + "@" + v.InstalledVersion
 			}
 			out.Matches = append(out.Matches, Match{
-				Package: Package{PURL: purl, Name: v.PkgName, Version: v.InstalledVersion},
+				Package: Package{PURL: purl, Name: v.PkgName, Version: v.InstalledVersion, Scope: trivyScope(relation)},
 				Vuln: Vulnerability{
 					Source:     trivySource(v.VulnerabilityID),
 					SourceID:   v.VulnerabilityID,
@@ -155,6 +183,21 @@ func parseTrivy(data []byte) (DeepResult, error) {
 		}
 	}
 	return out, nil
+}
+
+// trivyScope maps trivy's package relationship to a component scope (§8.10).
+// The root and workspace packages are the project's own code.
+func trivyScope(relationship string) string {
+	switch relationship {
+	case "direct":
+		return core.ScopeDirect
+	case "indirect":
+		return core.ScopeIndirect
+	case "root", "workspace":
+		return core.ScopeOwn
+	default:
+		return core.ScopeUnknown
+	}
 }
 
 // mapTrivySeverity folds trivy's five levels into our LOW/MEDIUM/HIGH (§8.6).
@@ -206,7 +249,7 @@ func runTrivy(ctx context.Context, worktree string) ([]byte, error) {
 		return nil, fmt.Errorf("trivy not installed: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, "trivy", "fs",
-		"--quiet", "--format", "json", "--scanners", "vuln", "--skip-db-update", worktree)
+		"--quiet", "--format", "json", "--scanners", "vuln", "--list-all-pkgs", "--skip-db-update", worktree)
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("trivy fs: %w", err)

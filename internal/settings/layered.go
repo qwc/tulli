@@ -32,6 +32,16 @@ const (
 	// The secret scanner's noise rules (spec §6.6, #57).
 	KeySecretPlaceholders   = "secret_placeholders"
 	KeySecretDowngradePaths = "secret_downgrade_paths"
+	// Which dependency CVEs reach the triage queue (spec §8.10).
+	KeyDependencyCVETriage = "dependency_cve_triage"
+)
+
+// Values of dependency_cve_triage (spec §8.10). A dependency whose scope is
+// unknown counts as direct.
+const (
+	DependencyCVETriageOff    = "off"
+	DependencyCVETriageDirect = "direct"
+	DependencyCVETriageAll    = "all"
 )
 
 // Values of totp_required (spec §5.5): which password accounts must use TOTP.
@@ -172,6 +182,11 @@ var registry = []def{
 		"Path classes (docs, example, test, vendor) whose secret findings go to triage as MEDIUM "+
 			"instead of quarantining; none = every finding outside placeholders quarantines. Applies to new scans.",
 		ParseSecretDowngradePaths, DefaultSecretDowngradePaths),
+	enumDef(KeyDependencyCVETriage, "TULLI_DEPENDENCY_CVE_TRIAGE",
+		"Which CVEs in dependencies reach the triage queue: off, direct (a dependency the project names itself; "+
+			"also when the lockfile cannot tell) or all (transitive ones too). The repo page lists every CVE either way, "+
+			"and a change applies at once. CVEs in the project itself always reach the queue.",
+		DependencyCVETriageDirect, DependencyCVETriageOff, DependencyCVETriageDirect, DependencyCVETriageAll),
 }
 
 // DefaultSecretPlaceholders are the words that mark a secret as a
@@ -272,6 +287,31 @@ func listDef(key, env, help string, parse func([]string) ([]string, error), dflt
 		},
 		toJSON: func(v any) any { return v.([]string) },
 		dflt:   func(bool) any { return slices.Clone(dflt) },
+	}
+}
+
+// enumDef is a setting holding one of a fixed set of words.
+func enumDef(key, env, help, dflt string, values ...string) def {
+	want := strings.Join(values[:len(values)-1], ", ") + " or " + values[len(values)-1]
+	parse := func(s string) (any, error) {
+		v := strings.ToLower(strings.TrimSpace(s))
+		if slices.Contains(values, v) {
+			return v, nil
+		}
+		return nil, fmt.Errorf("%q: want %s", s, want)
+	}
+	return def{
+		key: key, env: env, help: help,
+		parse: parse,
+		fromJSON: func(raw json.RawMessage) (any, error) {
+			var s string
+			if err := json.Unmarshal(raw, &s); err != nil {
+				return nil, errors.New("want " + want)
+			}
+			return parse(s)
+		},
+		toJSON: func(v any) any { return v.(string) },
+		dflt:   func(bool) any { return dflt },
 	}
 }
 
@@ -606,6 +646,12 @@ func (l *Layered) RefreshCooldown() time.Duration {
 
 // TOTPRequired is who must use TOTP (§5.5): off, admins or everyone.
 func (l *Layered) TOTPRequired() string { return l.snap.Load().vals[KeyTOTPRequired].(string) }
+
+// DependencyCVETriage is which dependency CVEs reach the triage queue
+// (§8.10): off, direct or all.
+func (l *Layered) DependencyCVETriage() string {
+	return l.snap.Load().vals[KeyDependencyCVETriage].(string)
+}
 
 // SecretPlaceholders is secret_placeholders (#57).
 func (l *Layered) SecretPlaceholders() []string {

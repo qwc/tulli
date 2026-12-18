@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"codeberg.org/qwc/tulli/internal/core"
+	"codeberg.org/qwc/tulli/internal/settings"
 	"codeberg.org/qwc/tulli/internal/verdict"
 )
 
@@ -398,6 +399,69 @@ type vulnPackage struct {
 	Fixed      []string       `json:"fixed_versions"`
 	Advisories []vulnAdvisory `json:"advisories"`
 	Pending    int            `json:"pending"`
+	// Scope is whose package it is (§8.10): own, direct, indirect or
+	// unknown; the most direct of its matches.
+	Scope string `json:"scope"`
+	// InTriage: its pending matches are in the triage queue; false when the
+	// dependency_cve_triage setting leaves them out (§8.10).
+	InTriage bool `json:"in_triage"`
+}
+
+// scopeRank orders scopes from the project itself outwards (§8.10).
+func scopeRank(scope string) int {
+	switch scope {
+	case core.ScopeOwn:
+		return 0
+	case core.ScopeDirect:
+		return 1
+	case core.ScopeUnknown, "":
+		return 2
+	default: // indirect
+		return 3
+	}
+}
+
+// scopeGroup is the sort group of a package: own, then direct (unknown
+// counts as direct, as in triage), then indirect (§8.10).
+func scopeGroup(scope string) int {
+	switch scope {
+	case core.ScopeOwn:
+		return 0
+	case core.ScopeIndirect:
+		return 2
+	default:
+		return 1
+	}
+}
+
+// dependencyTriage is the dependency_cve_triage setting (§8.10); without
+// runtime settings, its default.
+func (s *Server) dependencyTriage() string {
+	if p, ok := s.settings.(interface{ DependencyCVETriage() string }); ok {
+		return p.DependencyCVETriage()
+	}
+	return settings.DependencyCVETriageDirect
+}
+
+// markInTriage sets InTriage on each package from the dependency_cve_triage
+// setting (§8.10).
+func markInTriage(pkgs []vulnPackage, depTriage string) {
+	for i := range pkgs {
+		pkgs[i].InTriage = core.InTriage(pkgs[i].Scope, depTriage)
+	}
+}
+
+// splitVulns separates the CVEs of the project itself from those of its
+// dependencies (§8.10).
+func splitVulns(vs []vulnView) (own, deps []vulnView) {
+	for _, v := range vs {
+		if v.Scope == core.ScopeOwn {
+			own = append(own, v)
+		} else {
+			deps = append(deps, v)
+		}
+	}
+	return own, deps
 }
 
 // vulnAdvisory is one advisory in a package, with every ref it was found on.
@@ -444,9 +508,12 @@ func groupVulns(vs []vulnView) ([]vulnPackage, []severityCount) {
 		if !ok {
 			i = len(out)
 			pkgIdx[pkg] = i
-			out = append(out, vulnPackage{Package: pkg})
+			out = append(out, vulnPackage{Package: pkg, Scope: v.Scope, Versions: []string{}, Fixed: []string{}})
 		}
 		p := &out[i]
+		if scopeRank(v.Scope) < scopeRank(p.Scope) {
+			p.Scope = v.Scope
+		}
 		if ver != "" && !slices.Contains(p.Versions, ver) {
 			p.Versions = append(p.Versions, ver)
 		}
@@ -486,7 +553,7 @@ func groupVulns(vs []vulnView) ([]vulnPackage, []severityCount) {
 		})
 	}
 	slices.SortFunc(out, func(x, y vulnPackage) int {
-		return cmp.Or(cmp.Compare(sevRank(y.Worst), sevRank(x.Worst)),
+		return cmp.Or(cmp.Compare(scopeGroup(x.Scope), scopeGroup(y.Scope)), cmp.Compare(sevRank(y.Worst), sevRank(x.Worst)),
 			cmp.Compare(len(y.Advisories), len(x.Advisories)), cmp.Compare(x.Package, y.Package))
 	})
 	var summary []severityCount

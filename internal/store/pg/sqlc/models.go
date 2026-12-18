@@ -109,6 +109,7 @@ type Component struct {
 	TipSha string
 	Purl   string
 	ScanID *int64
+	Scope  *string
 }
 
 type CurrentVerdict struct {

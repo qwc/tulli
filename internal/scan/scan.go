@@ -90,6 +90,8 @@ type Package struct {
 	PURL    string
 	Name    string
 	Version string
+	// Scope is whose package it is (core.ScopeOwn, ScopeDirect, …; §8.10).
+	Scope string
 }
 
 // Match is a Vulnerability affecting a Package, as reported by the deep scanner

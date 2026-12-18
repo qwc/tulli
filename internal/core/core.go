@@ -52,6 +52,32 @@ type Access struct {
 	Scan     *ScanRequest // Admission.Scan, passed through: enqueued once served
 }
 
+// Component scopes (spec §8.10): whose package a CVE is in. Own is the
+// mirrored project itself; the rest are its dependencies, named by the project
+// (direct), pulled in by them (indirect) or not told apart by the lockfile
+// (unknown, also every match scanned before §8.10).
+const (
+	ScopeOwn      = "own"
+	ScopeDirect   = "direct"
+	ScopeIndirect = "indirect"
+	ScopeUnknown  = "unknown"
+)
+
+// InTriage reports whether a CVE match of the given scope reaches the triage
+// queue under the dependency_cve_triage setting (off, direct or all, §8.10).
+// Own CVEs always do; an unknown scope counts as direct, so a lockfile that
+// cannot tell keeps its CVEs visible. An unrecognised setting acts as "all".
+func InTriage(scope, depTriage string) bool {
+	switch scope {
+	case ScopeOwn:
+		return true
+	case ScopeIndirect:
+		return depTriage != "off" && depTriage != "direct"
+	default: // direct, unknown, ""
+		return depTriage != "off"
+	}
+}
+
 // VulnMatch is the read model for a CVE match on a repo (spec §8.5): a package
 // (PURL) affected by an advisory, with its current triage status. Purely
 // informational — CVE matches never gate (§6.6). TriageID is the triage row to
@@ -67,6 +93,7 @@ type VulnMatch struct {
 	ToolSeverity string
 	FixedVersion string
 	TriageStatus string
+	Scope        string // own, direct, indirect, unknown (§8.10)
 }
 
 // Override is the read model for a recorded finding waiver (VEX, spec §6.7): a
@@ -107,6 +134,7 @@ type TriageItem struct {
 	PURL     string
 	SourceID string
 	Severity string
+	Scope    string // own, direct, indirect, unknown (§8.10)
 }
 
 // Recipient is a user to notify, resolved from the audit trail (§6d).

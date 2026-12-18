@@ -30,10 +30,16 @@ type triageFilter struct {
 	// AI is the AI suggestion (spec §6.8): likely_false_positive,
 	// likely_real, needs_human, or "none" (no suggestion yet); secrets only.
 	AI string `json:"ai"`
+	// Scope narrows CVEs to own, direct, indirect or unknown (§8.10),
+	// within what dependency_cve_triage lets through; CVEs only.
+	Scope string `json:"scope"`
 	// Mine: only repos where the caller holds a team grant, watcher
 	// included (spec §5.7).
 	Mine bool `json:"mine"`
 }
+
+// cveScopes are the accepted values of the scope= filter (§8.10).
+var cveScopes = []string{core.ScopeOwn, core.ScopeDirect, core.ScopeIndirect, core.ScopeUnknown}
 
 // aiFilterValues are the accepted values of the ai= filter.
 var aiFilterValues = append(slices.Clone(aireview.Suggestions), "none")
@@ -60,6 +66,9 @@ func parseTriageFilter(q url.Values) triageFilter {
 	if c := strings.ToLower(strings.TrimSpace(q.Get("ai"))); slices.Contains(aiFilterValues, c) {
 		f.AI = c
 	}
+	if c := strings.ToLower(strings.TrimSpace(q.Get("scope"))); slices.Contains(cveScopes, c) {
+		f.Scope = c
+	}
 	f.Mine = q.Get("mine") == "1" || q.Get("mine") == "on" || q.Get("mine") == "true"
 	return f
 }
@@ -79,9 +88,10 @@ func (f triageFilter) aiOK(g findingGroup) bool {
 func (f triageFilter) Active() bool { return f != triageFilter{} }
 
 // wants: the kind is selected; a path or AI filter selects secrets only
-// (CVEs and held tags have neither).
+// (CVEs and held tags have neither), a scope filter CVEs only.
 func (f triageFilter) wants(kind string) bool {
-	return (f.Kind == "" || f.Kind == kind) && ((f.PathClass == "" && f.AI == "") || kind == "secret")
+	return (f.Kind == "" || f.Kind == kind) && ((f.PathClass == "" && f.AI == "") || kind == "secret") &&
+		(f.Scope == "" || kind == "cve")
 }
 
 func (f triageFilter) refOK(ref, defaultRef string) bool {
@@ -171,9 +181,17 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identi
 	if err != nil {
 		return res, err
 	}
+	// The queue lists the CVEs dependency_cve_triage lets through (§8.10);
+	// the rest stay pending on the repo page.
+	depTriage := s.dependencyTriage()
+	cveOK := func(scope string) bool {
+		return core.InTriage(scope, depTriage) && (f.Scope == "" || scope == f.Scope)
+	}
 	hasPending := map[int64]bool{}
 	for _, it := range pending {
-		hasPending[it.RepoID] = true
+		if cveOK(cmp.Or(it.Scope, core.ScopeUnknown)) {
+			hasPending[it.RepoID] = true
+		}
 	}
 	held, err := s.heldUpdates(ctx)
 	if err != nil {
@@ -217,13 +235,14 @@ func (s *Server) buildTriage(ctx context.Context, f triageFilter, me auth.Identi
 			}
 			var open []vulnView
 			for _, v := range toVulnViews(vms) {
-				if v.TriageStatus == "PENDING" && v.TriageID != 0 && f.sevOK(v.Severity) && f.refOK(v.Ref, defaultRef) &&
+				if v.TriageStatus == "PENDING" && v.TriageID != 0 && cveOK(v.Scope) && f.sevOK(v.Severity) && f.refOK(v.Ref, defaultRef) &&
 					f.match(name, v.Ref, v.PURL, v.SourceID, v.Summary) {
 					open = append(open, v)
 				}
 			}
 			tr.PendingCVEs = len(open)
 			tr.CVEs, _ = groupVulns(open)
+			markInTriage(tr.CVEs, depTriage)
 		}
 		if f.wants("held") && f.sevOK("HIGH") { // a moved release tag ranks as HIGH
 			for _, h := range heldBy[rp.ID] {

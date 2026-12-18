@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/core"
@@ -14,6 +15,9 @@ type BackfillStore interface {
 	ListRepos(ctx context.Context) ([]core.RepoInfo, error)
 	ReposMissingFullScan(ctx context.Context, scanner string) ([]core.RepoInfo, error)
 	LatestTreeScanTips(ctx context.Context, scanner string) (map[int64]string, error)
+	// ReposWithUnscopedComponents: repos with CVE matches from before §8.10,
+	// owed one deep scan that classifies them.
+	ReposWithUnscopedComponents(ctx context.Context) ([]int64, error)
 }
 
 // Backfill re-enqueues scans the in-memory queues lost (#37). The queues are
@@ -63,6 +67,10 @@ func (b *Backfill) Sweep(ctx context.Context) (fast, deep int, err error) {
 	if err != nil {
 		return fast, 0, err
 	}
+	unscoped, err := b.store.ReposWithUnscopedComponents(ctx)
+	if err != nil {
+		return fast, 0, err
+	}
 	for _, r := range repos {
 		_, tip, err := b.branch(ctx, r.MirrorPath)
 		if err != nil {
@@ -70,7 +78,7 @@ func (b *Backfill) Sweep(ctx context.Context) (fast, deep int, err error) {
 			b.log.Debug("backfill: no default branch", "repo_id", r.ID, "err", err)
 			continue
 		}
-		if tips[r.ID] == tip {
+		if tips[r.ID] == tip && !slices.Contains(unscoped, r.ID) {
 			continue
 		}
 		b.deep.Enqueue(core.ScanRequest{RepoID: r.ID, RepoPath: r.MirrorPath})

@@ -359,7 +359,7 @@ func TestPG_DeepLaneVulnMatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		compID, err := s.UpsertComponent(ctx, repoID, "refs/heads/main", "abc123", "pkg:pypi/requests@2.19.0", scanID)
+		compID, err := s.UpsertComponent(ctx, repoID, "refs/heads/main", "abc123", "pkg:pypi/requests@2.19.0", "direct", scanID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -415,7 +415,7 @@ func TestPG_TriageAndNotify(t *testing.T) {
 	// Build a triage item (as the deep worker would).
 	scanID, _ := s.InsertTreeScan(ctx, repoID, "trivy", "refs/heads/main", "tip1")
 	vulnID, _ := s.UpsertVulnerability(ctx, "nvd", "CVE-2023-1111", nil, "CVE", "HIGH", "", "SSRF")
-	compID, _ := s.UpsertComponent(ctx, repoID, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", scanID)
+	compID, _ := s.UpsertComponent(ctx, repoID, "refs/heads/main", "tip1", "pkg:pypi/requests@2.19.0", "direct", scanID)
 	matchID, _ := s.UpsertVulnMatch(ctx, compID, vulnID, scanID, "trivy", "CRITICAL", "2.20.0")
 	if _, err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID); err != nil {
 		t.Fatal(err)
@@ -521,5 +521,70 @@ func TestPG_ManualBlockSurvivesRecompute(t *testing.T) {
 	v, _ = s.ResolveVerdict(ctx, id)
 	if v.RepoBlocked || len(v.HiddenRefs) != 1 || v.HiddenRefs[0] != "refs/heads/suspect" {
 		t.Fatalf("ResolveVerdict = %+v, want only refs/heads/suspect hidden", v)
+	}
+}
+
+// Component scopes on real Postgres (§8.10): a scan stores them, the read
+// models return them, rows from before §8.10 read as unknown and mark their
+// repo as owed a rescan until a scan settles them.
+func TestPG_ComponentScopes(t *testing.T) {
+	dsn := startPG(t)
+	ctx := context.Background()
+	s, err := Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	repoID, _ := s.UpsertRepo(ctx, "https://github.com/o/app", "/m/app.git")
+	scanID, _ := s.InsertTreeScan(ctx, repoID, "trivy", "refs/heads/main", "tip1")
+	add := func(tip, purl, scope, cve string) {
+		t.Helper()
+		vulnID, _ := s.UpsertVulnerability(ctx, "nvd", cve, nil, "CVE", "HIGH", "", "x")
+		compID, err := s.UpsertComponent(ctx, repoID, "refs/heads/main", tip, purl, scope, scanID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		matchID, _ := s.UpsertVulnMatch(ctx, compID, vulnID, scanID, "trivy", "HIGH", "")
+		if _, err := s.OpenTriage(ctx, repoID, "refs/heads/main", matchID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add("tip1", "pkg:npm/a@1", "indirect", "CVE-A")
+	add("tip0", "pkg:npm/old@1", "", "CVE-OLD") // as scanned before §8.10
+
+	scopes := func() map[string]string {
+		ms, err := s.VulnMatchesForRepo(ctx, repoID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, m := range ms {
+			out[m.SourceID] = m.Scope
+		}
+		items, _ := s.ListPendingTriage(ctx)
+		for _, it := range items {
+			if it.Scope != out[it.SourceID] {
+				t.Errorf("triage item %s scope = %q, match says %q", it.SourceID, it.Scope, out[it.SourceID])
+			}
+		}
+		return out
+	}
+	if got := scopes(); got["CVE-A"] != "indirect" || got["CVE-OLD"] != "unknown" {
+		t.Fatalf("scopes = %v, want indirect and unknown", got)
+	}
+	if owed, err := s.ReposWithUnscopedComponents(ctx); err != nil || len(owed) != 1 || owed[0] != repoID {
+		t.Fatalf("unscoped = %v, %v; want the repo", owed, err)
+	}
+	// A rescan of the same tip re-classifies its row.
+	add("tip1", "pkg:npm/a@1", "direct", "CVE-A")
+	if err := s.SettleComponentScopes(ctx, repoID); err != nil {
+		t.Fatal(err)
+	}
+	if got := scopes(); got["CVE-A"] != "direct" || got["CVE-OLD"] != "unknown" {
+		t.Fatalf("after rescan scopes = %v", got)
+	}
+	if owed, _ := s.ReposWithUnscopedComponents(ctx); len(owed) != 0 {
+		t.Fatalf("still owed after settling: %v", owed)
 	}
 }

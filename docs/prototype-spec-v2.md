@@ -2668,6 +2668,8 @@ CREATE TABLE own_cve_checks (            -- what the last run checked, replaced 
 - **Trivy's `Relationship` gives the dependency scope:**
   - `direct` → `direct`
   - `indirect` → `indirect`
+  - `root` and `workspace` (the project's own packages, such as npm
+    workspace members) → `own`
   - anything else, or nothing → `unknown`. A flat `requirements.txt` can't
     tell, for example.
 

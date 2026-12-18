@@ -179,10 +179,23 @@ RETURNING id;
 
 -- name: UpsertComponent :one
 -- SBOM entry for a tip, keyed (repo, tip, purl); immutable per tip (spec §8.5).
-INSERT INTO components (repo_id, ref, tip_sha, purl, scan_id)
-VALUES ($1, sqlc.narg('ref'), $2, $3, $4)
-ON CONFLICT (repo_id, tip_sha, purl) DO UPDATE SET scan_id = EXCLUDED.scan_id
+-- A rescan sets the scope (§8.10), which classifies rows from before it.
+INSERT INTO components (repo_id, ref, tip_sha, purl, scan_id, scope)
+VALUES ($1, sqlc.narg('ref'), $2, $3, $4, $5)
+ON CONFLICT (repo_id, tip_sha, purl) DO UPDATE SET scan_id = EXCLUDED.scan_id, scope = EXCLUDED.scope
 RETURNING id;
+
+-- name: SettleComponentScopes :exec
+-- After a deep scan, components it did not classify are unknown (§8.10), so
+-- the backfill asks for one rescan per repo only.
+UPDATE components SET scope = 'unknown' WHERE repo_id = $1 AND scope IS NULL;
+
+-- name: ReposWithUnscopedComponents :many
+-- Live repos with components from before §8.10 (scope NULL): owed one deep scan.
+SELECT DISTINCT c.repo_id
+FROM components c JOIN repos r ON r.id = c.repo_id
+WHERE r.deleted_at IS NULL AND c.scope IS NULL
+ORDER BY c.repo_id;
 
 -- name: UpsertVulnMatch :one
 -- The component⋈vuln join, keyed (component, vuln); refreshes last_seen.
@@ -203,7 +216,8 @@ WHERE NOT EXISTS (SELECT 1 FROM triage WHERE match_id = $2);
 -- Read model for the repo detail page: every CVE match with its package, advisory
 -- and current triage status/id (spec §8.5, §6d). Newest first.
 SELECT COALESCE(tr.id, 0) AS triage_id, c.ref, c.purl, v.source, v.source_id, v.severity, v.summary,
-       m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status
+       m.tool_severity, m.fixed_version, COALESCE(tr.status, 'PENDING') AS triage_status,
+       COALESCE(c.scope, 'unknown')::text AS scope
 FROM vuln_matches m
 JOIN components c ON c.id = m.component_id
 JOIN vulnerabilities v ON v.id = m.vuln_id
@@ -214,7 +228,8 @@ ORDER BY m.last_seen DESC;
 -- name: ListPendingTriage :many
 -- The triage queue (spec §6d): every PENDING CVE match with enough context to
 -- decide and to block.
-SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity
+SELECT tr.id AS triage_id, tr.repo_id, r.mirror_path, tr.ref, c.purl, v.source_id, v.severity,
+       COALESCE(c.scope, 'unknown')::text AS scope
 FROM triage tr
 JOIN vuln_matches m ON m.id = tr.match_id
 JOIN components c ON c.id = m.component_id

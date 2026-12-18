@@ -1456,6 +1456,34 @@ validates them; PR 2 (below) signs in through them.
   fields, keys, token read, the UI button), store contract `UserTombstone`
   (Mem + Postgres).
 
+**Own and dependency CVEs (spec §8.10, PR 1 of 2: dependency scope).**
+- Migration 00032 `components.scope` (`own`/`direct`/`indirect`/`unknown`,
+  NULL = scanned before §8.10, read as `unknown`). `core.InTriage(scope,
+  setting)` is the one rule: own always, `unknown` counts as direct.
+- `internal/scan/trivy.go`: `trivy fs --list-all-pkgs`; the vulnerabilities
+  carry no relationship, so `parseTrivy` joins them to the package list by
+  `PkgIdentifier.UID` (else `PkgID`). `direct`/`indirect` map through,
+  `root`/`workspace` are `own`, anything else `unknown`.
+- `DeepWorker` stores the scope with the component, announces
+  (`triage.pending`, mail) only what `WithDependencyTriage` lets into the
+  queue, and after each scan `SettleComponentScopes` marks what it did not
+  find again `unknown`. The backfill rescans each repo with unscoped rows
+  once (`ReposWithUnscopedComponents`).
+- Setting `dependency_cve_triage` (`off`/`direct`/`all`,
+  `TULLI_DEPENDENCY_CVE_TRIAGE`, default `direct`), applied when reading:
+  the queue and its counts (`buildTriage`), so a change acts at once both
+  ways. The triage API and page take `scope=`; packages carry `scope` and
+  `in_triage`.
+- Repo page: "CVEs in this project" (only when there are any, until PR 2)
+  and "CVEs in dependencies" (collapsed, direct first, a scope badge, "not
+  in triage (setting)" on the rest, the count of direct ones in the
+  heading).
+- Tests: the parser's join (UID, PkgID, missing), `InTriage` table, the
+  worker's announcement under `direct`, the one-time backfill rescan, the
+  queue under each setting value and back, `scope=`, the page split, and
+  the Postgres scope round trip (`TestPG_ComponentScopes`). Also fixed:
+  `fixed_versions` was `null` for a package with no fix.
+
 ---
 
 ## 6. Testing

@@ -103,6 +103,7 @@ type memVuln struct{ source, sourceID, severity, summary string }
 type memComp struct {
 	repoID    int64
 	ref, purl string
+	scope     string // "" = scanned before §8.10
 }
 type memMatch struct {
 	compID, vulnID         int64
@@ -657,7 +658,7 @@ func (m *Mem) UpsertVulnerability(_ context.Context, source, sourceID string, _ 
 	return id, nil
 }
 
-func (m *Mem) UpsertComponent(_ context.Context, repoID int64, ref, tip, purl string, _ int64) (int64, error) {
+func (m *Mem) UpsertComponent(_ context.Context, repoID int64, ref, tip, purl, scope string, _ int64) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := fmt.Sprintf("%d|%s|%s", repoID, tip, purl)
@@ -667,8 +668,47 @@ func (m *Mem) UpsertComponent(_ context.Context, repoID int64, ref, tip, purl st
 		id = m.nextComp
 		m.comps[key] = id
 	}
-	m.compByID[id] = memComp{repoID: repoID, ref: ref, purl: purl}
+	m.compByID[id] = memComp{repoID: repoID, ref: ref, purl: purl, scope: scope}
 	return id, nil
+}
+
+// SettleComponentScopes marks the repo's unclassified components unknown (§8.10).
+func (m *Mem) SettleComponentScopes(_ context.Context, repoID int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, c := range m.compByID {
+		if c.repoID == repoID && c.scope == "" {
+			c.scope = core.ScopeUnknown
+			m.compByID[id] = c
+		}
+	}
+	return nil
+}
+
+// ReposWithUnscopedComponents are live repos with components from before §8.10.
+func (m *Mem) ReposWithUnscopedComponents(ctx context.Context) ([]int64, error) {
+	repos, _ := m.ListRepos(ctx)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []int64
+	for _, r := range repos {
+		for _, c := range m.compByID {
+			if c.repoID == r.ID && c.scope == "" {
+				out = append(out, r.ID)
+				break
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
+}
+
+// scopeOr is a component's scope, unknown when it has none (§8.10).
+func scopeOr(c memComp) string {
+	if c.scope == "" {
+		return core.ScopeUnknown
+	}
+	return c.scope
 }
 
 func (m *Mem) UpsertVulnMatch(_ context.Context, componentID, vulnID, _ int64, _, toolSeverity, fixedVersion string) (int64, error) {
@@ -716,7 +756,7 @@ func (m *Mem) VulnMatchesForRepo(_ context.Context, repoID int64) ([]core.VulnMa
 		out = append(out, core.VulnMatch{
 			TriageID: triageID, Ref: comp.ref, PURL: comp.purl, Source: v.source, SourceID: v.sourceID,
 			Severity: v.severity, Summary: v.summary,
-			ToolSeverity: mm.toolSeverity, FixedVersion: mm.fixedVer, TriageStatus: status,
+			ToolSeverity: mm.toolSeverity, FixedVersion: mm.fixedVer, TriageStatus: status, Scope: scopeOr(comp),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SourceID < out[j].SourceID })
@@ -738,6 +778,7 @@ func (m *Mem) ListPendingTriage(_ context.Context) ([]core.TriageItem, error) {
 		out = append(out, core.TriageItem{
 			TriageID: tid, RepoID: tr.repoID, Repo: m.paths[tr.repoID],
 			Ref: tr.ref, PURL: m.compByID[mm.compID].purl, SourceID: v.sourceID, Severity: v.severity,
+			Scope: scopeOr(m.compByID[mm.compID]),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TriageID > out[j].TriageID })

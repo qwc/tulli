@@ -15,6 +15,7 @@
 package web
 
 import (
+	"cmp"
 	"codeberg.org/qwc/tulli/internal/aireview"
 	"context"
 	"crypto/rand"
@@ -592,6 +593,8 @@ type vulnView struct {
 	ToolSeverity string `json:"tool_severity"`
 	FixedVersion string `json:"fixed_version"`
 	TriageStatus string `json:"triage_status"`
+	// Scope is whose package it is: own, direct, indirect or unknown (§8.10).
+	Scope string `json:"scope"`
 }
 
 type repoDetail struct {
@@ -743,6 +746,7 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 		return repoDetail{}, err
 	}
 	pkgs, summary := groupVulns(vulns)
+	markInTriage(pkgs, s.dependencyTriage())
 	return repoDetail{
 		repoView:      repoView{ID: id, UpstreamURL: rp.UpstreamURL, MirrorPath: rp.MirrorPath, Blocked: v.RepoBlocked, Reason: v.Reason, HiddenRefs: nonNil(v.HiddenRefs)},
 		Findings:      nonNil(findings),
@@ -1044,6 +1048,7 @@ func toVulnViews(vms []core.VulnMatch) []vulnView {
 			TriageID: m.TriageID, Ref: m.Ref, PURL: m.PURL, Source: m.Source, SourceID: m.SourceID,
 			Severity: m.Severity, Summary: m.Summary, ToolSeverity: m.ToolSeverity,
 			FixedVersion: m.FixedVersion, TriageStatus: m.TriageStatus, AdvisoryURL: advisoryURL(m.SourceID),
+			Scope: cmp.Or(m.Scope, core.ScopeUnknown),
 		})
 	}
 	return vulns
