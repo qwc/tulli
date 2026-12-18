@@ -459,3 +459,36 @@ func TestFinishAudit_RecordsWhatTheFetchTook(t *testing.T) {
 		t.Errorf("anonymous fetch = %+v", f)
 	}
 }
+
+// Held-back refs (spec §5.9): the fetch carries one line counting the
+// quarantined refs, naming none; staged updates do not count.
+func TestAdmit_HeldBackNotice(t *testing.T) {
+	admit := func(g *Gatekeeper) []string {
+		t.Helper()
+		adm, err := g.Admit(context.Background(), git.RepoRef{Host: "h", Path: "o/r"}, git.VerbUploadPack, auth.Anonymous)
+		if err != nil || !adm.Allowed {
+			t.Fatalf("admit: %+v %v", adm, err)
+		}
+		return adm.Notices
+	}
+	hidden := []string{"refs/heads/leak-AKIA", "refs/tags/bad", git.StagingNamespace + "incoming/refs/heads/x"}
+	g := New(&fakeMirror{dir: "/m/x.git"}, &fakeStore{repoID: 7, verdict: Verdict{HiddenRefs: hidden}}, nil, discardLogger())
+	got := admit(g)
+	if len(got) != 1 || got[0] != "tulli: 2 refs of this repo are held back (quarantined); the repo's page in tulli lists why" {
+		t.Errorf("notice without a web URL = %q", got)
+	}
+	g.WithSettings(settings.Static{WebURL: "https://tulli.example/"})
+	if got := admit(g); len(got) != 1 || got[0] != "tulli: 2 refs of this repo are held back (quarantined): https://tulli.example/repos/7" {
+		t.Errorf("notice = %q", got)
+	} else if strings.Contains(got[0], "AKIA") || strings.Contains(got[0], "refs/") {
+		t.Errorf("the notice names a ref: %q", got[0])
+	}
+	one := New(&fakeMirror{dir: "/m/x.git"}, &fakeStore{repoID: 7, verdict: Verdict{HiddenRefs: hidden[1:]}}, nil, discardLogger())
+	if got := admit(one); len(got) != 1 || !strings.HasPrefix(got[0], "tulli: 1 ref of this repo is held back") {
+		t.Errorf("one ref = %q", got)
+	}
+	staged := New(&fakeMirror{dir: "/m/x.git"}, &fakeStore{repoID: 7, verdict: Verdict{HiddenRefs: hidden[2:]}}, nil, discardLogger())
+	if got := admit(staged); len(got) != 0 {
+		t.Errorf("only a staged update held back: %q", got)
+	}
+}

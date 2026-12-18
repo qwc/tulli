@@ -7,8 +7,10 @@ package core
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"strconv"
+	"strings"
 	"time"
 
 	"codeberg.org/qwc/tulli/internal/auth"
@@ -31,6 +33,9 @@ type Admission struct {
 	// retro-quarantine a ref before this very fetch's advertisement is built,
 	// breaking the "first fetch is served" contract (spec §7).
 	Scan *ScanRequest
+	// Notices are lines git shows with the fetch (spec §5.9): that refs of
+	// this repo are held back. They name no ref and no person.
+	Notices []string
 }
 
 // RepoInfo identifies a mirrored repo for the reconcile sweep (id + on-disk path)
@@ -439,10 +444,40 @@ func (g *Gatekeeper) Admit(ctx context.Context, ref git.RepoRef, verb string, id
 	// for the next fetch. Only on creation, so a warm cache never re-scans here.
 	// The scan is handed back, not enqueued: FinishAudit enqueues it once served.
 	adm = Admission{Allowed: true, RepoPath: dir, RepoID: repoID, Verb: verb}
+	if line := g.heldBackNotice(repoID, v.HiddenRefs); line != "" {
+		adm.Notices = []string{line}
+	}
 	if created && g.enqueuer != nil {
 		adm.Scan = &ScanRequest{RepoID: repoID, RepoPath: dir}
 	}
 	return adm, nil
+}
+
+// heldBackNotice is the line telling a fetcher that refs of the repo are
+// quarantined (spec §5.9). It counts them and names none: a hidden ref's
+// name may itself be the leak. Staged updates (§8.9) were never served and
+// do not count.
+func (g *Gatekeeper) heldBackNotice(repoID int64, hidden []string) string {
+	n := 0
+	for _, ref := range hidden {
+		if !strings.HasPrefix(ref, git.StagingNamespace) {
+			n++
+		}
+	}
+	if n == 0 {
+		return ""
+	}
+	what := fmt.Sprintf("%d refs of this repo are", n)
+	if n == 1 {
+		what = "1 ref of this repo is"
+	}
+	where := "; the repo's page in tulli lists why"
+	if g.settings != nil {
+		if base := g.settings.PublicWebURL(); base != "" {
+			where = fmt.Sprintf(": %s/repos/%d", strings.TrimRight(base, "/"), repoID)
+		}
+	}
+	return "tulli: " + what + " held back (quarantined)" + where
 }
 
 // blockMsg composes the operator message git shows for a repo-wide quarantine.

@@ -232,7 +232,7 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 			io.Closer
 		}{io.TeeReader(r.Body, capture), r.Body}
 	}
-	nw := git.NewNoticeWriter(cw, r, s.gitWarning(r, verb, id))
+	nw := git.NewNoticeWriter(cw, r, s.gitWarning(r, verb, id, adm.Notices))
 	s.backend.Serve(nw, r, adm.RepoPath, verb)
 	if _, err := nw.Finish(); err != nil {
 		s.log.Debug("notice write failed", "ref", ref.String(), "err", err)
@@ -257,22 +257,22 @@ func (s *Server) serveRepos(w http.ResponseWriter, r *http.Request) {
 // gitWarning is the lines git shows with this fetch, if it can carry them:
 // only a protocol v2 upload-pack POST has a response with side-band
 // (git.NoticeWriter). A person may get the sign-in window warning (§5.4),
-// an anonymous fetch the anonymous-fetch warning (§5.9). Checked first so
-// other requests cost no lookup.
-func (s *Server) gitWarning(r *http.Request, verb string, id auth.Identity) []string {
+// an anonymous fetch the anonymous-fetch warning (§5.9); everyone the
+// gate's notices (held-back refs, §5.9). Checked first so other requests
+// cost no lookup.
+func (s *Server) gitWarning(r *http.Request, verb string, id auth.Identity, gate []string) []string {
 	if verb != git.VerbUploadPack || !git.IsV2UploadPack(r) {
 		return nil
 	}
+	var lines []string
 	if id.IsAnonymous() {
 		if mode, from := s.anonymous(); mode == settings.AnonymousFetchWarn {
-			return []string{s.anonymousWarning(from)}
+			lines = append(lines, s.anonymousWarning(from))
 		}
-		return nil
+	} else if s.notices != nil {
+		lines = append(lines, s.notices.GitWarning(r.Context(), id.UserID)...)
 	}
-	if s.notices == nil {
-		return nil
-	}
-	return s.notices.GitWarning(r.Context(), id.UserID)
+	return append(lines, gate...)
 }
 
 // authenticate resolves the request's optional credential to an identity. No

@@ -1778,3 +1778,16 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
 - Tests: `TestOwnFetches` (all three modes, no one else's rows, no audit,
   empty for the bootstrap admin, page text), `TestFetchPrivacy_SetupText`.
 
+**Held-back refs notice (spec §5.9, #4).**
+- `Gatekeeper.heldBackNotice` puts one line on `Admission.Notices` when
+  refs of the repo are quarantined: `tulli: N refs of this repo are held
+  back (quarantined): <public web URL>/repos/<id>` (without a web URL: "the
+  repo's page in tulli lists why"). It counts the refs and names none (a
+  ref's name may be the leak); staged updates (`refs/tulli/`) do not count.
+- HTTP: added to the band-2 lines of `git.NoticeWriter` (protocol v2
+  upload-pack with a pack only), after the sign-in window or anonymous
+  warning. SSH: written to stderr before upload-pack, for everyone; git
+  shows it without a `remote:` prefix.
+- Tests: `TestAdmit_HeldBackNotice`, `TestE2E_HTTP_HeldBackNotice` (v2
+  line, v0 untouched, no ref named), `TestE2E_SSH_HeldBackNotice`.
+
