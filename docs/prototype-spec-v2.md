@@ -209,6 +209,9 @@ Two distinct channels, mapped to two needs:
   the git port. It first carries the sign-in window warning; the hidden-refs
   notice can follow on it.
 
+  **Update (§5.9, 2026-12-18):** it also carries the anonymous-fetch warning
+  and the hidden-refs notice.
+
 ---
 
 ## 4. The "transparent" seam: configure the fetcher, not the manifest
@@ -510,9 +513,9 @@ the text formats render a one-line summary plus a link to the web UI
 (`TULLI_PUBLIC_WEB_URL`, omitted when unset).
 
 - `quarantine`: the notice the reconciler already produces (§6d): `repo_id`,
-  `repo`, `repo_wide`, `refs`, `reason`, `recipients` as `{user_id, login}`.
-  **No email addresses**: a webhook hands data to another system, and the
-  people concerned are mailed anyway. A per-webhook opt-in can add them later.
+  `repo`, `repo_wide`, `refs`, `reason`, `recipient_count`. **No names or
+  addresses of the people who fetched** (§5.9): a webhook hands data to
+  another system, and the people concerned are mailed anyway.
 - `triage.pending`: something waits for a human. One event per scan that adds
   new findings to the review queue (counts by severity, not one event per
   CVE; Trivy can report hundreds), and one per moved tag held for triage
@@ -1568,6 +1571,152 @@ self or the last admin); key list and delete; token read by id.
 4. The OpenAPI document and its two tests.
 
 Then the Terraform / OpenTofu provider (#50), in its own repository.
+
+### 5.9 Fetch attribution and anonymous fetch (decided 2026-12-18; #4, #19)
+
+tulli promises "you fetched the bad commit, here is what to do". Until now it
+knew only *that* someone fetched a repo (`access_events` per request, `ref` and
+`commit_sha` always empty), so a quarantine mailed everyone who ever fetched
+the repo. This section records which commits each fetch took, uses that to
+tell only the people concerned, keeps that data private, and lets an admin
+push people off anonymous HTTP fetching. MVP first; the later items are listed
+at the end.
+
+#### Who may see fetch data
+
+Who fetched what is personal data about how people work. It is collected for
+notifications and for security investigations, and for nothing else:
+
+- **A fetch record is used to decide whom to notify.** A notification goes to
+  the person who fetched; it never names other fetchers. Owner mail (§5.7)
+  does not say who fetched. The `quarantine` webhook event carries
+  `recipient_count` instead of the `recipients` list (§5.2 changed): a chat
+  room or topic is not a place for that list.
+- **Only an admin or a security officer reads fetch data**, for any user and
+  any repo, in the web UI (`/fetches`) and the API (`GET /api/v1/fetches`).
+  Nobody else sees fetches of other users: not reviewers, not team owners,
+  not the repo page. In the MVP a user does not see their own either (a
+  "my fetches" view is a later option; it shows nothing about others).
+- **Security officer** is a flag on a person (`security_officer`, people
+  only, not robots), independent of the role: an information security
+  officer can be a `viewer` who reads fetch data and decides nothing. Only an
+  admin sets it (UI and `PUT /api/v1/users/{id}`); setting and clearing it are
+  audited (`user.security_officer`). Not mapped from LDAP or OIDC groups in
+  the MVP.
+- **Every read is audited:** `fetches.read` with the reader and the filter
+  (user, repo, commit). An investigation leaves a trace; the data itself does
+  not go into the audit record.
+- **Retention:** setting `fetch_retention` (days, default 365, 30–3650).
+  Fetch records (below) whose last fetch is older, and `access_events` rows
+  older than that, are deleted by a daily sweep. Source IPs are personal data
+  too and follow the same rule. Secrets are often found months after the
+  fetch (rescans, new rules), hence a year by default.
+- Operational logs (`slog`) are the operator's domain and may name the user of
+  a request, as today.
+
+#### What a fetch took (#4)
+
+tulli keeps handing the fetch to `git http-backend` / `git upload-pack`
+(Strategy A, §3.1). It **reads along** without changing a byte:
+
+- HTTP: the `git-upload-pack` POST body is copied up to 4 MiB as
+  `http-backend` reads it (a `gzip` body is decoded from that copy). SSH: the
+  channel's stdin is copied the same way on its way to `upload-pack`.
+- The copy is parsed as pkt-lines for `want <oid>` and protocol v2
+  `want-ref <ref>` (SHA-1 and SHA-256 object names). The wants come before the
+  haves, so 4 MiB holds them for any real repo. If the copy is cut or does not
+  parse, the fetch is served as always and only its attribution is lost (a
+  debug log).
+- **Only a fetch that got a pack counts.** Over HTTP with protocol v2 each
+  negotiation round is a request: the one whose response carried a
+  `packfile` section counts (the side-band writer, §5.4, already tells). For
+  protocol v0/v1 and SSH, the request that sent `done`. `ls-refs` and
+  negotiation rounds record nothing.
+- Each wanted object is matched to the served refs that point at it, read
+  right after the fetch (`git for-each-ref`, hidden refs excluded). A want no
+  ref points at (`git fetch origin <sha>`) is kept without a ref. A
+  `want-ref` names its ref directly.
+
+**Data:** table `fetched_commits(repo_id, user_id NULL, source_ip NULL, ref
+NULL, commit_sha, first_at, last_at, count)`, one row per repo + fetcher +
+commit + ref, upserted on each fetch. The fetcher is the user, or the source
+IP when anonymous. A row per want and fetch would grow without bound (a CI job
+cloning a repo with 2000 tags every 10 minutes); first/last/count answers
+"who has commit X, since when". `access_events` stays the per-request log;
+its `ref` / `commit_sha` columns stay empty and are dropped later.
+
+#### Notify only who got the bad commit
+
+When a quarantine is notified (§6d), recipients are:
+
+- **A ref quarantined because of findings:** the people with a fetched commit
+  that contains a finding's commit (`git merge-base --is-ancestor finding
+  fetched`, once per distinct fetched commit of the repo). They get today's
+  "you fetched" mail.
+- **A ref quarantined without findings (a manual block):** the people who
+  fetched that ref.
+- **A repo-wide quarantine:** everyone who fetched the repo, as today.
+- **Fallback:** people with `access_events` of the repo but no
+  `fetched_commits` (fetches from before this change) get the mail with
+  "may have fetched" wording.
+- Owners of the repo (§5.7) are told as now, without names of fetchers.
+
+#### Anonymous HTTP fetch (#19)
+
+SSH is never anonymous (unknown keys are refused). HTTP allows anonymous
+fetching today. Setting `anonymous_fetch` (stored layer, §5.3):
+
+- `open` (default): as today.
+- `warn`: serve, and add a line to the fetch output (band 2 of a protocol v2
+  HTTP fetch, §5.4; v0/v1 clients see nothing):
+  `tulli: anonymous fetching stops on <date>. Get a git token: <web>/setup`,
+  without the date part when none is set.
+- `refuse`: answer `401` with `WWW-Authenticate: Basic` to `info/refs` and to
+  the POST. git shows none of the response text and only now consults its
+  credential helper, so the explanation must reach people before: that is
+  what `warn` is for.
+- `anonymous_fetch_refuse_from` (optional date-time): from then on `warn`
+  behaves as `refuse`. An admin announces the switch with a date instead of
+  flipping it.
+
+No per-IP "first fetch is free" grace: behind NAT one person's fetch would
+spend the whole office's allowance, and it needs state per IP. CI uses robot
+tokens (§5.6). The setting changes nothing for a request with a token; an
+invalid token is a `401` as today.
+
+#### Hidden-refs notice
+
+On a fetch of a repo with quarantined refs, one line in band 2 (protocol v2
+HTTP) or on SSH stderr: `tulli: 2 refs of this repo are held back
+(quarantined): <web>/repos/<id>`. It names no ref (a hidden ref's name may be
+the leak) and no person. Shares the writer with the sign-in window warning;
+several lines go into one band-2 packet.
+
+#### API (§5.8)
+
+- `GET /api/v1/fetches?user_id=&repo_id=&contains=<sha>&cursor=&limit=`:
+  admin or security officer, else `403`. Items: `repo_id`, `repo`, `user_id`
+  (null when anonymous), `user`, `source_ip` (only when anonymous), `ref`,
+  `commit_sha`, `first_at`, `last_at`, `count`. `contains` needs `repo_id`
+  and lists fetches of a commit containing it.
+- `security_officer` on the user object (read by admins; written by admins;
+  `PUT` full replace as all user fields).
+- Settings `anonymous_fetch`, `anonymous_fetch_refuse_from`,
+  `fetch_retention` through `/api/v1/settings`.
+
+**PRs:**
+1. This section.
+2. #19: `anonymous_fetch` + `anonymous_fetch_refuse_from`, warn line, refuse.
+3. #4a: read-along want parsing (HTTP + SSH), `fetched_commits`.
+4. #4b: security officer flag, `/fetches` page + API with audit, retention
+   sweep, webhook `recipient_count`.
+5. #4c: notify by commit; "may have fetched" fallback.
+6. Hidden-refs notice (small; can move later).
+
+**Later:** a user's own fetches on `/account`; security officer from LDAP /
+OIDC groups; per-repo or per-CIDR exemptions from `refuse`; drop the unused
+`access_events` columns; rejecting wants of a quarantined commit reachable
+from a clean ref (§6.5, still Strategy B).
 
 ## 6. Enforcement & quarantine model (repo + ref)
 
