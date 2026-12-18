@@ -3302,6 +3302,32 @@ func (q *Queries) MarkWindowNotice(ctx context.Context, arg MarkWindowNoticePara
 	return err
 }
 
+const notificationPending = `-- name: NotificationPending :one
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT id FROM verdicts
+    WHERE repo_id = $1 AND ref IS NOT DISTINCT FROM $2 AND decision = 'QUARANTINED'
+    ORDER BY decided_at DESC LIMIT 1
+  ) lv
+  WHERE NOT EXISTS (SELECT 1 FROM notifications n WHERE n.verdict_id = lv.id)
+)::boolean AS pending
+`
+
+type NotificationPendingParams struct {
+	RepoID int64
+	Ref    *string
+}
+
+// Whether the newest QUARANTINED verdict for (repo, ref) still waits for its
+// notification: checked before the recipients are worked out (§5.9), which
+// costs git calls.
+func (q *Queries) NotificationPending(ctx context.Context, arg NotificationPendingParams) (bool, error) {
+	row := q.db.QueryRow(ctx, notificationPending, arg.RepoID, arg.Ref)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const oIDCProviderByID = `-- name: OIDCProviderByID :one
 SELECT id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map, trusted_email_domains, require_mfa, max_signin_age_s, enabled, created_at, updated_at FROM oidc_providers WHERE id = $1
 `

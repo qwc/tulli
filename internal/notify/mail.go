@@ -35,8 +35,9 @@ func (n *MailNotifier) Deliver(ctx context.Context, notice Notice) error {
 	if n.baseFn != nil {
 		base = strings.TrimRight(n.baseFn(), "/")
 	}
-	subject, fetchedBody := renderNotice(notice, base, true)
-	_, ownerBody := renderNotice(notice, base, false)
+	subject, fetchedBody := renderNotice(notice, base, readerFetched)
+	_, mayBody := renderNotice(notice, base, readerMayHave)
+	_, ownerBody := renderNotice(notice, base, readerOwns)
 	var errs []error
 	sent := map[string]bool{} // one mail per address
 	send := func(r core.Recipient, body string) {
@@ -50,7 +51,10 @@ func (n *MailNotifier) Deliver(ctx context.Context, notice Notice) error {
 		}
 	}
 	for _, r := range notice.Recipients {
-		send(r, fetchedBody+"You get this mail because your account fetched this repository.\n")
+		send(r, fetchedBody+"You get this mail because your account fetched it.\n")
+	}
+	for _, r := range notice.MayHave {
+		send(r, mayBody+"You get this mail because your account fetched this repository.\n")
 	}
 	for _, o := range notice.Owners {
 		send(o.Recipient, ownerBody+ownerFooter(o.Teams))
@@ -74,9 +78,19 @@ func ownerFooter(teams []string) string {
 	return "You get this mail because you are in " + noun + " this repository in tulli.\n"
 }
 
-// renderNotice: fetched = the reader fetched the repo (else they own it).
-// The body ends before the reason footer.
-func renderNotice(n Notice, webBase string, fetched bool) (subject, body string) {
+// Who reads a notice mail.
+type reader int
+
+const (
+	readerFetched reader = iota // fetched the quarantined content (spec §5.9)
+	readerMayHave               // fetched the repo before tulli recorded what a fetch took
+	readerOwns                  // owns the repo (§5.7)
+)
+
+// renderNotice renders the mail for one kind of reader. The body ends
+// before the reason footer.
+func renderNotice(n Notice, webBase string, who reader) (subject, body string) {
+	fetched := who != readerOwns
 	what := "the whole repository"
 	short := "repo-wide"
 	if !n.RepoWide {
@@ -86,9 +100,14 @@ func renderNotice(n Notice, webBase string, fetched bool) (subject, body string)
 	// Keep the subject one line even if a ref name were odd.
 	subject = strings.NewReplacer("\r", " ", "\n", " ").Replace("[tulli] quarantined: " + n.Repo + " (" + short + ")")
 	var b strings.Builder
-	if fetched {
-		fmt.Fprintf(&b, "You fetched %s through tulli. tulli has since quarantined %s.\n\n", n.Repo, what)
-	} else {
+	switch who {
+	case readerFetched:
+		// By commit (spec §5.9): the content may have come through another ref.
+		fmt.Fprintf(&b, "You fetched content of %s through tulli that tulli has since quarantined: %s.\n\n", n.Repo, what)
+	case readerMayHave:
+		fmt.Fprintf(&b, "You fetched %s through tulli before tulli recorded what each fetch took,\n"+
+			"so you may have fetched %s, which tulli has since quarantined.\n\n", n.Repo, what)
+	default:
 		fmt.Fprintf(&b, "tulli has quarantined %s of %s.\n\n", what, n.Repo)
 	}
 	if n.Reason != "" {

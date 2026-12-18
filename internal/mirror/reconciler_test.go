@@ -192,8 +192,9 @@ func TestReconcile_NotifiesOncePerQuarantine(t *testing.T) {
 	if n.RepoWide || len(n.Refs) != 1 || n.Refs[0] != "refs/heads/evil" {
 		t.Fatalf("notice scope = %+v", n)
 	}
-	if len(n.Recipients) != 1 || n.Recipients[0].Login != "alice" {
-		t.Fatalf("recipients = %+v, want [alice]", n.Recipients)
+	// Her fetch predates the record of what a fetch took: she may have (§5.9).
+	if len(n.Recipients) != 0 || len(n.MayHave) != 1 || n.MayHave[0].Login != "alice" {
+		t.Fatalf("recipients = %+v, may have = %+v, want alice as may-have", n.Recipients, n.MayHave)
 	}
 
 	// Reconcile again (e.g. the periodic sweep) → no second notice.
@@ -343,8 +344,8 @@ func TestReconcile_NotifiesOwners(t *testing.T) {
 		t.Fatalf("%d notices", len(cap.notices))
 	}
 	n := cap.notices[0]
-	if len(n.Recipients) != 1 || n.Recipients[0].UserID != alice {
-		t.Errorf("fetchers = %+v", n.Recipients)
+	if len(n.MayHave) != 1 || n.MayHave[0].UserID != alice {
+		t.Errorf("fetchers = %+v, may have = %+v", n.Recipients, n.MayHave)
 	}
 	if len(n.Owners) != 1 || n.Owners[0].UserID != bob || n.Owners[0].Teams[0] != "owners" {
 		t.Errorf("owners = %+v, want bob only", n.Owners)

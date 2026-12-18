@@ -8,9 +8,11 @@ package mirror
 import (
 	"context"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
+	"codeberg.org/qwc/tulli/internal/auth"
 	"codeberg.org/qwc/tulli/internal/core"
 	"codeberg.org/qwc/tulli/internal/git"
 	"codeberg.org/qwc/tulli/internal/notify"
@@ -28,6 +30,11 @@ type Store interface {
 	ListRepos(ctx context.Context) ([]core.RepoInfo, error)
 	ResolveVerdict(ctx context.Context, repoID int64) (core.Verdict, error)
 	RecipientsForRepo(ctx context.Context, repoID int64) ([]core.Recipient, error)
+	// What fetches took (spec §5.9), who the user is, and whether a
+	// quarantine still waits for its notification.
+	FetchedCommitsForRepo(ctx context.Context, repoID int64) ([]core.FetchedCommit, error)
+	AccountByID(ctx context.Context, id int64) (auth.Account, bool, error)
+	NotificationPending(ctx context.Context, repoID int64, ref string) (bool, error)
 	RecordNotificationForLatestVerdict(ctx context.Context, repoID int64, ref string, recipients []int64, payloadPath string) (bool, error)
 	// #24 repo removal: tombstoned repos to prune, and the finalizing hard-delete.
 	DeletedRepos(ctx context.Context) ([]core.RepoInfo, error)
@@ -119,40 +126,42 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 	if r.notifier == nil || (!v.RepoBlocked && len(servedRefs(v.HiddenRefs)) == 0) {
 		return
 	}
-	var recipients []core.Recipient
-	if r.fetchRecords == nil || r.fetchRecords() != settings.FetchRecordsOff {
-		var err error
-		if recipients, err = r.store.RecipientsForRepo(ctx, repoID); err != nil {
-			r.log.Error("notify: recipient lookup failed", "repo_id", repoID, "err", err)
+	deliver := func(ref string, repoWide bool, refs []string, reason string) {
+		// Working out who fetched costs git calls: only for a quarantine
+		// that still waits for its notification.
+		pending, err := r.store.NotificationPending(ctx, repoID, ref)
+		if err != nil {
+			r.log.Error("notify: pending check failed", "repo_id", repoID, "ref", ref, "err", err)
 			return
 		}
-	}
-	ids := make([]int64, len(recipients))
-	fetched := map[int64]bool{}
-	for i, rc := range recipients {
-		ids[i] = rc.UserID
-		fetched[rc.UserID] = true
-	}
-	// Owners who did not fetch are told too; a failed lookup only costs the
-	// owner mail, never the fetchers'.
-	var owners []notify.OwnerRecipient
-	if r.owners != nil {
-		_, all, err := r.owners.Recipients(ctx, repoID)
-		if err != nil {
-			r.log.Error("notify: owner lookup failed", "repo_id", repoID, "err", err)
+		if !pending {
+			return
 		}
-		for _, o := range all {
-			if !fetched[o.UserID] {
-				owners = append(owners, o)
-				ids = append(ids, o.UserID)
+		fetched, mayHave := r.fetchers(ctx, repoID, repoPath, ref, repoWide)
+		var ids []int64
+		told := map[int64]bool{}
+		for _, rc := range append(slices.Clone(fetched), mayHave...) {
+			ids = append(ids, rc.UserID)
+			told[rc.UserID] = true
+		}
+		// Owners who are not told as fetchers are told as owners; a failed
+		// lookup only costs the owner mail, never the fetchers'.
+		var owners []notify.OwnerRecipient
+		if r.owners != nil {
+			_, all, err := r.owners.Recipients(ctx, repoID)
+			if err != nil {
+				r.log.Error("notify: owner lookup failed", "repo_id", repoID, "err", err)
+			}
+			for _, o := range all {
+				if !told[o.UserID] {
+					owners = append(owners, o)
+					ids = append(ids, o.UserID)
+				}
 			}
 		}
-	}
-
-	deliver := func(ref string, repoWide bool, refs []string, reason string) {
 		notice := notify.Notice{
 			RepoID: repoID, Repo: repoPath, RepoWide: repoWide, Refs: refs,
-			Reason: reason, Recipients: recipients, Owners: owners, EventID: notify.NewEventID(),
+			Reason: reason, Recipients: fetched, MayHave: mayHave, Owners: owners, EventID: notify.NewEventID(),
 		}
 		inserted, err := r.store.RecordNotificationForLatestVerdict(ctx, repoID, ref, ids, notify.PayloadDescriptor(notice))
 		if err != nil {
@@ -178,6 +187,113 @@ func (r *Reconciler) notifyQuarantine(ctx context.Context, repoID int64, repoPat
 		}
 		deliver(ref, false, []string{ref}, "ref quarantined")
 	}
+}
+
+// fetchers are the people to tell as having fetched a quarantine (spec §5.9):
+//
+//   - repo-wide: everyone with a fetch of the repo on record;
+//   - a ref with findings: whoever fetched a commit that contains a
+//     finding's commit, through any ref;
+//   - a ref without findings (a manual block): whoever fetched that ref.
+//
+// mayHave are people with fetches of the repo from before tulli recorded
+// what a fetch took (access events only): they may have fetched it. With
+// fetch_records = off, nobody.
+func (r *Reconciler) fetchers(ctx context.Context, repoID int64, repoPath, ref string, repoWide bool) (fetched, mayHave []core.Recipient) {
+	if r.fetchRecords != nil && r.fetchRecords() == settings.FetchRecordsOff {
+		return nil, nil
+	}
+	legacy, err := r.store.RecipientsForRepo(ctx, repoID)
+	if err != nil {
+		r.log.Error("notify: recipient lookup failed", "repo_id", repoID, "err", err)
+	}
+	rows, err := r.store.FetchedCommitsForRepo(ctx, repoID)
+	if err != nil {
+		// Without the records, everyone who fetched the repo may have.
+		r.log.Error("notify: fetched commits unreadable", "repo_id", repoID, "err", err)
+		return nil, legacy
+	}
+	recorded, hit := map[int64]bool{}, map[int64]bool{}
+	byCommit := map[string][]int64{}
+	for _, fc := range rows {
+		if fc.UserID == 0 {
+			continue // anonymous: nobody to tell
+		}
+		recorded[fc.UserID] = true
+		byCommit[fc.Commit] = append(byCommit[fc.Commit], fc.UserID)
+		if repoWide {
+			hit[fc.UserID] = true
+		}
+	}
+	if !repoWide {
+		bad := r.findingCommits(ctx, repoID, ref)
+		if len(bad) == 0 {
+			for _, fc := range rows {
+				if fc.UserID != 0 && fc.Ref == ref {
+					hit[fc.UserID] = true
+				}
+			}
+		}
+		for commit, users := range byCommit {
+			if slices.ContainsFunc(users, func(u int64) bool { return !hit[u] }) && r.containsAny(ctx, repoPath, commit, bad) {
+				for _, u := range users {
+					hit[u] = true
+				}
+			}
+		}
+	}
+	ids := make([]int64, 0, len(hit))
+	for u := range hit {
+		ids = append(ids, u)
+	}
+	slices.Sort(ids)
+	for _, u := range ids {
+		a, ok, err := r.store.AccountByID(ctx, u)
+		if err != nil {
+			r.log.Error("notify: account lookup failed", "user_id", u, "err", err)
+			continue
+		}
+		if ok {
+			fetched = append(fetched, core.Recipient{UserID: a.UserID, Login: a.Login, Email: a.Email})
+		}
+	}
+	for _, rc := range legacy {
+		if !recorded[rc.UserID] && !hit[rc.UserID] {
+			mayHave = append(mayHave, rc)
+		}
+	}
+	return fetched, mayHave
+}
+
+// findingCommits are the distinct commits of the findings on ref.
+func (r *Reconciler) findingCommits(ctx context.Context, repoID int64, ref string) []string {
+	fs, err := r.store.FindingsForRef(ctx, repoID, ref)
+	if err != nil {
+		r.log.Error("notify: findings unreadable", "repo_id", repoID, "ref", ref, "err", err)
+		return nil
+	}
+	var out []string
+	for _, f := range fs {
+		if f.Commit != "" && !slices.Contains(out, f.Commit) {
+			out = append(out, f.Commit)
+		}
+	}
+	return out
+}
+
+// containsAny: fetched contains one of the bad commits.
+func (r *Reconciler) containsAny(ctx context.Context, repoPath, fetched string, bad []string) bool {
+	for _, b := range bad {
+		ok, err := git.IsAncestor(ctx, repoPath, b, fetched)
+		if err != nil {
+			r.log.Warn("notify: ancestry check failed", "commit", fetched, "err", err)
+			continue
+		}
+		if ok {
+			return true
+		}
+	}
+	return false
 }
 
 // Sweep is the periodic safety pass (+ boot): for every mirror it recomputes

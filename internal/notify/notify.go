@@ -27,6 +27,9 @@ type Notice struct {
 	Refs       []string
 	Reason     string
 	Recipients []core.Recipient
+	// MayHave: people whose fetches of the repo predate the record of what a
+	// fetch took (spec §5.9); told they may have fetched it.
+	MayHave []core.Recipient
 	// Owners: members of the repo's owning teams who did not fetch it
 	// (spec §5.7); mailed too, never listed as having fetched.
 	Owners []OwnerRecipient
@@ -49,21 +52,30 @@ type LogNotifier struct{ log *slog.Logger }
 func NewLogNotifier(log *slog.Logger) *LogNotifier { return &LogNotifier{log: log} }
 
 func (n *LogNotifier) Deliver(_ context.Context, notice Notice) error {
-	logins := make([]string, 0, len(notice.Recipients))
-	for _, r := range notice.Recipients {
-		logins = append(logins, r.Login)
-	}
 	scope := "repo-wide"
 	if !notice.RepoWide {
 		scope = strings.Join(notice.Refs, ",")
 	}
+	// Who fetched is personal data (spec §5.9): counts at warn, names only at debug.
 	n.log.Warn("QUARANTINE NOTICE",
 		"repo", notice.Repo,
 		"scope", scope,
 		"reason", notice.Reason,
-		"recipients", strings.Join(logins, ","),
-		"recipient_count", len(logins),
+		"fetched_count", len(notice.Recipients),
+		"may_have_count", len(notice.MayHave),
+		"owner_count", len(notice.Owners),
 	)
+	if n.log.Enabled(context.Background(), slog.LevelDebug) {
+		logins := func(rs []core.Recipient) string {
+			out := make([]string, 0, len(rs))
+			for _, r := range rs {
+				out = append(out, r.Login)
+			}
+			return strings.Join(out, ",")
+		}
+		n.log.Debug("quarantine notice recipients", "repo", notice.Repo, "scope", scope,
+			"fetched", logins(notice.Recipients), "may_have", logins(notice.MayHave))
+	}
 	return nil
 }
 

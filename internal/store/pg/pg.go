@@ -425,6 +425,11 @@ func (s *Store) RecipientsForRepo(ctx context.Context, repoID int64) ([]core.Rec
 	return out, nil
 }
 
+// NotificationPending: the newest quarantine of (repo, ref) is not notified yet.
+func (s *Store) NotificationPending(ctx context.Context, repoID int64, ref string) (bool, error) {
+	return s.q.NotificationPending(ctx, sqlc.NotificationPendingParams{RepoID: repoID, Ref: ptr(ref)})
+}
+
 func (s *Store) RecordNotificationForLatestVerdict(ctx context.Context, repoID int64, ref string, recipients []int64, payloadPath string) (bool, error) {
 	if recipients == nil {
 		recipients = []int64{}

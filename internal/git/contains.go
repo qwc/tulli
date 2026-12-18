@@ -3,6 +3,7 @@ package git
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
@@ -33,4 +34,30 @@ func RefsContaining(ctx context.Context, repoPath, commit string) ([]string, err
 		}
 	}
 	return refs, nil
+}
+
+// IsAncestor reports whether commit a is reachable from b (b contains a;
+// a == b counts). An object the mirror does not have is not an error: the
+// answer is no.
+func IsAncestor(ctx context.Context, repoPath, a, b string) (bool, error) {
+	cmd := exec.CommandContext(ctx, "git", "--git-dir", repoPath, "merge-base", "--is-ancestor", a, b)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) {
+		switch {
+		case ee.ExitCode() == 1:
+			return false, nil
+		case strings.Contains(stderr.String(), "Not a valid"): // unknown object
+			return false, nil
+		}
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return false, fmt.Errorf("merge-base --is-ancestor %s %s: %w: %s", a, b, err, strings.TrimSpace(stderr.String()))
 }

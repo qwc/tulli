@@ -282,6 +282,19 @@ SELECT DISTINCT a.user_id, u.name, u.email
 FROM access_events a JOIN users u ON u.id = a.user_id
 WHERE a.repo_id = $1 AND a.user_id IS NOT NULL AND u.deleted_at IS NULL;
 
+-- name: NotificationPending :one
+-- Whether the newest QUARANTINED verdict for (repo, ref) still waits for its
+-- notification: checked before the recipients are worked out (§5.9), which
+-- costs git calls.
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT id FROM verdicts
+    WHERE repo_id = sqlc.arg('repo_id') AND ref IS NOT DISTINCT FROM sqlc.narg('ref') AND decision = 'QUARANTINED'
+    ORDER BY decided_at DESC LIMIT 1
+  ) lv
+  WHERE NOT EXISTS (SELECT 1 FROM notifications n WHERE n.verdict_id = lv.id)
+)::boolean AS pending;
+
 -- name: RecordNotificationForLatestVerdict :one
 -- Idempotently record a notification against the latest verdict for (repo, ref):
 -- inserts only if no notification exists for that verdict yet, so the reconciler

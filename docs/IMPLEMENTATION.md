@@ -1720,3 +1720,25 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   up-to-date fetch not counted, anonymous by IP, repeat counted), Postgres
   `TestPG_FetchedCommits`.
 
+**Notify by commit (spec §5.9, #4c).**
+- `Reconciler.fetchers` works out who to tell per quarantine from
+  `fetched_commits`: repo-wide → everyone on record; a ref with findings →
+  whoever fetched a commit containing a finding's commit, through any ref
+  (`git.IsAncestor`, once per distinct fetched commit; an object the mirror
+  lacks counts as no); a ref without findings (manual block) → whoever
+  fetched that ref. Anonymous rows tell nobody.
+- People with access events of the repo but no fetched commits (fetches
+  from before #4a-2) go into `Notice.MayHave` and get "you may have
+  fetched" wording; `fetch_records = off` tells nobody as a fetcher.
+- `NotificationPending` (both stores) is checked first, so the git calls
+  run once per new quarantine, not on every sweep.
+- Mail: "You fetched content of <repo> … that tulli has since quarantined:
+  <refs>" (it may have come through another ref). The webhook's
+  `recipient_count` counts both groups. The log notifier logs counts at
+  `warn` and the names only at `debug`.
+- Tests: `TestReconcile_NotifiesWhoGotTheCommit` on a real commit graph
+  (secret on a branch, merged into main: the branch fetcher and the main
+  fetcher after the merge are told, main before the merge and the branch
+  before the secret are not; manual block by ref; repo-wide; may-have;
+  anonymous; no rework once notified), mail wording, log notifier.
+

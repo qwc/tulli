@@ -63,3 +63,27 @@ func TestMulti_TriesEveryNotifier(t *testing.T) {
 		t.Error("link rendered without a web URL")
 	}
 }
+
+// Who fetched the content and who may have get different words (spec §5.9);
+// neither mail names anyone else.
+func TestMailNotifier_FetchedAndMayHave(t *testing.T) {
+	cs := &captureSender{}
+	n := NewMailNotifier(cs, "")
+	_ = n.Deliver(context.Background(), Notice{
+		RepoID: 7, Repo: "github.com/acme/lib", Refs: []string{"refs/heads/feature"},
+		Recipients: []core.Recipient{{UserID: 1, Login: "Ann", Email: "ann@corp.example"}},
+		MayHave:    []core.Recipient{{UserID: 2, Login: "Erin", Email: "erin@corp.example"}},
+	})
+	if len(cs.msgs) != 2 {
+		t.Fatalf("sent %d mails", len(cs.msgs))
+	}
+	ann, erin := cs.msgs[0].Text, cs.msgs[1].Text
+	if !strings.Contains(ann, "You fetched content of github.com/acme/lib through tulli that tulli has since quarantined: refs/heads/feature.") ||
+		strings.Contains(ann, "Erin") {
+		t.Errorf("Ann's mail:\n%s", ann)
+	}
+	if !strings.Contains(erin, "before tulli recorded what each fetch took") || !strings.Contains(erin, "may have fetched refs/heads/feature") ||
+		strings.Contains(erin, "Ann") {
+		t.Errorf("Erin's mail:\n%s", erin)
+	}
+}

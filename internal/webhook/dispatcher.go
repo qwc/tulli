@@ -206,7 +206,7 @@ func (d *Dispatcher) Deliver(ctx context.Context, n notify.Notice) error {
 	}
 	ev := QuarantineEvent(n.EventID, QuarantineData{
 		RepoID: n.RepoID, Repo: d.repoName(ctx, n.RepoID, n.Repo), RepoWide: n.RepoWide,
-		Refs: refs, Reason: n.Reason, RecipientCount: len(n.Recipients),
+		Refs: refs, Reason: n.Reason, RecipientCount: len(n.Recipients) + len(n.MayHave),
 	}, d.base(), d.now())
 	_, err := d.emitRepo(ctx, ev, n.RepoID)
 	return err

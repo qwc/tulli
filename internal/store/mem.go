@@ -832,6 +832,19 @@ func (m *Mem) RecipientsForRepo(_ context.Context, repoID int64) ([]core.Recipie
 	return out, nil
 }
 
+// NotificationPending: the newest quarantine of (repo, ref) is not notified yet.
+func (m *Mem) NotificationPending(_ context.Context, repoID int64, ref string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rows := m.verdicts[repoID]
+	for i := len(rows) - 1; i >= 0; i-- {
+		if rows[i].ref == ref && rows[i].decision == "QUARANTINED" {
+			return !m.notified[rows[i].id], nil
+		}
+	}
+	return false, nil
+}
+
 func (m *Mem) RecordNotificationForLatestVerdict(_ context.Context, repoID int64, ref string, _ []int64, _ string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
