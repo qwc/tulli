@@ -25,7 +25,11 @@ type teamJSON struct {
 	SyncedMembers []syncedJSON `json:"synced_members"`
 	CreatedAt     time.Time    `json:"created_at"`
 	UpdatedAt     time.Time    `json:"updated_at"`
+	ManagedBy     string       `json:"managed_by"`
 }
+
+func (t *teamJSON) managedKey() string     { return idKey(t.ID) }
+func (t *teamJSON) setManagedBy(by string) { t.ManagedBy = by }
 
 type syncedJSON struct {
 	UserID int64  `json:"user_id"`
@@ -51,6 +55,7 @@ type teamReq struct {
 	Members     []int64  `json:"members"`
 	LDAPGroups  []string `json:"ldap_groups"`
 	OIDCGroups  []string `json:"oidc_groups"`
+	ManagedBy   *string  `json:"managed_by"`
 }
 
 func (r teamReq) team(id int64) access.Team {
@@ -72,16 +77,22 @@ type ruleJSON struct {
 	Role      access.Role `json:"role"`
 	CreatedAt time.Time   `json:"created_at"`
 	UpdatedAt time.Time   `json:"updated_at"`
+	ManagedBy string      `json:"managed_by"`
 }
 
+func (r *ruleJSON) managedKey() string     { return idKey(r.ID) }
+func (r *ruleJSON) setManagedBy(by string) { r.ManagedBy = by }
+
 func ruleJSONOf(r access.Rule) ruleJSON {
-	return ruleJSON{r.ID, r.TeamID, r.Pattern, r.Role, r.CreatedAt.UTC(), r.UpdatedAt.UTC()}
+	return ruleJSON{ID: r.ID, TeamID: r.TeamID, Pattern: r.Pattern, Role: r.Role,
+		CreatedAt: r.CreatedAt.UTC(), UpdatedAt: r.UpdatedAt.UTC()}
 }
 
 type ruleReq struct {
-	TeamID  int64       `json:"team_id"`
-	Pattern string      `json:"pattern"`
-	Role    access.Role `json:"role"`
+	TeamID    int64       `json:"team_id"`
+	Pattern   string      `json:"pattern"`
+	Role      access.Role `json:"role"`
+	ManagedBy *string     `json:"managed_by"`
 }
 
 // saveTeam validates and stores a team (id 0 = create), audited.
@@ -126,6 +137,7 @@ func (s *Server) deleteTeam(r *http.Request, me auth.Identity, id int64) (bool, 
 	if err != nil || !done {
 		return false, err
 	}
+	s.forgetManaged(r.Context(), kindTeam, idKey(id))
 	s.audit(r, "team-delete", "success", me.Login, me.UserID, "tulli.team.id", id, "tulli.team.name", t.Name)
 	return true, nil
 }
@@ -171,6 +183,7 @@ func (s *Server) deleteRule(r *http.Request, me auth.Identity, id int64) (bool, 
 	if err != nil || !done {
 		return false, err
 	}
+	s.forgetManaged(r.Context(), kindRepoRule, idKey(id))
 	s.audit(r, "repo-rule-delete", "success", me.Login, me.UserID, "tulli.repo_rule.id", id, "tulli.team.id", rl.TeamID,
 		"tulli.repo_rule.pattern", rl.Pattern)
 	return true, nil
@@ -188,12 +201,16 @@ func (s *Server) apiTeamsList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 	for i, t := range list {
 		out[i] = teamJSONOf(t)
 	}
+	if err := markList(r.Context(), s, kindTeam, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list teams failed")
+		return
+	}
 	writeList(w, out)
 }
 
 func (s *Server) apiTeamCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req teamReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	t, code, err := s.saveTeam(r, me, req.team(0))
@@ -201,7 +218,7 @@ func (s *Server) apiTeamCreate(w http.ResponseWriter, r *http.Request, me auth.I
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, teamJSONOf(t))
+	s.writeManaged(w, r, http.StatusCreated, kindTeam, req.ManagedBy, ptr(teamJSONOf(t)))
 }
 
 func (s *Server) apiTeamGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -218,7 +235,7 @@ func (s *Server) apiTeamGet(w http.ResponseWriter, r *http.Request, _ auth.Ident
 		writeErr(w, http.StatusNotFound, "no such team")
 		return
 	}
-	writeJSON(w, http.StatusOK, teamJSONOf(t))
+	s.writeManaged(w, r, http.StatusOK, kindTeam, nil, ptr(teamJSONOf(t)))
 }
 
 func (s *Server) apiTeamPut(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -227,7 +244,7 @@ func (s *Server) apiTeamPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	var req teamReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	t, code, err := s.saveTeam(r, me, req.team(id))
@@ -235,7 +252,7 @@ func (s *Server) apiTeamPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, teamJSONOf(t))
+	s.writeManaged(w, r, http.StatusOK, kindTeam, req.ManagedBy, ptr(teamJSONOf(t)))
 }
 
 func (s *Server) apiTeamDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -268,12 +285,16 @@ func (s *Server) apiRulesList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 			out = append(out, ruleJSONOf(rl))
 		}
 	}
+	if err := markList(r.Context(), s, kindRepoRule, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list repo rules failed")
+		return
+	}
 	writeList(w, out)
 }
 
 func (s *Server) apiRuleCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req ruleReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	rl, code, err := s.saveRule(r, me, access.Rule{TeamID: req.TeamID, Pattern: req.Pattern, Role: req.Role})
@@ -281,7 +302,7 @@ func (s *Server) apiRuleCreate(w http.ResponseWriter, r *http.Request, me auth.I
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, ruleJSONOf(rl))
+	s.writeManaged(w, r, http.StatusCreated, kindRepoRule, req.ManagedBy, ptr(ruleJSONOf(rl)))
 }
 
 func (s *Server) apiRuleGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -298,7 +319,7 @@ func (s *Server) apiRuleGet(w http.ResponseWriter, r *http.Request, _ auth.Ident
 		writeErr(w, http.StatusNotFound, "no such repo rule")
 		return
 	}
-	writeJSON(w, http.StatusOK, ruleJSONOf(rl))
+	s.writeManaged(w, r, http.StatusOK, kindRepoRule, nil, ptr(ruleJSONOf(rl)))
 }
 
 func (s *Server) apiRulePut(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -307,7 +328,7 @@ func (s *Server) apiRulePut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	var req ruleReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	rl, code, err := s.saveRule(r, me, access.Rule{ID: id, TeamID: req.TeamID, Pattern: req.Pattern, Role: req.Role})
@@ -315,7 +336,7 @@ func (s *Server) apiRulePut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, ruleJSONOf(rl))
+	s.writeManaged(w, r, http.StatusOK, kindRepoRule, req.ManagedBy, ptr(ruleJSONOf(rl)))
 }
 
 func (s *Server) apiRuleDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

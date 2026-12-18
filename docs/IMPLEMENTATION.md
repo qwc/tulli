@@ -1799,3 +1799,22 @@ prefix, add the nginx block. One afternoon, whenever the instance lands.
   (case ignored), filtered before paging; no match is an empty list.
 - Tests: `TestAPI_RobotTokenAndKeyByID`, `TestAPI_LookupFilters`.
 
+**Managed objects (spec §5.10, #50).**
+- Migration 00037 `managed_objects (kind, object_key, managed_by)`; store
+  methods `ManagedBy`, `ManagedOfKind`, `SetManagedBy` (Mem and Postgres).
+- `internal/web/managed.go`: kinds, `checkManagedBy`, `writeManaged` (stores
+  a request's `managed_by`, fills the response), `markList`, `forgetManaged`
+  (called by every delete and by a setting reset), the UI guard
+  `unlessManaged` (403 "Managed by …", fails closed) and `release`.
+- `managed_by` on users, robots, teams, repo rules, webhooks, OIDC
+  providers, AI reviewers, AI waive rules, settings and waivers (also in the
+  repo detail); accepted on create and `PUT` (omitted keeps it, `""`
+  releases).
+- Release: `POST /api/v1/managed/{kind}/{key}/release`, form route
+  `POST /managed/{kind}/{key}/release` (back to `return`), `tullictl
+  release`; audited as `managed.release` with kind, key, the tool and
+  `event.reason`.
+- Tests: `TestManaged_APIRoundTrip` (every kind), `TestManaged_BadValue`,
+  `TestManaged_UIRefused` (all 27 guarded routes refused and nothing changed;
+  token revoke still allowed; API writes), `TestManaged_Release`,
+  `TestManaged_DeleteClears`, `TestPG_ManagedObjects`.

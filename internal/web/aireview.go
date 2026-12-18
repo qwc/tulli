@@ -45,7 +45,12 @@ type aiReviewerJSON struct {
 	Enabled       bool      `json:"enabled"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// ManagedBy (spec §5.10): on write, omitted keeps it and "" releases.
+	ManagedBy *string `json:"managed_by"`
 }
+
+func (j *aiReviewerJSON) managedKey() string     { return idKey(j.ID) }
+func (j *aiReviewerJSON) setManagedBy(by string) { j.ManagedBy = &by }
 
 func toAIReviewerJSON(r aireview.Reviewer) aiReviewerJSON {
 	return aiReviewerJSON{ID: r.ID, Name: r.Name, Provider: r.Provider, Model: r.Model, BaseURL: r.BaseURL,
@@ -149,6 +154,10 @@ func (s *Server) apiAIReviewersList(w http.ResponseWriter, r *http.Request, _ au
 	for i, rv := range list {
 		out[i] = toAIReviewerJSON(rv)
 	}
+	if err := markList(r.Context(), s, kindAIReviewer, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list AI reviewers failed")
+		return
+	}
 	writeList(w, out)
 }
 
@@ -174,7 +183,7 @@ func (s *Server) apiAIReviewerGet(w http.ResponseWriter, r *http.Request, _ auth
 		return
 	}
 	if rv, ok := s.aiReviewerFromPath(w, r); ok {
-		writeJSON(w, http.StatusOK, toAIReviewerJSON(rv))
+		s.writeManaged(w, r, http.StatusOK, kindAIReviewer, nil, ptr(toAIReviewerJSON(rv)))
 	}
 }
 
@@ -183,7 +192,7 @@ func (s *Server) apiAIReviewerCreate(w http.ResponseWriter, r *http.Request, me 
 		return
 	}
 	var req aiReviewerJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	saved, code, err := s.saveAIReviewer(r, me, req.reviewer(0))
@@ -192,7 +201,7 @@ func (s *Server) apiAIReviewerCreate(w http.ResponseWriter, r *http.Request, me 
 		return
 	}
 	w.Header().Set("Location", "/api/v1/ai-reviewers/"+strconv.FormatInt(saved.ID, 10))
-	writeJSON(w, http.StatusCreated, toAIReviewerJSON(saved))
+	s.writeManaged(w, r, http.StatusCreated, kindAIReviewer, req.ManagedBy, ptr(toAIReviewerJSON(saved)))
 }
 
 // apiAIReviewerPut replaces a reviewer: every field is taken from the body.
@@ -205,7 +214,7 @@ func (s *Server) apiAIReviewerPut(w http.ResponseWriter, r *http.Request, me aut
 		return
 	}
 	var req aiReviewerJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if req.ID != 0 && req.ID != id {
@@ -217,7 +226,7 @@ func (s *Server) apiAIReviewerPut(w http.ResponseWriter, r *http.Request, me aut
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAIReviewerJSON(saved))
+	s.writeManaged(w, r, http.StatusOK, kindAIReviewer, req.ManagedBy, ptr(toAIReviewerJSON(saved)))
 }
 
 func (s *Server) apiAIReviewerDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -237,6 +246,7 @@ func (s *Server) apiAIReviewerDelete(w http.ResponseWriter, r *http.Request, me 
 		writeErr(w, http.StatusNotFound, "no such AI reviewer")
 		return
 	}
+	s.forgetManaged(r.Context(), kindAIReviewer, idKey(id))
 	s.audit(r, "ai-reviewer-delete", "success", me.Login, me.UserID, "tulli.ai.reviewer.id", id)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -476,6 +486,7 @@ func (s *Server) aiReviewerDelete(w http.ResponseWriter, r *http.Request, me aut
 		return
 	}
 	if done {
+		s.forgetManaged(r.Context(), kindAIReviewer, idKey(id))
 		s.audit(r, "ai-reviewer-delete", "success", me.Login, me.UserID, "tulli.ai.reviewer.id", id)
 	}
 	http.Redirect(w, r, "/ai-reviewers", http.StatusSeeOther)

@@ -79,6 +79,7 @@ func (s *Server) resetSetting(r *http.Request, me auth.Identity, key string) (se
 		s.log.Error("reset setting failed", "setting", key, "err", err)
 		return v, http.StatusInternalServerError, errors.New("resetting the setting failed")
 	}
+	s.forgetManaged(r.Context(), kindSetting, key)
 	if ch.Changed {
 		s.audit(r, "setting-reset", "success", me.Login, me.UserID, "tulli.setting.key", key,
 			"tulli.setting.old", compactJSON(ch.Old), "tulli.setting.new", compactJSON(ch.New))
@@ -88,13 +89,32 @@ func (s *Server) resetSetting(r *http.Request, me auth.Identity, key string) (se
 
 // --- JSON API ---
 
+// settingJSON is a setting as the API shows it, with managed_by (spec §5.10;
+// set only on a stored value, and a reset clears it).
+type settingJSON struct {
+	settings.View
+	ManagedBy string `json:"managed_by"`
+}
+
+func (j *settingJSON) managedKey() string     { return j.Key }
+func (j *settingJSON) setManagedBy(by string) { j.ManagedBy = by }
+
 func (s *Server) apiSettingsList(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
 	a, ok := s.settingsAdmin()
 	if !ok {
 		writeErr(w, http.StatusServiceUnavailable, "runtime settings are not enabled in this process")
 		return
 	}
-	writeList(w, a.Views())
+	views := a.Views()
+	out := make([]settingJSON, len(views))
+	for i, v := range views {
+		out[i] = settingJSON{View: v}
+	}
+	if err := markList(r.Context(), s, kindSetting, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list settings failed")
+		return
+	}
+	writeList(w, out)
 }
 
 func (s *Server) apiSettingGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -108,14 +128,15 @@ func (s *Server) apiSettingGet(w http.ResponseWriter, r *http.Request, _ auth.Id
 		writeErr(w, http.StatusNotFound, "no such setting")
 		return
 	}
-	writeJSON(w, http.StatusOK, v)
+	s.writeManaged(w, r, http.StatusOK, kindSetting, nil, &settingJSON{View: v})
 }
 
 func (s *Server) apiSettingPut(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req struct {
-		Value json.RawMessage `json:"value"`
+		Value     json.RawMessage `json:"value"`
+		ManagedBy *string         `json:"managed_by"` // spec §5.10: omitted keeps it, "" releases
 	}
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if len(req.Value) == 0 || string(req.Value) == "null" {
@@ -127,7 +148,7 @@ func (s *Server) apiSettingPut(w http.ResponseWriter, r *http.Request, me auth.I
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, v)
+	s.writeManaged(w, r, http.StatusOK, kindSetting, req.ManagedBy, &settingJSON{View: v})
 }
 
 func (s *Server) apiSettingDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

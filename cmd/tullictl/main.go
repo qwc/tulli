@@ -209,6 +209,11 @@ func main() {
 		err = c.get("/api/v1/account/fetches")
 	case "fetches-purge":
 		err = c.post("/api/v1/fetches/purge", nil)
+	case "release":
+		err = needN(args, 3, "release <kind> <id-or-key> <reason...>", func() error {
+			return c.post("/api/v1/managed/"+url.PathEscape(args[0])+"/"+url.PathEscape(args[1])+"/release",
+				map[string]any{"reason": strings.Join(args[2:], " ")})
+		})
 	case "triage-decide":
 		err = needN(args, 2, "triage-decide <triageID> <accept|dismiss|quarantine> [note...]", func() error {
 			return c.post("/api/v1/triage/"+args[0], map[string]any{"decision": args[1], "note": strings.Join(args[2:], " ")})
@@ -733,6 +738,8 @@ tullictl — client for the tulli web API (set TULLI_URL, TULLI_TOKEN)
                                                  fetch_records = investigate; audited and mailed to fetch_read_notify)
   fetches-purge                                  (admin: delete fetch records past fetch_retention now)
   my-fetches                                     (what tulli keeps about your own fetches)
+  release <kind> <id-or-key> <reason...>         (free an object from Terraform; kind: user team repo_rule
+                                                  webhook oidc_provider ai_reviewer ai_waive_rule setting override)
   override-rm   <repoID> <overrideID>            (remove a waiver: the findings block again)
   update-approve     <repoID> <updateID> <reason...>   (release a held tag move)
   update-reject      <repoID> <updateID> <reason...>

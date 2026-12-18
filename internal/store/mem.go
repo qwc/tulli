@@ -25,9 +25,10 @@ import (
 type Mem struct {
 	ownChecks  map[int64][]core.OwnCheck // own-CVE checks by repo (§8.10)
 	mu         sync.Mutex
-	repos      map[string]int64 // upstream_url -> id
-	paths      map[int64]string // repo_id -> mirror_path
-	deleted    map[int64]bool   // repo_id -> tombstoned (#24, removal requested)
+	managed    map[string]map[string]string // kind -> key -> managed_by (§5.10)
+	repos      map[string]int64             // upstream_url -> id
+	paths      map[int64]string             // repo_id -> mirror_path
+	deleted    map[int64]bool               // repo_id -> tombstoned (#24, removal requested)
 	next       int64
 	nextScan   int64
 	scans      []memScan // completed scans, oldest first (#37 backfill)

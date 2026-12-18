@@ -46,6 +46,7 @@ tags:
   - name: sign-in
   - name: ai
   - name: webhooks
+  - name: managed
   - name: meta
 
 paths:
@@ -135,6 +136,7 @@ paths:
                 fingerprint: {type: string}
                 leak_id: {type: string, description: 'The secret itself: every finding of it. Exactly one of fingerprint and leak_id.'}
                 reason: {type: string}
+                managed_by: {type: string, description: 'The tool that manages this waiver (spec §5.10).'}
       responses:
         "202": {description: The waiver., content: {application/json: {schema: {$ref: '#/components/schemas/Override'}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -389,6 +391,7 @@ paths:
                 kind: {type: string, enum: [human, robot]}
                 description: {type: string, description: Robots only.}
                 confirm_admin: {type: boolean, description: An admin robot needs it.}
+                managed_by: {type: string, description: 'The tool that manages it (spec §5.10).'}
       responses:
         "201":
           description: The person; for a robot, its id (read it under /robots).
@@ -426,6 +429,7 @@ paths:
                 role: {$ref: '#/components/schemas/Role'}
                 disabled: {type: boolean}
                 security_officer: {type: boolean, description: "May look up fetch records with fetch_records = investigate (spec §5.9), whatever the role."}
+                managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
       responses:
         "200": {description: The person., content: {application/json: {schema: {$ref: '#/components/schemas/User'}}}}
         default: {$ref: '#/components/responses/Problem'}
@@ -928,13 +932,46 @@ paths:
         required: true
         content:
           application/json:
-            schema: {type: object, additionalProperties: false, required: [value], properties: {value: {description: The value; its type depends on the setting.}}}
+            schema:
+              type: object
+              additionalProperties: false
+              required: [value]
+              properties:
+                value: {description: The value; its type depends on the setting.}
+                managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10). A reset clears it.'}
       responses:
         "200": {description: The setting., content: {application/json: {schema: {$ref: '#/components/schemas/Setting'}}}}
         default: {$ref: '#/components/responses/Problem'}
     delete:
       tags: [settings]
       summary: Drop the stored value; the env value or default applies again (admin)
+      responses:
+        "204": {$ref: '#/components/responses/NoContent'}
+        default: {$ref: '#/components/responses/Problem'}
+
+  # --- managed objects ---
+
+  /api/v1/managed/{kind}/{key}/release:
+    parameters:
+      - name: kind
+        in: path
+        required: true
+        schema: {type: string, enum: [user, team, repo_rule, webhook, oidc_provider, ai_reviewer, ai_waive_rule, setting, override]}
+      - {name: key, in: path, required: true, description: 'The object id, or the setting key.', schema: {type: string}}
+    post:
+      tags: [managed]
+      summary: Release an object from the tool that manages it, so the UI may change it again (admin, audited)
+      description: 404 when the object is not managed. Robots are kind user.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [reason]
+              properties:
+                reason: {type: string, minLength: 3, maxLength: 500}
       responses:
         "204": {$ref: '#/components/responses/NoContent'}
         default: {$ref: '#/components/responses/Problem'}
@@ -1225,6 +1262,7 @@ components:
               role: {$ref: '#/components/schemas/Role'}
               disabled: {type: boolean}
               confirm_admin: {type: boolean, description: An admin robot needs it.}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     Team:
       required: true
       content:
@@ -1239,6 +1277,7 @@ components:
               members: {type: array, items: {type: integer}, description: Hand-added user ids.}
               ldap_groups: {type: array, items: {type: string}}
               oidc_groups: {type: array, items: {type: string}}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     RepoRule:
       required: true
       content:
@@ -1251,6 +1290,7 @@ components:
               team_id: {type: integer}
               pattern: {type: string, description: 'host/path with * and ** as whole segments, e.g. github.com/acme/**.'}
               role: {type: string, enum: [reviewer, watcher]}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     OIDCProvider:
       required: true
       content:
@@ -1276,6 +1316,7 @@ components:
               require_mfa: {type: boolean}
               max_signin_age: {type: string, description: 'A Go duration; default 720h; 0 turns the window off.'}
               enabled: {type: boolean, description: Default true.}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     AIReviewer:
       required: true
       content:
@@ -1294,6 +1335,7 @@ components:
               prompt: {type: string}
               daily_budget: {type: integer}
               enabled: {type: boolean}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     AIWaiveRule:
       required: true
       content:
@@ -1310,6 +1352,7 @@ components:
               min_confidence: {type: number}
               daily_limit: {type: integer}
               enabled: {type: boolean}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
     Webhook:
       required: true
       content:
@@ -1328,6 +1371,7 @@ components:
               secret_ref: {type: string}
               enabled: {type: boolean, description: Default true.}
               teams: {type: array, items: {type: integer}}
+              managed_by: {type: string, description: 'Omitted keeps it; "" releases (spec §5.10).'}
 
   responses:
     Problem:
@@ -1630,7 +1674,7 @@ components:
     Override:
       type: object
       additionalProperties: false
-      required: [id, ref, leak_id, fingerprint, reason, actor, created_at, ai, auto_waiver_id]
+      required: [id, ref, leak_id, fingerprint, reason, actor, created_at, ai, auto_waiver_id, managed_by]
       properties:
         id: {type: integer}
         ref: {type: string, description: '"" = repo-wide.'}
@@ -1641,6 +1685,7 @@ components:
         created_at: {$ref: '#/components/schemas/Time'}
         ai: {type: boolean, description: An auto-waive rule wrote it.}
         auto_waiver_id: {type: [integer, "null"]}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     OverrideList:
       type: object
       additionalProperties: false
@@ -1773,7 +1818,7 @@ components:
     User:
       type: object
       additionalProperties: false
-      required: [id, name, email, role, source, disabled, disabled_reason, security_officer]
+      required: [id, name, email, role, source, disabled, disabled_reason, security_officer, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -1783,6 +1828,7 @@ components:
         disabled: {type: boolean}
         disabled_reason: {type: [string, "null"], enum: [admin, directory, stale, null]}
         security_officer: {type: boolean}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     Fetch:
       type: object
       additionalProperties: false
@@ -1908,7 +1954,7 @@ components:
     Robot:
       type: object
       additionalProperties: false
-      required: [id, name, description, role, disabled, disabled_reason, created_at, last_used_at, live_tokens, keys]
+      required: [id, name, description, role, disabled, disabled_reason, created_at, last_used_at, live_tokens, keys, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -1920,6 +1966,7 @@ components:
         last_used_at: {$ref: '#/components/schemas/TimeOrNull'}
         live_tokens: {type: integer}
         keys: {type: integer}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     RobotList:
       type: object
       additionalProperties: false
@@ -1933,7 +1980,7 @@ components:
     Team:
       type: object
       additionalProperties: false
-      required: [id, name, description, members, ldap_groups, oidc_groups, synced_members, created_at, updated_at]
+      required: [id, name, description, members, ldap_groups, oidc_groups, synced_members, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -1946,6 +1993,7 @@ components:
           items: {type: object, additionalProperties: false, required: [user_id, source], properties: {user_id: {type: integer}, source: {type: string}}}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     TeamList:
       type: object
       additionalProperties: false
@@ -1956,7 +2004,7 @@ components:
     RepoRule:
       type: object
       additionalProperties: false
-      required: [id, team_id, pattern, role, created_at, updated_at]
+      required: [id, team_id, pattern, role, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         team_id: {type: integer}
@@ -1964,6 +2012,7 @@ components:
         role: {type: string, enum: [reviewer, watcher]}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     RepoRuleList:
       type: object
       additionalProperties: false
@@ -1977,7 +2026,7 @@ components:
     Setting:
       type: object
       additionalProperties: false
-      required: [key, value, source, env_value, default, env, updated_by, updated_at, invalid]
+      required: [key, value, source, env_value, default, env, updated_by, updated_at, invalid, managed_by]
       properties:
         key: {type: string}
         value: {description: The effective value.}
@@ -1988,6 +2037,7 @@ components:
         updated_by: {type: string}
         updated_at: {$ref: '#/components/schemas/TimeOrNull'}
         invalid: {type: string, description: Why a stored value is ignored ("" = it is not).}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     SettingList:
       type: object
       additionalProperties: false
@@ -2002,7 +2052,7 @@ components:
       type: object
       additionalProperties: false
       required: [id, slug, name, type, issuer, tenant_id, client_id, secret_ref, scopes, groups_claim, allowed, role_map,
-        trusted_email_domains, require_mfa, max_signin_age, enabled, callback_url, secret_status, linked_accounts, created_at, updated_at]
+        trusted_email_domains, require_mfa, max_signin_age, enabled, callback_url, secret_status, linked_accounts, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         slug: {type: string}
@@ -2025,6 +2075,7 @@ components:
         linked_accounts: {type: integer}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     OIDCProviderList:
       type: object
       additionalProperties: false
@@ -2038,7 +2089,7 @@ components:
     AIReviewer:
       type: object
       additionalProperties: false
-      required: [id, name, provider, model, base_url, secret_ref, prompt, prompt_version, daily_budget, enabled, created_at, updated_at]
+      required: [id, name, provider, model, base_url, secret_ref, prompt, prompt_version, daily_budget, enabled, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -2052,6 +2103,7 @@ components:
         enabled: {type: boolean}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     AIReviewerList:
       type: object
       additionalProperties: false
@@ -2088,7 +2140,7 @@ components:
     AIWaiveRule:
       type: object
       additionalProperties: false
-      required: [id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at]
+      required: [id, name, rule_ids, path_classes, min_confidence, daily_limit, enabled, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -2099,6 +2151,7 @@ components:
         enabled: {type: boolean}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     AIWaiveRuleList:
       type: object
       additionalProperties: false
@@ -2136,7 +2189,7 @@ components:
     Webhook:
       type: object
       additionalProperties: false
-      required: [id, name, format, url, target, events, secret_ref, enabled, teams, created_at, updated_at]
+      required: [id, name, format, url, target, events, secret_ref, enabled, teams, created_at, updated_at, managed_by]
       properties:
         id: {type: integer}
         name: {type: string}
@@ -2149,6 +2202,7 @@ components:
         teams: {type: array, items: {type: integer}, description: 'quarantine and triage.pending only for repos these teams own; [] = every repo.'}
         created_at: {$ref: '#/components/schemas/Time'}
         updated_at: {$ref: '#/components/schemas/Time'}
+        managed_by: {type: string, description: 'The tool that manages it, e.g. terraform; "" = none (spec §5.10).'}
     WebhookList:
       type: object
       additionalProperties: false

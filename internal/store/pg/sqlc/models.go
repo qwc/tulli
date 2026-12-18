@@ -152,6 +152,13 @@ type Finding struct {
 	Shape       *string
 }
 
+type ManagedObject struct {
+	Kind      string
+	ObjectKey string
+	ManagedBy string
+	UpdatedAt pgtype.Timestamptz
+}
+
 type ManualBlock struct {
 	ID        int64
 	RepoID    int64

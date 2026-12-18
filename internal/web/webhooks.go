@@ -53,7 +53,12 @@ type webhookJSON struct {
 	Teams     []int64   `json:"teams"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+	// ManagedBy (spec §5.10): on write, omitted keeps it and "" releases.
+	ManagedBy *string `json:"managed_by"`
 }
+
+func (j *webhookJSON) managedKey() string     { return idKey(j.ID) }
+func (j *webhookJSON) setManagedBy(by string) { j.ManagedBy = &by }
 
 func toWebhookJSON(h webhook.Webhook) webhookJSON {
 	on := h.Enabled
@@ -152,6 +157,7 @@ func (s *Server) saveWebhook(r *http.Request, me auth.Identity, h webhook.Webhoo
 func (s *Server) deleteWebhook(r *http.Request, me auth.Identity, id int64) (bool, error) {
 	ok, err := s.store.DeleteWebhook(r.Context(), id)
 	if err == nil && ok {
+		s.forgetManaged(r.Context(), kindWebhook, idKey(id))
 		s.audit(r, "webhook-delete", "success", me.Login, me.UserID, "webhook.id", id)
 	}
 	return ok, err
@@ -188,6 +194,10 @@ func (s *Server) apiWebhooksList(w http.ResponseWriter, r *http.Request, _ auth.
 	for i, h := range list {
 		out[i] = toWebhookJSON(h)
 	}
+	if err := markList(r.Context(), s, kindWebhook, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list webhooks failed")
+		return
+	}
 	writeList(w, out)
 }
 
@@ -205,12 +215,12 @@ func (s *Server) apiWebhookGet(w http.ResponseWriter, r *http.Request, _ auth.Id
 		writeErr(w, http.StatusNotFound, "no such webhook")
 		return
 	}
-	writeJSON(w, http.StatusOK, toWebhookJSON(h))
+	s.writeManaged(w, r, http.StatusOK, kindWebhook, nil, ptr(toWebhookJSON(h)))
 }
 
 func (s *Server) apiWebhookCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req webhookJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	saved, code, err := s.saveWebhook(r, me, req.webhook(0))
@@ -219,7 +229,7 @@ func (s *Server) apiWebhookCreate(w http.ResponseWriter, r *http.Request, me aut
 		return
 	}
 	w.Header().Set("Location", "/api/v1/webhooks/"+strconv.FormatInt(saved.ID, 10))
-	writeJSON(w, http.StatusCreated, toWebhookJSON(saved))
+	s.writeManaged(w, r, http.StatusCreated, kindWebhook, req.ManagedBy, ptr(toWebhookJSON(saved)))
 }
 
 // apiWebhookPut replaces a webhook: every field is taken from the body, and an
@@ -230,7 +240,7 @@ func (s *Server) apiWebhookPut(w http.ResponseWriter, r *http.Request, me auth.I
 		return
 	}
 	var req webhookJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if req.ID != 0 && req.ID != id {
@@ -242,7 +252,7 @@ func (s *Server) apiWebhookPut(w http.ResponseWriter, r *http.Request, me auth.I
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toWebhookJSON(saved))
+	s.writeManaged(w, r, http.StatusOK, kindWebhook, req.ManagedBy, ptr(toWebhookJSON(saved)))
 }
 
 func (s *Server) apiWebhookDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

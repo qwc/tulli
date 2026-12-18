@@ -97,6 +97,8 @@ type Store interface {
 	auth.AccountStore
 	// Scoped tokens (§5.1), see tokens.go.
 	auth.TokenStore
+	// Managed objects (§5.10), see managed.go.
+	ManagedStore
 	// Webhooks (§5.2), see webhooks.go.
 	webhook.Store
 	// Sign-in providers (§5.4), see oidc_providers.go.
@@ -299,6 +301,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingGet))
 	mux.HandleFunc("PUT /api/v1/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingPut))
 	mux.HandleFunc("DELETE /api/v1/settings/{key}", s.guard(auth.RoleAdmin, s.apiSettingDelete))
+	mux.HandleFunc("POST /api/v1/managed/{kind}/{key}/release", s.guard(auth.RoleAdmin, s.apiRelease))
 	mux.HandleFunc("GET /api/v1/oidc-providers", s.guard(auth.RoleAdmin, s.apiOIDCProvidersList))
 	mux.HandleFunc("POST /api/v1/oidc-providers", s.guard(auth.RoleAdmin, s.apiOIDCProviderCreate))
 	mux.HandleFunc("GET /api/v1/oidc-providers/{id}", s.guard(auth.RoleAdmin, s.apiOIDCProviderGet))
@@ -342,7 +345,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /repos/{id}/block", s.guardRepoHTML(s.htmlBlock))
 	mux.HandleFunc("POST /repos/{id}/unblock", s.guardRepoHTML(s.htmlUnblock))
 	mux.HandleFunc("POST /repos/{id}/overrides", s.guardRepoHTML(s.htmlOverride))
-	mux.HandleFunc("POST /repos/{id}/overrides/{override}/delete", s.guardRepoHTML(s.htmlDeleteOverride))
+	mux.HandleFunc("POST /repos/{id}/overrides/{override}/delete", s.guardRepoHTML(s.unlessManaged(kindOverride, "override", s.htmlDeleteOverride)))
 	mux.HandleFunc("POST /repos/{id}/delete", s.guardHTML(auth.RoleAdmin, s.htmlDelete))
 	mux.HandleFunc("POST /repos/{id}/refresh", s.guardRepoHTML(s.htmlRefresh))
 	mux.HandleFunc("POST /repos/{id}/rescan", s.guardRepoHTML(s.htmlRescan))
@@ -382,12 +385,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /account/tokens", s.guardHTML(auth.RoleViewer, s.tokensCreate(false)))
 	mux.HandleFunc("POST /account/tokens/{tid}/revoke", s.guardHTML(auth.RoleViewer, s.tokensRevoke(false)))
 	mux.HandleFunc("POST /users/{id}/keys", s.guardHTML(auth.RoleAdmin, s.usersAddKey))
-	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.usersUpdateProfile))
+	mux.HandleFunc("POST /users/{id}/profile", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.usersUpdateProfile)))
 	mux.HandleFunc("POST /users/{id}/password-link", s.guardHTML(auth.RoleAdmin, s.usersPasswordLink))
-	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(true)))
-	mux.HandleFunc("POST /users/{id}/delete", s.guardHTML(auth.RoleAdmin, s.usersDelete))
-	mux.HandleFunc("POST /users/{id}/security-officer", s.guardHTML(auth.RoleAdmin, s.usersSecurityOfficer))
-	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.usersSetDisabled(false)))
+	mux.HandleFunc("POST /users/{id}/disable", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.usersSetDisabled(true))))
+	mux.HandleFunc("POST /users/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.usersDelete)))
+	mux.HandleFunc("POST /users/{id}/security-officer", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.usersSecurityOfficer)))
+	mux.HandleFunc("POST /users/{id}/enable", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.usersSetDisabled(false))))
 	mux.HandleFunc("POST /users/{id}/sso-link", s.guardHTML(auth.RoleAdmin, s.usersSSOLink))
 	mux.HandleFunc("POST /users/{id}/sso-link/cancel", s.guardHTML(auth.RoleAdmin, s.usersSSOLinkCancel))
 	mux.HandleFunc("POST /users/{id}/totp/reset", s.guardHTML(auth.RoleAdmin, s.usersResetTOTP))
@@ -395,46 +398,47 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /teams", s.guardHTML(auth.RoleAdmin, s.teamsPage))
 	mux.HandleFunc("POST /teams", s.guardHTML(auth.RoleAdmin, s.teamsCreate))
 	mux.HandleFunc("GET /teams/{id}", s.guardHTML(auth.RoleAdmin, s.teamPage))
-	mux.HandleFunc("POST /teams/{id}", s.guardHTML(auth.RoleAdmin, s.teamUpdate))
-	mux.HandleFunc("POST /teams/{id}/delete", s.guardHTML(auth.RoleAdmin, s.teamDelete))
+	mux.HandleFunc("POST /teams/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindTeam, "id", s.teamUpdate)))
+	mux.HandleFunc("POST /teams/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindTeam, "id", s.teamDelete)))
 	mux.HandleFunc("POST /teams/{id}/rules", s.guardHTML(auth.RoleAdmin, s.teamRuleCreate))
-	mux.HandleFunc("POST /teams/{id}/rules/{rid}/delete", s.guardHTML(auth.RoleAdmin, s.teamRuleDelete))
+	mux.HandleFunc("POST /teams/{id}/rules/{rid}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindRepoRule, "rid", s.teamRuleDelete)))
 	mux.HandleFunc("GET /robots", s.guardHTML(auth.RoleAdmin, s.robotsPage))
 	mux.HandleFunc("POST /robots", s.guardHTML(auth.RoleAdmin, s.robotsCreate))
 	mux.HandleFunc("GET /robots/{id}", s.guardHTML(auth.RoleAdmin, s.robotPage))
-	mux.HandleFunc("POST /robots/{id}", s.guardHTML(auth.RoleAdmin, s.robotUpdate))
-	mux.HandleFunc("POST /robots/{id}/disable", s.guardHTML(auth.RoleAdmin, s.robotSetDisabled(true)))
-	mux.HandleFunc("POST /robots/{id}/enable", s.guardHTML(auth.RoleAdmin, s.robotSetDisabled(false)))
-	mux.HandleFunc("POST /robots/{id}/delete", s.guardHTML(auth.RoleAdmin, s.robotDelete))
-	mux.HandleFunc("POST /robots/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.robotTokenCreate))
-	mux.HandleFunc("POST /robots/{id}/tokens/{tid}/rotate", s.guardHTML(auth.RoleAdmin, s.robotTokenRotate))
+	mux.HandleFunc("POST /robots/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotUpdate)))
+	mux.HandleFunc("POST /robots/{id}/disable", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotSetDisabled(true))))
+	mux.HandleFunc("POST /robots/{id}/enable", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotSetDisabled(false))))
+	mux.HandleFunc("POST /robots/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotDelete)))
+	mux.HandleFunc("POST /robots/{id}/tokens", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotTokenCreate)))
+	mux.HandleFunc("POST /robots/{id}/tokens/{tid}/rotate", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotTokenRotate)))
 	mux.HandleFunc("POST /robots/{id}/tokens/{tid}/revoke", s.guardHTML(auth.RoleAdmin, s.robotTokenRevoke))
-	mux.HandleFunc("POST /robots/{id}/keys", s.guardHTML(auth.RoleAdmin, s.robotKeyAdd))
-	mux.HandleFunc("POST /robots/{id}/keys/{kid}/delete", s.guardHTML(auth.RoleAdmin, s.robotKeyDelete))
+	mux.HandleFunc("POST /robots/{id}/keys", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotKeyAdd)))
+	mux.HandleFunc("POST /robots/{id}/keys/{kid}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindUser, "id", s.robotKeyDelete)))
 	mux.HandleFunc("GET /settings", s.guardHTML(auth.RoleAdmin, s.settingsPage))
-	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.settingUpdate))
-	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.settingReset))
+	mux.HandleFunc("POST /settings/{key}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindSetting, "key", s.settingUpdate)))
+	mux.HandleFunc("POST /managed/{kind}/{key}/release", s.guardHTML(auth.RoleAdmin, s.htmlRelease))
+	mux.HandleFunc("POST /settings/{key}/reset", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindSetting, "key", s.settingReset)))
 	mux.HandleFunc("GET /oidc-providers", s.guardHTML(auth.RoleAdmin, s.oidcProvidersPage))
 	mux.HandleFunc("POST /oidc-providers", s.guardHTML(auth.RoleAdmin, s.oidcProvidersCreate))
 	mux.HandleFunc("GET /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderPage))
-	mux.HandleFunc("POST /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.oidcProviderUpdate))
-	mux.HandleFunc("POST /oidc-providers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.oidcProviderDelete))
+	mux.HandleFunc("POST /oidc-providers/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindOIDCProvider, "id", s.oidcProviderUpdate)))
+	mux.HandleFunc("POST /oidc-providers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindOIDCProvider, "id", s.oidcProviderDelete)))
 	mux.HandleFunc("GET /ai-waive-rules", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulesPage))
 	mux.HandleFunc("POST /ai-waive-rules", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulesCreate))
 	mux.HandleFunc("GET /ai-waive-rules/{id}", s.guardHTML(auth.RoleAdmin, s.aiWaiveRulePage))
-	mux.HandleFunc("POST /ai-waive-rules/{id}", s.guardHTML(auth.RoleAdmin, s.aiWaiveRuleUpdate))
-	mux.HandleFunc("POST /ai-waive-rules/{id}/delete", s.guardHTML(auth.RoleAdmin, s.aiWaiveRuleDelete))
+	mux.HandleFunc("POST /ai-waive-rules/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindAIWaiveRule, "id", s.aiWaiveRuleUpdate)))
+	mux.HandleFunc("POST /ai-waive-rules/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindAIWaiveRule, "id", s.aiWaiveRuleDelete)))
 	mux.HandleFunc("GET /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersPage))
 	mux.HandleFunc("POST /ai-reviewers", s.guardHTML(auth.RoleAdmin, s.aiReviewersCreate))
 	mux.HandleFunc("GET /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.aiReviewerPage))
-	mux.HandleFunc("POST /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.aiReviewerUpdate))
-	mux.HandleFunc("POST /ai-reviewers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.aiReviewerDelete))
+	mux.HandleFunc("POST /ai-reviewers/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindAIReviewer, "id", s.aiReviewerUpdate)))
+	mux.HandleFunc("POST /ai-reviewers/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindAIReviewer, "id", s.aiReviewerDelete)))
 	mux.HandleFunc("POST /ai-reviewers/{id}/test", s.guardHTML(auth.RoleAdmin, s.aiReviewerTest))
 	mux.HandleFunc("GET /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksPage))
 	mux.HandleFunc("POST /webhooks", s.guardHTML(auth.RoleAdmin, s.webhooksCreate))
 	mux.HandleFunc("GET /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookPage))
-	mux.HandleFunc("POST /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.webhookUpdate))
-	mux.HandleFunc("POST /webhooks/{id}/delete", s.guardHTML(auth.RoleAdmin, s.webhookDelete))
+	mux.HandleFunc("POST /webhooks/{id}", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindWebhook, "id", s.webhookUpdate)))
+	mux.HandleFunc("POST /webhooks/{id}/delete", s.guardHTML(auth.RoleAdmin, s.unlessManaged(kindWebhook, "id", s.webhookDelete)))
 	mux.HandleFunc("POST /webhooks/{id}/test", s.guardHTML(auth.RoleAdmin, s.webhookTest))
 	mux.HandleFunc("POST /webhooks/{id}/deliveries/{did}/redeliver", s.guardHTML(auth.RoleAdmin, s.webhookRedeliver))
 	// Every request carries its client address for the audit log.
@@ -773,6 +777,9 @@ func (s *Server) buildRepoDetail(ctx context.Context, id int64) (repoDetail, err
 	for _, o := range ovs {
 		overrides = append(overrides, toOverrideJSON(o))
 	}
+	if err := markList(ctx, s, kindOverride, overrides); err != nil {
+		return repoDetail{}, err
+	}
 	refresh, err := s.buildRefreshView(ctx, id)
 	if err != nil {
 		return repoDetail{}, err
@@ -873,6 +880,8 @@ type overrideReq struct {
 	// Exactly one of Fingerprint and LeakID.
 	LeakID string `json:"leak_id"`
 	Reason string `json:"reason"`
+	// ManagedBy (spec §5.10): the tool that manages this waiver.
+	ManagedBy *string `json:"managed_by"`
 }
 
 func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -881,7 +890,7 @@ func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Ide
 		return
 	}
 	var req overrideReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	o, ie := s.applyOverride(r.Context(), repoID, req.Ref, req.Fingerprint, req.LeakID, req.Reason, id.Login)
@@ -890,7 +899,7 @@ func (s *Server) addOverride(w http.ResponseWriter, r *http.Request, id auth.Ide
 		return
 	}
 	// 202: the verdict follows at the next reconcile sweep.
-	writeJSON(w, http.StatusAccepted, toOverrideJSON(o))
+	s.writeManaged(w, r, http.StatusAccepted, kindOverride, req.ManagedBy, ptr(toOverrideJSON(o)))
 }
 
 func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request, id auth.Identity) {
@@ -1012,11 +1021,13 @@ type createUserReq struct {
 	// Robots (spec §5.6): admin needs confirm_admin.
 	Description  string `json:"description"`
 	ConfirmAdmin bool   `json:"confirm_admin"`
+	// ManagedBy (spec §5.10): the tool that manages the account.
+	ManagedBy *string `json:"managed_by"`
 }
 
 func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req createUserReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	u, msg := newUser(req.Name, req.Email, req.Description, req.Role, req.Kind, req.ConfirmAdmin)
@@ -1030,6 +1041,10 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	s.audit(r, "user-create", "success", me.Login, me.UserID, "target.user.id", uid, "target.user.email", u.Email, "target.user.roles", string(u.Role))
+	if err := s.setManaged(r.Context(), kindUser, idKey(uid), req.ManagedBy); err != nil {
+		writeErr(w, http.StatusInternalServerError, "store managed_by failed")
+		return
+	}
 	if u.Kind == auth.KindRobot {
 		w.Header().Set("Location", "/api/v1/robots/"+strconv.FormatInt(uid, 10))
 		writeJSON(w, http.StatusCreated, map[string]any{"id": uid})
@@ -1037,7 +1052,7 @@ func (s *Server) createUser(w http.ResponseWriter, r *http.Request, me auth.Iden
 	}
 	w.Header().Set("Location", "/api/v1/users/"+strconv.FormatInt(uid, 10))
 	if a, ok, err := s.store.AccountByID(r.Context(), uid); err == nil && ok {
-		writeJSON(w, http.StatusCreated, toUserJSON(a))
+		s.writeManaged(w, r, http.StatusCreated, kindUser, nil, ptr(toUserJSON(a)))
 		return
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"id": uid})

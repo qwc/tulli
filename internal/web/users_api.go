@@ -27,7 +27,12 @@ type userJSON struct {
 	DisabledReason *string `json:"disabled_reason"`
 	// SecurityOfficer may look up fetch records (spec §5.9).
 	SecurityOfficer bool `json:"security_officer"`
+	// ManagedBy names the tool that manages the account (spec §5.10).
+	ManagedBy string `json:"managed_by"`
 }
+
+func (u *userJSON) managedKey() string     { return idKey(u.ID) }
+func (u *userJSON) setManagedBy(by string) { u.ManagedBy = by }
 
 func toUserJSON(a auth.Account) userJSON {
 	return userJSON{ID: a.UserID, Name: a.Name, Email: a.Email, Role: string(a.Role), Source: string(a.Source),
@@ -65,6 +70,10 @@ func (s *Server) apiUsersList(w http.ResponseWriter, r *http.Request, _ auth.Ide
 			out = append(out, toUserJSON(a))
 		}
 	}
+	if err := markList(r.Context(), s, kindUser, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list users failed")
+		return
+	}
 	writeJSON(w, http.StatusOK, listJSON[userJSON]{Items: out, NextCursor: next})
 }
 
@@ -89,7 +98,7 @@ func (s *Server) apiPerson(w http.ResponseWriter, r *http.Request) (auth.Account
 
 func (s *Server) apiUserGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
 	if a, ok := s.apiPerson(w, r); ok {
-		writeJSON(w, http.StatusOK, toUserJSON(a))
+		s.writeManaged(w, r, http.StatusOK, kindUser, nil, ptr(toUserJSON(a)))
 	}
 }
 
@@ -100,6 +109,8 @@ type userPutReq struct {
 	Disabled *bool     `json:"disabled"`
 	// SecurityOfficer: required, as PUT replaces in full.
 	SecurityOfficer *bool `json:"security_officer"`
+	// ManagedBy (spec §5.10): omitted keeps it, "" releases.
+	ManagedBy *string `json:"managed_by"`
 }
 
 // apiUserPut replaces a person's name, email, role and admin disable. A
@@ -111,7 +122,7 @@ func (s *Server) apiUserPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		return
 	}
 	var req userPutReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if req.Disabled == nil {
@@ -183,7 +194,7 @@ func (s *Server) apiUserPut(w http.ResponseWriter, r *http.Request, me auth.Iden
 		}
 	}
 	if a, ok, err := s.store.AccountByID(ctx, a.UserID); err == nil && ok {
-		writeJSON(w, http.StatusOK, toUserJSON(a))
+		s.writeManaged(w, r, http.StatusOK, kindUser, req.ManagedBy, ptr(toUserJSON(a)))
 		return
 	}
 	writeErr(w, http.StatusInternalServerError, "reload user failed")
@@ -265,6 +276,7 @@ func (s *Server) deleteUser(r *http.Request, me auth.Identity, a auth.Account) e
 	if !done {
 		return errNoAccount
 	}
+	s.forgetManaged(r.Context(), kindUser, idKey(a.UserID))
 	s.audit(r, "user-delete", "success", me.Login, me.UserID, "target.user.id", a.UserID, "target.user.email", a.Email)
 	return nil
 }

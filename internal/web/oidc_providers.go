@@ -50,7 +50,13 @@ type oidcProviderJSON struct {
 	LinkedAccounts int       `json:"linked_accounts"`
 	CreatedAt      time.Time `json:"created_at"`
 	UpdatedAt      time.Time `json:"updated_at"`
+
+	// ManagedBy (spec §5.10): on write, omitted keeps it and "" releases.
+	ManagedBy *string `json:"managed_by"`
 }
+
+func (j *oidcProviderJSON) managedKey() string     { return idKey(j.ID) }
+func (j *oidcProviderJSON) setManagedBy(by string) { j.ManagedBy = &by }
 
 func (s *Server) toOIDCJSON(r *http.Request, p oidc.Provider) oidcProviderJSON {
 	on := p.Enabled
@@ -148,6 +154,7 @@ func (s *Server) deleteOIDCProvider(r *http.Request, me auth.Identity, id int64)
 	case !ok:
 		return http.StatusNotFound, errors.New("no such provider")
 	}
+	s.forgetManaged(r.Context(), kindOIDCProvider, idKey(id))
 	s.audit(r, "oidc-provider-delete", "success", me.Login, me.UserID, "tulli.oidc.id", id)
 	return http.StatusNoContent, nil
 }
@@ -163,6 +170,10 @@ func (s *Server) apiOIDCProvidersList(w http.ResponseWriter, r *http.Request, _ 
 	out := make([]oidcProviderJSON, len(list))
 	for i, p := range list {
 		out[i] = s.toOIDCJSON(r, p)
+	}
+	if err := markList(r.Context(), s, kindOIDCProvider, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list providers failed")
+		return
 	}
 	writeList(w, out)
 }
@@ -181,12 +192,12 @@ func (s *Server) apiOIDCProviderGet(w http.ResponseWriter, r *http.Request, _ au
 		writeErr(w, http.StatusNotFound, "no such provider")
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toOIDCJSON(r, p))
+	s.writeManaged(w, r, http.StatusOK, kindOIDCProvider, nil, ptr(s.toOIDCJSON(r, p)))
 }
 
 func (s *Server) apiOIDCProviderCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req oidcProviderJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	p, err := req.provider(0)
@@ -200,7 +211,7 @@ func (s *Server) apiOIDCProviderCreate(w http.ResponseWriter, r *http.Request, m
 		return
 	}
 	w.Header().Set("Location", "/api/v1/oidc-providers/"+strconv.FormatInt(saved.ID, 10))
-	writeJSON(w, http.StatusCreated, s.toOIDCJSON(r, saved))
+	s.writeManaged(w, r, http.StatusCreated, kindOIDCProvider, req.ManagedBy, ptr(s.toOIDCJSON(r, saved)))
 }
 
 // apiOIDCProviderPut replaces a provider: every field comes from the body
@@ -211,7 +222,7 @@ func (s *Server) apiOIDCProviderPut(w http.ResponseWriter, r *http.Request, me a
 		return
 	}
 	var req oidcProviderJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if req.ID != 0 && req.ID != id {
@@ -228,7 +239,7 @@ func (s *Server) apiOIDCProviderPut(w http.ResponseWriter, r *http.Request, me a
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.toOIDCJSON(r, saved))
+	s.writeManaged(w, r, http.StatusOK, kindOIDCProvider, req.ManagedBy, ptr(s.toOIDCJSON(r, saved)))
 }
 
 func (s *Server) apiOIDCProviderDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

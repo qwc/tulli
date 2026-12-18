@@ -388,6 +388,23 @@ func (q *Queries) ClaimDueDeliveries(ctx context.Context, arg ClaimDueDeliveries
 	return items, nil
 }
 
+const clearManagedBy = `-- name: ClearManagedBy :execrows
+DELETE FROM managed_objects WHERE kind = $1 AND object_key = $2
+`
+
+type ClearManagedByParams struct {
+	Kind      string
+	ObjectKey string
+}
+
+func (q *Queries) ClearManagedBy(ctx context.Context, arg ClearManagedByParams) (int64, error) {
+	result, err := q.db.Exec(ctx, clearManagedBy, arg.Kind, arg.ObjectKey)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const consumeAccountLink = `-- name: ConsumeAccountLink :one
 UPDATE account_links SET used_at = $2
 WHERE token_hash = $1 AND used_at IS NULL AND expires_at > $2
@@ -3267,6 +3284,53 @@ func (q *Queries) LookupRepo(ctx context.Context, upstreamUrl string) (LookupRep
 	return i, err
 }
 
+const managedBy = `-- name: ManagedBy :one
+
+SELECT managed_by FROM managed_objects WHERE kind = $1 AND object_key = $2
+`
+
+type ManagedByParams struct {
+	Kind      string
+	ObjectKey string
+}
+
+// Managed objects (spec §5.10).
+func (q *Queries) ManagedBy(ctx context.Context, arg ManagedByParams) (string, error) {
+	row := q.db.QueryRow(ctx, managedBy, arg.Kind, arg.ObjectKey)
+	var managed_by string
+	err := row.Scan(&managed_by)
+	return managed_by, err
+}
+
+const managedOfKind = `-- name: ManagedOfKind :many
+SELECT object_key, managed_by FROM managed_objects WHERE kind = $1
+`
+
+type ManagedOfKindRow struct {
+	ObjectKey string
+	ManagedBy string
+}
+
+func (q *Queries) ManagedOfKind(ctx context.Context, kind string) ([]ManagedOfKindRow, error) {
+	rows, err := q.db.Query(ctx, managedOfKind, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ManagedOfKindRow
+	for rows.Next() {
+		var i ManagedOfKindRow
+		if err := rows.Scan(&i.ObjectKey, &i.ManagedBy); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const manualBlockRefs = `-- name: ManualBlockRefs :many
 SELECT DISTINCT ref FROM manual_blocks WHERE repo_id = $1
 `
@@ -4269,6 +4333,22 @@ type SetAuthSourceParams struct {
 
 func (q *Queries) SetAuthSource(ctx context.Context, arg SetAuthSourceParams) error {
 	_, err := q.db.Exec(ctx, setAuthSource, arg.ID, arg.AuthSource)
+	return err
+}
+
+const setManagedBy = `-- name: SetManagedBy :exec
+INSERT INTO managed_objects (kind, object_key, managed_by) VALUES ($1, $2, $3)
+ON CONFLICT (kind, object_key) DO UPDATE SET managed_by = EXCLUDED.managed_by, updated_at = now()
+`
+
+type SetManagedByParams struct {
+	Kind      string
+	ObjectKey string
+	ManagedBy string
+}
+
+func (q *Queries) SetManagedBy(ctx context.Context, arg SetManagedByParams) error {
+	_, err := q.db.Exec(ctx, setManagedBy, arg.Kind, arg.ObjectKey, arg.ManagedBy)
 	return err
 }
 

@@ -35,7 +35,12 @@ type aiWaiveRuleJSON struct {
 	Enabled       bool      `json:"enabled"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
+	// ManagedBy (spec §5.10): on write, omitted keeps it and "" releases.
+	ManagedBy *string `json:"managed_by"`
 }
+
+func (j *aiWaiveRuleJSON) managedKey() string     { return idKey(j.ID) }
+func (j *aiWaiveRuleJSON) setManagedBy(by string) { j.ManagedBy = &by }
 
 func toAIWaiveRuleJSON(r aireview.WaiveRule) aiWaiveRuleJSON {
 	return aiWaiveRuleJSON{ID: r.ID, Name: r.Name, RuleIDs: r.RuleIDs, PathClasses: r.PathClasses,
@@ -117,6 +122,7 @@ func (s *Server) saveAIWaiveRule(r *http.Request, me auth.Identity, rule airevie
 func (s *Server) deleteAIWaiveRule(r *http.Request, me auth.Identity, id int64) (bool, error) {
 	done, err := s.aiWaive.DeleteAIWaiveRule(r.Context(), id)
 	if err == nil && done {
+		s.forgetManaged(r.Context(), kindAIWaiveRule, idKey(id))
 		s.audit(r, "ai-waive-rule-delete", "success", me.Login, me.UserID, "tulli.ai.rule.id", id)
 	}
 	return done, err
@@ -134,6 +140,10 @@ func (s *Server) apiAIWaiveRulesList(w http.ResponseWriter, r *http.Request, _ a
 	out := make([]aiWaiveRuleJSON, len(list))
 	for i, rule := range list {
 		out[i] = toAIWaiveRuleJSON(rule)
+	}
+	if err := markList(r.Context(), s, kindAIWaiveRule, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list auto-waive rules failed")
+		return
 	}
 	writeList(w, out)
 }
@@ -155,7 +165,7 @@ func (s *Server) apiAIWaiveRuleGet(w http.ResponseWriter, r *http.Request, _ aut
 		writeErr(w, http.StatusNotFound, "no such auto-waive rule")
 		return
 	}
-	writeJSON(w, http.StatusOK, toAIWaiveRuleJSON(rule))
+	s.writeManaged(w, r, http.StatusOK, kindAIWaiveRule, nil, ptr(toAIWaiveRuleJSON(rule)))
 }
 
 func (s *Server) apiAIWaiveRuleCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -163,7 +173,7 @@ func (s *Server) apiAIWaiveRuleCreate(w http.ResponseWriter, r *http.Request, me
 		return
 	}
 	var req aiWaiveRuleJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	saved, code, err := s.saveAIWaiveRule(r, me, req.rule(0))
@@ -172,7 +182,7 @@ func (s *Server) apiAIWaiveRuleCreate(w http.ResponseWriter, r *http.Request, me
 		return
 	}
 	w.Header().Set("Location", "/api/v1/ai-waive-rules/"+strconv.FormatInt(saved.ID, 10))
-	writeJSON(w, http.StatusCreated, toAIWaiveRuleJSON(saved))
+	s.writeManaged(w, r, http.StatusCreated, kindAIWaiveRule, req.ManagedBy, ptr(toAIWaiveRuleJSON(saved)))
 }
 
 // apiAIWaiveRulePut replaces a rule: every field is taken from the body.
@@ -185,7 +195,7 @@ func (s *Server) apiAIWaiveRulePut(w http.ResponseWriter, r *http.Request, me au
 		return
 	}
 	var req aiWaiveRuleJSON
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	if req.ID != 0 && req.ID != id {
@@ -197,7 +207,7 @@ func (s *Server) apiAIWaiveRulePut(w http.ResponseWriter, r *http.Request, me au
 		writeError(w, code, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toAIWaiveRuleJSON(saved))
+	s.writeManaged(w, r, http.StatusOK, kindAIWaiveRule, req.ManagedBy, ptr(toAIWaiveRuleJSON(saved)))
 }
 
 func (s *Server) apiAIWaiveRuleDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

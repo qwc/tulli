@@ -29,7 +29,12 @@ type overrideJSON struct {
 	// record; not judged by the actor's name.
 	AI           bool   `json:"ai"`
 	AutoWaiverID *int64 `json:"auto_waiver_id"`
+	// ManagedBy: the tool that manages this waiver (spec §5.10).
+	ManagedBy string `json:"managed_by"`
 }
+
+func (j *overrideJSON) managedKey() string     { return idKey(j.ID) }
+func (j *overrideJSON) setManagedBy(by string) { j.ManagedBy = by }
 
 func toOverrideJSON(o core.Override) overrideJSON {
 	j := overrideJSON{ID: o.ID, Ref: o.Ref, Reason: o.Reason, Actor: o.Actor, CreatedAt: o.CreatedAt, AI: o.AutoWaiverID != 0, AutoWaiverID: optNum(o.AutoWaiverID)}
@@ -57,6 +62,7 @@ func (s *Server) applyOverrideDelete(ctx context.Context, repoID, overrideID int
 	if _, err := s.store.DeleteOverride(ctx, repoID, overrideID); err != nil {
 		return &intentError{code: http.StatusInternalServerError, msg: "delete failed"}
 	}
+	s.forgetManaged(ctx, kindOverride, idKey(overrideID))
 	logging.Audit(ctx, s.log, "finding-waive-undo", logging.Success, "user.name", actor, "tulli.repo.id", repoID,
 		"tulli.override.id", overrideID, "tulli.ref", o.Ref, "tulli.override.key", o.Fingerprint, "event.reason", o.Reason)
 	return nil
@@ -84,6 +90,10 @@ func (s *Server) apiListOverrides(w http.ResponseWriter, r *http.Request, _ auth
 		}
 		out = append(out, toOverrideJSON(o))
 	}
+	if err := markList(r.Context(), s, kindOverride, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list failed")
+		return
+	}
 	writePage(w, p, out, func(o overrideJSON) int64 { return o.ID }, false)
 }
 
@@ -106,7 +116,7 @@ func (s *Server) apiGetOverride(w http.ResponseWriter, r *http.Request, _ auth.I
 		writeErr(w, http.StatusNotFound, "no such override")
 		return
 	}
-	writeJSON(w, http.StatusOK, toOverrideJSON(o))
+	s.writeManaged(w, r, http.StatusOK, kindOverride, nil, ptr(toOverrideJSON(o)))
 }
 
 func (s *Server) apiDeleteOverride(w http.ResponseWriter, r *http.Request, me auth.Identity) {

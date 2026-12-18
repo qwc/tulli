@@ -1035,3 +1035,18 @@ SELECT r.id FROM repos r
 WHERE r.deleted_at IS NULL
   AND NOT EXISTS (SELECT 1 FROM own_cve_checks o WHERE o.repo_id = r.id)
 ORDER BY r.id;
+
+-- Managed objects (spec §5.10).
+
+-- name: ManagedBy :one
+SELECT managed_by FROM managed_objects WHERE kind = $1 AND object_key = $2;
+
+-- name: ManagedOfKind :many
+SELECT object_key, managed_by FROM managed_objects WHERE kind = $1;
+
+-- name: SetManagedBy :exec
+INSERT INTO managed_objects (kind, object_key, managed_by) VALUES ($1, $2, $3)
+ON CONFLICT (kind, object_key) DO UPDATE SET managed_by = EXCLUDED.managed_by, updated_at = now();
+
+-- name: ClearManagedBy :execrows
+DELETE FROM managed_objects WHERE kind = $1 AND object_key = $2;

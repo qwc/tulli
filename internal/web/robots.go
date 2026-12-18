@@ -34,7 +34,11 @@ type robotJSON struct {
 	LastUsedAt     *time.Time `json:"last_used_at"`
 	LiveTokens     int        `json:"live_tokens"`
 	Keys           int        `json:"keys"`
+	ManagedBy      string     `json:"managed_by"` // spec §5.10
 }
+
+func (j *robotJSON) managedKey() string     { return idKey(j.ID) }
+func (j *robotJSON) setManagedBy(by string) { j.ManagedBy = by }
 
 func robotJSONOf(r auth.Robot) robotJSON {
 	return robotJSON{ID: r.ID, Name: r.Name, Description: r.Description, Role: r.Role,
@@ -49,6 +53,7 @@ type robotReq struct {
 	Role         auth.Role `json:"role"`
 	Disabled     bool      `json:"disabled"`
 	ConfirmAdmin bool      `json:"confirm_admin"`
+	ManagedBy    *string   `json:"managed_by"` // spec §5.10: omitted keeps it, "" releases
 }
 
 func (q robotReq) spec() auth.RobotSpec {
@@ -147,6 +152,7 @@ func (s *Server) deleteRobot(r *http.Request, me auth.Identity, id int64) (bool,
 	if err != nil || !done {
 		return false, err
 	}
+	s.forgetManaged(r.Context(), kindUser, idKey(id))
 	s.audit(r, "robot-delete", "success", me.Login, me.UserID, "target.user.id", id, "target.user.name", rb.Name)
 	return true, nil
 }
@@ -248,12 +254,16 @@ func (s *Server) apiRobotsList(w http.ResponseWriter, r *http.Request, _ auth.Id
 	for i, x := range list {
 		out[i] = robotJSONOf(x)
 	}
+	if err := markList(r.Context(), s, kindUser, out); err != nil {
+		writeErr(w, http.StatusInternalServerError, "list robots failed")
+		return
+	}
 	writeList(w, out)
 }
 
 func (s *Server) apiRobotCreate(w http.ResponseWriter, r *http.Request, me auth.Identity) {
 	var req robotReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	rb, err := s.createRobot(r, me, req.spec())
@@ -261,7 +271,7 @@ func (s *Server) apiRobotCreate(w http.ResponseWriter, r *http.Request, me auth.
 		writeRobotErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, robotJSONOf(rb))
+	s.writeManaged(w, r, http.StatusCreated, kindUser, req.ManagedBy, ptr(robotJSONOf(rb)))
 }
 
 func (s *Server) apiRobotGet(w http.ResponseWriter, r *http.Request, _ auth.Identity) {
@@ -278,7 +288,7 @@ func (s *Server) apiRobotGet(w http.ResponseWriter, r *http.Request, _ auth.Iden
 		writeErr(w, http.StatusNotFound, "no such robot")
 		return
 	}
-	writeJSON(w, http.StatusOK, robotJSONOf(rb))
+	s.writeManaged(w, r, http.StatusOK, kindUser, nil, ptr(robotJSONOf(rb)))
 }
 
 func (s *Server) apiRobotPut(w http.ResponseWriter, r *http.Request, me auth.Identity) {
@@ -287,7 +297,7 @@ func (s *Server) apiRobotPut(w http.ResponseWriter, r *http.Request, me auth.Ide
 		return
 	}
 	var req robotReq
-	if !decode(w, r, &req) {
+	if !decode(w, r, &req) || !managedOK(w, req.ManagedBy) {
 		return
 	}
 	rb, err := s.updateRobot(r, me, id, req.spec())
@@ -295,7 +305,7 @@ func (s *Server) apiRobotPut(w http.ResponseWriter, r *http.Request, me auth.Ide
 		writeRobotErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, robotJSONOf(rb))
+	s.writeManaged(w, r, http.StatusOK, kindUser, req.ManagedBy, ptr(robotJSONOf(rb)))
 }
 
 func (s *Server) apiRobotDelete(w http.ResponseWriter, r *http.Request, me auth.Identity) {

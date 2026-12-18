@@ -1847,6 +1847,21 @@ apply without anyone noticing.
   next plan then shows the drift, and the apply takes the object back.
 - Robot tokens and keys follow their robot. A token the UI revokes is gone
   for Terraform too (the next plan creates a new one); that is intended.
+- Implementation (PR 3): one table `managed_objects (kind, object_key,
+  managed_by)`, not a column per object table. Kinds: `user` (people and
+  robots), `team`, `repo_rule`, `webhook`, `oidc_provider`, `ai_reviewer`,
+  `ai_waive_rule`, `setting` (keyed by the setting's key), `override`.
+  Deleting an object or resetting a setting drops its row; ids are never
+  reused, so a row left behind marks nothing. `managed_by` is `""` or a
+  short lower-case name (`^[a-z0-9][a-z0-9_.-]{0,31}$`).
+- Release also through the API (no feature only in the UI):
+  `POST /api/v1/managed/{kind}/{key}/release {"reason": …}` (admin; 404 when
+  not managed), `tullictl release`. A `PUT` with `"managed_by": ""` releases
+  too, without the audit record of its own.
+- The UI guard wraps each write route of a managed object and fails closed
+  (cannot read the mark → 500). Not guarded: revoking a robot's token (taking
+  access away), sending a test webhook, and the person's own credentials
+  (password link, SSO link, TOTP reset, sessions).
 
 **API gaps to close in tulli first:**
 - `managed_by` as above (migration, API field, UI badge and guard, release).
@@ -1867,7 +1882,10 @@ plan is empty, changes and imports objects, and destroys everything.
 **PRs:**
 1. This section.
 2. tulli: the GETs and the two filters.
-3. tulli: `managed_by`, its UI badge and guard, release.
+3. tulli: `managed_by` in the store and the API, the UI guard, release
+   (API, form route, `tullictl`).
+3b. tulli: the UI part: "Managed by …" on objects and list rows, disabled
+   forms, the release button.
 4. Provider repo: skeleton, CI, provider config, `tulli_robot`,
    `tulli_robot_token`, `tulli_robot_ssh_key`.
 5. Provider: users, teams, repo rules, data sources.
